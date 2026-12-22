@@ -3,7 +3,7 @@
 # packaging/linux/friday, taken out of the script. It tests the parse (phrase -> action), never the
 # effect, and it fails closed:
 #   - the tests run in a child with an EMPTY environment: PATH is a folder holding only links to a few
-#     read-only text tools (sed, tr, date, jq, ls, head, cat, grep, paste), HOME and every XDG folder
+#     read-only text tools (sed, tr, date, jq, head, grep), HOME and every XDG folder
 #     are in a temp folder;
 #   - every effect tool (wpctl, brightnessctl, playerctl, qalc, friday-ctl, bash "$0" ..., the timers)
 #     is a function that only records; a command that is neither a function nor one of those text
@@ -22,12 +22,13 @@ if [ -z "${IA_CLOSED:-}" ]; then
   command -v jq >/dev/null || { echo "needs jq"; exit 2; }
   T=$(mktemp -d)
   mkdir -p "$T/bin" "$T/home/config" "$T/home/state" "$T/home/data" "$T/home/run"
-  for tool in sed tr date jq ls head cat grep paste; do
+  for tool in sed tr date jq head grep; do
     p=$(command -v "$tool") || { echo "needs $tool"; rm -rf "$T"; exit 2; }
     ln -s "$p" "$T/bin/$tool"
   done
+  loc=C; locale -a 2>/dev/null | grep -qix "c.utf-\?8" && loc=C.UTF-8
   env -i PATH="$T/bin" HOME="$T/home" XDG_CONFIG_HOME="$T/home/config" XDG_STATE_HOME="$T/home/state" \
-    XDG_DATA_HOME="$T/home/data" XDG_RUNTIME_DIR="$T/home/run" TMPDIR="$T" LC_ALL=C.UTF-8 \
+    XDG_DATA_HOME="$T/home/data" XDG_RUNTIME_DIR="$T/home/run" TMPDIR="$T" LC_ALL="$loc" \
     IA_CLOSED=1 IA_TMP="$T" FRIDAY_CLI="$FRIDAY" IA_FIX="$FIX" "$BASH" "${BASH_SOURCE[0]}"
   rc=$?
   rm -rf "$T"
@@ -49,7 +50,7 @@ done
 
 EV="$IA_TMP/events"; OUT="$IA_TMP/out"; ERR="$IA_TMP/err"
 : >"$EV"
-OFF=""
+OFF="" MARK=.
 ev() { printf '%s\t%s\n' "$1" "$2" >>"$EV"; }
 unknown() { ev unknown "$*"; return 1; }
 # Anything that is not a function or a linked text tool lands here: recorded, never run.
@@ -57,6 +58,10 @@ command_not_found_handle() { ev unknown "command not found: $*"; return 127; }
 # Stand-ins: each records and answers as a working tool would.
 friday_feature_on() { [[ " $OFF " != *" $1 "* ]]; }
 friday_riff_up() { return 1; }
+# The decimal mark of the computer for this case; the battery is not read from this machine.
+# shellcheck disable=SC2034 # read by friday_calc_expr
+friday_decimal_mark() { FRIDAY_MARK=$MARK; }
+ls() { return 1; }
 friday_sound_now() { printf '0.50 0'; }
 friday_undo_add() { :; }
 friday_brightness_now() { printf '53'; }
@@ -116,7 +121,7 @@ actual() { # <phrase>
   local res rc k v
   : >"$EV"
   friday_local_command "$1" >"$OUT" 2>"$ERR"; rc=$?
-  res=$(cat "$OUT")
+  res=$(<"$OUT")
   NEV=$(grep -c . "$EV")
   if grep -q '^unknown' "$EV"; then
     printf '{"action":"unknown","events":%s}\n' "$(jq -Rsc . <"$EV")"; return
@@ -148,12 +153,12 @@ actual() { # <phrase>
         jq -cn --argjson s "$secs" --arg w "$what" '{action:"remind",seconds:$s,what:$w}'
       fi ;;
     "")
-      # No effect recorded: an answer the parser gave itself.
+      # No effect recorded: an answer the parser gave itself, in exactly the shapes it prints.
+      if [[ "$res" == "This computer has no battery." || "$res" =~ ^Battery:\ [0-9]+%\ \([a-z\ ]+\)\.$ ]]; then echo '{"action":"battery"}'; return; fi
+      if [[ "$res" =~ ^Today\ is\ [A-Z][a-z]+day,\ [0-9]{1,2}\ [A-Z][a-z]+\ [0-9]{4}\.$ ]]; then echo '{"action":"date"}'; return; fi
+      if [[ "$res" =~ ^It\'s\ (([01][0-9]|2[0-3]):[0-5][0-9]|([1-9]|1[0-2]):[0-5][0-9]\ (AM|PM))\.$ ]]; then echo '{"action":"time"}'; return; fi
       case "$res" in
-        "Battery: "*|"This computer has no battery.") echo '{"action":"battery"}' ;;
-        "Today is "*) echo '{"action":"date"}' ;;
-        "It's "[0-9]*) echo '{"action":"time"}' ;;
-        *" = 42"*) jq -cn --arg e "${res%% = 42*}" '{action:"calc",expr:$e}' ;;
+        *" = 42"|*" = 42 "*) jq -cn --arg e "${res%% = 42*}" '{action:"calc",expr:$e}' ;;
         *) printf '{"action":"unexplained-answer","text":%s}\n' "$(jq -Rc . <<<"$res")" ;;
       esac ;;
     *) printf '{"action":"unmapped-event","event":"%s"}\n' "$k" ;;
@@ -171,6 +176,7 @@ for ((i = 0; i < total; i++)); do
     [ -n "$(jq -r ".cases[$i].except.linux.reason // empty" "$FIX")" ] || { echo "FAIL: '$phrase' has a Linux exception with no reason"; fails=$((fails + 1)); }
     want=$(jq -c ".cases[$i].except.linux.expect" "$FIX"); skipped=$((skipped + 1))
   fi
+  MARK=.; [ "$(jq -r ".cases[$i].locale // \"dot\"" "$FIX")" != comma ] || MARK=,
   OFF=""; got=$(actual "$phrase")
   # (actual runs in a subshell here: the checks below read what it returned.)
   if [ "$(jq -S -c 'del(.events)' <<<"$got")" != "$(jq -S -c . <<<"$want")" ]; then

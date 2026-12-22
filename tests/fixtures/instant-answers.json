@@ -1,5 +1,5 @@
 {
- "about": "Shared golden fixtures for instant (no-model) answers. Each case is a phrase and what the local path must do with it: an action with its arguments, or none (the normal path, the model). Both runners read this one file: iso/friday/test/checks/cli.sh (bash, via tests/fixtures/instant-answers.sh) and windows-tray/FridayTray.Tests/InstantAnswerFixtureTests.cs (C#). They test the PARSE, never the effect. A case may carry 'switch' (the feature switch that must be on; with it off the result is none) and 'except' (a per-platform result with a reason; nothing is skipped silently).",
+ "about": "Shared golden fixtures for instant (no-model) answers. Each case is a phrase and what the local path must do with it: an action with its arguments, or none (the normal path, the model). Both runners read this one file: iso/friday/test/checks/cli.sh (bash, via tests/fixtures/instant-answers.sh) and windows-tray/FridayTray.Tests/InstantAnswerFixtureTests.cs (C#). They test the PARSE, never the effect. A case may carry 'switch' (the feature switch that must be on; with it off the result is none) and 'except' (a per-platform result with a reason; nothing is skipped silently). A case may carry 'locale': 'comma' (the computer's decimal mark is a comma; default is a dot). With a dot mark a dot is a decimal point and a comma is accepted only in valid groups; with a comma mark any number holding a dot or a comma goes to the model.",
  "not_in_fixtures": [
   {
    "family": "saved routines ('run <name>')",
@@ -1060,8 +1060,10 @@
   {
    "phrase": "1.000 + 500",
    "expect": {
-    "action": "none"
-   }
+    "action": "calc",
+    "expr": "1.000 + 500"
+   },
+   "switch": "instant-answers"
   },
   {
    "phrase": "10,5% of 200",
@@ -1078,8 +1080,10 @@
   {
    "phrase": "0.500 + 1",
    "expect": {
-    "action": "none"
-   }
+    "action": "calc",
+    "expr": "0.500 + 1"
+   },
+   "switch": "instant-answers"
   },
   {
    "phrase": "1,000 + 5",
@@ -1140,8 +1144,10 @@
   {
    "phrase": "what’s 20% of 50?",
    "expect": {
-    "action": "none"
-   }
+    "action": "calc",
+    "expr": "20/100*50"
+   },
+   "switch": "instant-answers"
   },
   {
    "phrase": "what is 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1",
@@ -1190,6 +1196,118 @@
      "reason": "the tray sets no timer over 24 hours"
     }
    }
+  },
+  {
+   "phrase": ".500 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": ".500 + 1"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "0.125 * 8",
+   "expect": {
+    "action": "calc",
+    "expr": "0.125 * 8"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1,500 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": "1500 + 1"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1,5 + 2,5",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1.5 + 2,5",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1,5 + 2,5",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "1.000 + 500",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "1,000 + 5",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "1.5 + 2.25",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "0.125 * 8",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "1,00,000 + 1",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": ".5 + 1",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "2+2",
+   "expect": {
+    "action": "calc",
+    "expr": "2+2"
+   },
+   "switch": "instant-answers",
+   "locale": "comma"
+  },
+  {
+   "phrase": "15% of 80",
+   "expect": {
+    "action": "calc",
+    "expr": "15/100*80"
+   },
+   "switch": "instant-answers",
+   "locale": "comma"
+  },
+  {
+   "phrase": "what is 12 * 7",
+   "expect": {
+    "action": "calc",
+    "expr": "12 * 7"
+   },
+   "switch": "instant-answers",
+   "locale": "comma"
   }
  ]
 }
