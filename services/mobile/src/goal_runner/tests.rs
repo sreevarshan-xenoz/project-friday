@@ -9634,11 +9634,7 @@ async fn an_unreachable_provider_is_tried_once_per_ask_not_once_per_step() {
         seen.push((n, tried()));
     }
     // Ask 1: every provider once, however many model steps the ask has. Ask 2
-    // starts fresh (the network may be back): each provider whose circuit allows
-    // a request is tried again, once.
+    // starts fresh (the network may be back): every provider again, once.
     assert_eq!(seen[0].1, vec![1, 1, 1], "ask 1: {seen:?}");
-    assert!(
-        seen[1].1.iter().zip(&seen[0].1).all(|(b, a)| b - a <= 1),
-        "ask 2 tried a provider more than once: {seen:?}"
-    );
+    assert_eq!(seen[1].1, vec![2, 2, 2], "ask 2: {seen:?}");
 }

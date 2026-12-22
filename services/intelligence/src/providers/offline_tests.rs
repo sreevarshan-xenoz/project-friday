@@ -285,23 +285,6 @@ async fn with_the_switch_off_every_step_tries_every_provider() {
     assert_eq!(net.attempts(), vec![2, 2]);
 }
 
-/// Offline for a while (circuits open), then the network is back: the first
-/// ask afterwards is answered at once, not refused by a cool-down.
-#[tokio::test]
-async fn the_first_ask_after_the_network_returns_is_answered() {
-    let _env = features_off_for_test(None);
-    let net = Net::new(&["local", "opencode", "kilo"], Answer::NoConnection);
-    for _ in 0..4 {
-        let err = with_ask_reach(net.step()).await.unwrap_err();
-        assert!(!err.is_empty());
-    }
-    // The local server stays down; the hosted ones are reachable again.
-    *net.answers[1].lock().unwrap() = Answer::Ok;
-    *net.answers[2].lock().unwrap() = Answer::Ok;
-    let got = with_ask_reach(net.step()).await;
-    assert_eq!(got.as_deref(), Ok("an answer"), "{got:?}");
-}
-
 /// The hardest case: every circuit is open from the offline asks and the one
 /// that would be probed first is the local server, which is still down. The
 /// hosted providers are back, so the ask must still be answered.
@@ -389,4 +372,154 @@ async fn the_memory_is_short_lived() {
         assert_eq!(net.step().await.as_deref(), Ok("an answer"));
     })
     .await;
+}
+
+/// A server that connects and then breaks TLS, and a proxy that answers 407:
+/// both are answers (today's behaviour), not "could not connect".
+#[tokio::test]
+async fn a_tls_failure_and_a_proxy_that_answers_are_not_could_not_connect() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let say = |e: reqwest::Error| {
+        use std::error::Error;
+        let mut chain = vec![e.to_string()];
+        let mut next = e.source();
+        while let Some(c) = next {
+            chain.push(c.to_string());
+            next = c.source();
+        }
+        (transport_error("HTTP request failed", &e), chain)
+    };
+    // Accepts, then answers the TLS hello with plain text.
+    let tls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/v1", tls.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut conn, _) = tls.accept().await.unwrap();
+        let mut hello = [0u8; 512];
+        let _ = conn.read(&mut hello).await;
+        let _ = conn
+            .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\nnot tls")
+            .await;
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (broken_tls, chain) = say(client.post(&url).send().await.unwrap_err());
+    assert!(!not_connected(&broken_tls), "{broken_tls} / {chain:?}");
+
+    // A proxy that answers the CONNECT with 407.
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut conn, _) = proxy.accept().await.unwrap();
+        let mut req = [0u8; 1024];
+        let _ = conn.read(&mut req).await;
+        let _ = conn
+            .write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                  Proxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+    });
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    let (denied, chain) = say(client
+        .post("https://example.invalid/v1")
+        .send()
+        .await
+        .unwrap_err());
+    assert!(!not_connected(&denied), "{denied} / {chain:?}");
+
+    // A proxy that is not there is not connected to.
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).unwrap())
+        .build()
+        .unwrap();
+    let (dead, chain) = say(client
+        .post("https://example.invalid/v1")
+        .send()
+        .await
+        .unwrap_err());
+    assert!(not_connected(&dead), "{dead} / {chain:?}");
+}
+
+/// Every circuit open, each resting for `secs[i]` more seconds.
+fn open_all(net: &Net, names: &[&str], secs: &[u64]) {
+    let mut circuits = net.fabric.circuits.lock().unwrap();
+    for (name, rest) in names.iter().zip(secs) {
+        let cb = circuits.get_mut(*name).unwrap();
+        cb.state = CircuitState::Open;
+        cb.failures = 3;
+        cb.last_failure = Some(Instant::now());
+        cb.resting_until = Some(Instant::now() + std::time::Duration::from_secs(*rest));
+    }
+}
+
+fn state_of(net: &Net, name: &str) -> CircuitState {
+    net.fabric.circuits.lock().unwrap().get(name).unwrap().state
+}
+
+/// The second probe is tried only if the first failed: a local server that
+/// answers leaves the hosted provider's circuit exactly as it was.
+#[tokio::test]
+async fn the_second_probe_is_promoted_only_if_the_first_failed() {
+    let _env = features_off_for_test(None);
+    let net = Net::new(&["local", "opencode"], Answer::NoConnection);
+    open_all(&net, &["local", "opencode"], &[1, 5]);
+    *net.answers[0].lock().unwrap() = Answer::Ok;
+    assert_eq!(net.step().await.as_deref(), Ok("an answer"));
+    assert_eq!(net.attempts(), vec![1, 0]);
+    assert_eq!(state_of(&net, "opencode"), CircuitState::Open);
+
+    // Had the first probe failed, the second is promoted and tried.
+    let net = Net::new(&["local", "opencode"], Answer::NoConnection);
+    open_all(&net, &["local", "opencode"], &[1, 5]);
+    *net.answers[1].lock().unwrap() = Answer::Ok;
+    assert_eq!(net.step().await.as_deref(), Ok("an answer"));
+    assert_eq!(net.attempts(), vec![1, 1]);
+}
+
+static PRIVATE_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn private_now() -> bool {
+    PRIVATE_NOW.load(Ordering::SeqCst)
+}
+
+/// Private mode turned on while the circuits were open: no hosted provider is
+/// probed, promoted or logged as a probe (the local one still is).
+#[tokio::test]
+async fn private_mode_turned_on_at_run_time_never_probes_a_hosted_provider() {
+    let _env = features_off_for_test(None);
+    let mut net = Net::new(&["local", "opencode", "kilo"], Answer::NoConnection);
+    net.fabric.private_probe = Some(private_now);
+    open_all(&net, &["local", "opencode", "kilo"], &[5, 1, 2]);
+    PRIVATE_NOW.store(true, Ordering::SeqCst);
+    let err = net.step().await.unwrap_err();
+    PRIVATE_NOW.store(false, Ordering::SeqCst);
+    assert!(!err.is_empty());
+    assert_eq!(
+        net.attempts(),
+        vec![1, 0, 0],
+        "only the local server was tried"
+    );
+    assert_eq!(state_of(&net, "opencode"), CircuitState::Open);
+    assert_eq!(state_of(&net, "kilo"), CircuitState::Open);
+}
+
+/// A hosted model resting as tools-only is not a probe either.
+#[tokio::test]
+async fn a_resting_tools_only_model_is_not_probed() {
+    let _env = features_off_for_test(None);
+    let net = Net::new(&["local", "toolshost"], Answer::NoConnection);
+    open_all(&net, &["local", "toolshost"], &[5, 1]);
+    TOOLS_ONLY_MODELS
+        .lock()
+        .unwrap()
+        .insert("toolshost/m1".to_string(), Instant::now());
+    let _ = net.step().await;
+    TOOLS_ONLY_MODELS.lock().unwrap().remove("toolshost/m1");
+    assert_eq!(net.attempts(), vec![1, 0]);
+    assert_eq!(state_of(&net, "toolshost"), CircuitState::Open);
 }

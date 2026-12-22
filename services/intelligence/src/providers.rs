@@ -2912,7 +2912,13 @@ impl InferenceFabric {
     /// Stamp a routing decision with the frozen contract (version + timestamp
     /// at routing start) and record it. The record is immutable once recorded:
     /// no caller ever edits a returned `RoutingDecision`.
-    pub fn record_decision(&self, decision: RoutingDecision) {
+    pub fn record_decision(&self, mut decision: RoutingDecision) {
+        // The "could not connect" tag is for the ask's bookkeeping, not for the record.
+        for f in &mut decision.failures {
+            if let Some(e) = f.error.strip_suffix(NOT_CONNECTED) {
+                f.error = e.trim_end().to_string();
+            }
+        }
         *self.last_decision.lock().unwrap() = Some(decision);
     }
 
@@ -3223,18 +3229,21 @@ impl InferenceFabric {
     }
 
     /// When every eligible candidate was skipped because its circuit is Open,
-    /// pick the one whose cool-down ends soonest and promote it to HalfOpen as
-    /// a probe so the user is never stranded with no attempt. A local model
-    /// server and the hosted providers fail for different reasons (the server
-    /// is down; the network was), so the soonest of each is probed: a local
-    /// server that is still down must not hide hosted providers that are back.
+    /// pick the one whose cool-down ends soonest as a probe, so the user is
+    /// never stranded with no attempt. A local model server and the hosted
+    /// providers fail for different reasons (the server is down; the network
+    /// was), so the soonest of each is offered, soonest first: a local server
+    /// that is still down must not hide hosted providers that are back. Nothing
+    /// changes here: a circuit goes half-open only when its candidate is about
+    /// to be tried ([`Self::promote_probe`]), so a second probe is tried only
+    /// if the first failed.
     fn probe_soonest_open_from<'m, 'a>(
         &self,
         eligible: impl Iterator<Item = (&'m ModelInfo, &'a dyn Provider)>,
     ) -> Vec<(ModelInfo, &'a dyn Provider)> {
         let now = self.now();
-        // Index 0: hosted, 1: local.
         type Soonest<'p> = Option<(Instant, u64, ModelInfo, &'p dyn Provider)>;
+        // Index 0: hosted, 1: local.
         let mut best: [Soonest<'a>; 2] = [None, None];
         {
             let circuit_guard = self.circuits.lock().unwrap();
@@ -3260,24 +3269,46 @@ impl InferenceFabric {
         }
         let mut probes: Vec<_> = best.into_iter().flatten().collect();
         probes.sort_by_key(|(ends_at, latency, _, _)| (*ends_at, *latency));
-        let mut out = Vec::new();
-        for (_, _, model, prov) in probes {
-            let transitioned = {
-                let mut circuit_guard = self.circuits.lock().unwrap();
-                match circuit_guard.get_mut(&model.provider) {
-                    Some(cb) if cb.state == CircuitState::Open => {
-                        cb.state = CircuitState::HalfOpen;
-                        true
-                    }
-                    _ => false,
+        probes
+            .into_iter()
+            .map(|(_, _, model, prov)| (model, prov))
+            .collect()
+    }
+
+    /// An open circuit goes half-open as its probe is about to be sent.
+    fn promote_probe(&self, provider: &str) {
+        let transitioned = {
+            let mut circuit_guard = self.circuits.lock().unwrap();
+            match circuit_guard.get_mut(provider) {
+                Some(cb) if cb.state == CircuitState::Open => {
+                    cb.state = CircuitState::HalfOpen;
+                    true
                 }
-            };
-            if transitioned {
-                self.log_probing(&model.provider, "all_open_probe");
+                _ => false,
             }
-            out.push((model, prov));
+        };
+        if transitioned {
+            self.log_probing(provider, "all_open_probe");
         }
-        out
+    }
+
+    /// Every model that passes the gates and fits `fits`, whatever its circuit:
+    /// what `filter_or_probe_candidates` chooses a probe from when the usual
+    /// selection came back empty because every circuit is open.
+    fn eligible_for_probe(
+        &self,
+        fits: impl Fn(&ModelInfo) -> bool,
+    ) -> Vec<(ModelInfo, &dyn Provider)> {
+        let over_budget = self.budget_reached();
+        self.models
+            .iter()
+            .filter(|m| self.model_passes_common_gates(m, over_budget) && fits(m))
+            .filter_map(|m| {
+                self.providers
+                    .get(&m.provider)
+                    .map(|p| (m.clone(), p.as_ref()))
+            })
+            .collect()
     }
 
     fn select_candidates_with_probe(&self, mode: RoutingMode) -> Vec<(ModelInfo, &dyn Provider)> {
@@ -3285,14 +3316,7 @@ impl InferenceFabric {
         if !candidates.is_empty() || !fast_fail_chain_on() {
             return candidates;
         }
-        let over_budget = self.budget_reached();
-        self.probe_soonest_open_from(self.models.iter().filter_map(|m| {
-            if self.model_passes_common_gates(m, over_budget) && self.model_matches_mode(m, mode) {
-                self.providers.get(&m.provider).map(|p| (m, p.as_ref()))
-            } else {
-                None
-            }
-        }))
+        self.eligible_for_probe(|m| self.model_matches_mode(m, mode))
     }
 
     fn select_for_with_probe(
@@ -3308,17 +3332,9 @@ impl InferenceFabric {
         if !candidates.is_empty() || !fast_fail_chain_on() {
             return candidates;
         }
-        let over_budget = self.budget_reached();
-        self.probe_soonest_open_from(self.models.iter().filter_map(|m| {
-            if self.model_passes_common_gates(m, over_budget)
-                && Self::requirements_met(req, m)
-                && among.is_none_or(|a| a.contains(&m.provider))
-            {
-                self.providers.get(&m.provider).map(|p| (m, p.as_ref()))
-            } else {
-                None
-            }
-        }))
+        self.eligible_for_probe(|m| {
+            Self::requirements_met(req, m) && among.is_none_or(|a| a.contains(&m.provider))
+        })
     }
 
     /// Selects and ranks provider-model candidates based on routing policy and capabilities.
@@ -5435,11 +5451,56 @@ const NOT_CONNECTED: &str = "(could not connect)";
 /// connecting).
 fn transport_error(prefix: &str, e: &reqwest::Error) -> String {
     let text = format!("{prefix}: {e}");
-    if e.is_connect() {
+    if connect_failure(e) {
         format!("{text} {NOT_CONNECTED}")
     } else {
         text
     }
+}
+
+/// Whether a send failed before any connection was made. reqwest calls every
+/// failure of its connector a connect error, TLS and proxy ones too, and its
+/// connect timeout covers DNS, TCP, the proxy tunnel and the TLS handshake
+/// together; so the error's causes are read: a TLS or certificate failure and a
+/// proxy that answered (407 and such) are answers, not "could not connect". A
+/// connect timeout cannot be told from a slow TLS handshake, and counts as not
+/// connected. An error that names none of the known causes is not counted.
+fn connect_failure(e: &reqwest::Error) -> bool {
+    use std::error::Error;
+    if !e.is_connect() {
+        return false;
+    }
+    // The causes only: the error's own text holds the URL, which can say anything.
+    let mut causes = String::new();
+    let mut next = e.source();
+    while let Some(c) = next {
+        causes.push_str(&c.to_string().to_lowercase());
+        causes.push('\n');
+        next = c.source();
+    }
+    const ANSWERED: [&str; 9] = [
+        "proxy authentication required",
+        "unsuccessful tunnel",
+        "tunnel",
+        "certificate",
+        "tls",
+        "ssl",
+        "handshake",
+        "invalid peer",
+        "alert",
+    ];
+    const NOT_CONNECTED_CAUSES: [&str; 8] = [
+        "tcp connect error",
+        "dns error",
+        "failed to lookup",
+        "connection refused",
+        "network is unreachable",
+        "no route to host",
+        "operation timed out",
+        "timed out",
+    ];
+    !ANSWERED.iter().any(|a| causes.contains(a))
+        && NOT_CONNECTED_CAUSES.iter().any(|c| causes.contains(c))
 }
 
 /// Whether a candidate's error is a transport failure before any connection.
@@ -6167,7 +6228,7 @@ impl InferenceFabric {
             request_id,
             provider_name,
             model.id,
-            err
+            err.strip_suffix(NOT_CONNECTED).unwrap_or(err).trim_end()
         );
         note_if_tools_only(provider_name, &model.id, err);
 
@@ -6253,10 +6314,16 @@ impl InferenceFabric {
         )
     }
 
+    /// The candidates this request may try, after the private-mode, training and
+    /// resting tools-only filters; and, when every one of them is skipped for its
+    /// open circuit, the probes to try instead (the second only if the first
+    /// failed), named so the attempt loop can promote each as it is tried. The
+    /// probes are chosen from the filtered candidates only, so a hosted provider
+    /// is never a probe while private mode is on.
     fn filter_or_probe_candidates<'a>(
         &'a self,
         candidates: Vec<(ModelInfo, &'a dyn Provider)>,
-    ) -> Vec<(ModelInfo, &'a dyn Provider)> {
+    ) -> (Vec<(ModelInfo, &'a dyn Provider)>, Vec<String>) {
         // Once per request, before anything is sent (K10): private mode turned on since this
         // fabric was built leaves only the local models.
         let private = self.is_private();
@@ -6267,7 +6334,7 @@ impl InferenceFabric {
             .filter(|(m, p)| !is_resting_tools_only(p.name(), &m.id))
             .collect();
         if !fast_fail_chain_on() || candidates.is_empty() {
-            return candidates;
+            return (candidates, Vec::new());
         }
         let mut open = Vec::new();
         let mut allowed = Vec::new();
@@ -6279,9 +6346,11 @@ impl InferenceFabric {
             }
         }
         if !allowed.is_empty() {
-            return allowed;
+            return (allowed, Vec::new());
         }
-        self.probe_soonest_open_from(open.iter().map(|(m, p)| (m, *p)))
+        let probes = self.probe_soonest_open_from(open.iter().map(|(m, p)| (m, *p)));
+        let names = probes.iter().map(|(m, _)| m.provider.clone()).collect();
+        (probes, names)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7029,14 +7098,18 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         // A step of an ask whose earlier model call found nothing to connect to does
         // not try those providers again.
-        let (candidates, unreachable) = drop_unreachable(candidates, self.now());
+        let (candidates, unreachable) = if fast_fail_chain_on() && !self.is_private() {
+            drop_unreachable(candidates, self.now())
+        } else {
+            (candidates, None)
+        };
         if let Some(err) = unreachable {
             tracing::warn!(
                 "[Inference Request {request_id}] every provider was unreachable earlier in this ask; not trying again"
             );
             return Err(err);
         }
-        let candidates = self.filter_or_probe_candidates(candidates);
+        let (candidates, mut probes) = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
             let err_msg = if self.is_private() {
                 self.private_without_local()
@@ -7091,6 +7164,7 @@ impl InferenceFabric {
         let count = candidates.len();
         let mut tried = vec![false; count];
         let can_hedge = allow_hedge
+            && probes.is_empty()
             && !json
             && hedge_gate_open()
             && !self.private_mode
@@ -7140,7 +7214,8 @@ impl InferenceFabric {
             if tried[index] {
                 continue;
             }
-            if fast_fail_chain_on() && !self.allow_provider_request(provider.name()) {
+            let probing = probes.iter().any(|n| n == provider.name());
+            if fast_fail_chain_on() && !probing && !self.allow_provider_request(provider.name()) {
                 continue;
             }
             // Another model of a provider that could not be connected to a moment ago
@@ -7169,6 +7244,11 @@ impl InferenceFabric {
                 model.id
             );
 
+            if probing {
+                // Half-open only now that this probe is really about to be tried.
+                self.promote_probe(provider.name());
+                probes.retain(|n| n != provider.name());
+            }
             attempts += 1;
             // Egress gate (#12): scan the prompt before it leaves to this
             // candidate provider. `Err` = blocked — the payload never leaves,
@@ -7352,7 +7432,7 @@ impl InferenceFabric {
         candidates: Vec<(ModelInfo, &dyn Provider)>,
         prompt: &str,
     ) -> Result<ProviderResponse, String> {
-        let candidates = self.filter_or_probe_candidates(candidates);
+        let (candidates, mut probes) = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
             let err_msg = if self.is_private() {
                 self.private_without_local()
@@ -7373,7 +7453,8 @@ impl InferenceFabric {
         let mut private_blocked = false;
 
         for (model, provider) in &candidates {
-            if fast_fail_chain_on() && !self.allow_provider_request(provider.name()) {
+            let probing = probes.iter().any(|n| n == provider.name());
+            if fast_fail_chain_on() && !probing && !self.allow_provider_request(provider.name()) {
                 continue;
             }
             // Private mode may have turned on since this request began (K10).
@@ -7396,6 +7477,10 @@ impl InferenceFabric {
                     });
                     return Err(final_err);
                 }
+            }
+            if probing {
+                self.promote_probe(provider.name());
+                probes.retain(|n| n != provider.name());
             }
             attempts += 1;
             // The same egress gate as every other dispatch: a secret never goes to a
