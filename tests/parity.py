@@ -105,6 +105,14 @@ surfaces = [
         "a real WASAPI device or through the real tray: the hardware pass",
     ),
     (
+        'Exact open and switch ("open Firefox", "switch to Mail": no model when exactly one)',
+        "installed apps' desktop entries (I1, #1083); `tests/e2e/open.sh`, gating in CI",
+        "Start menu shortcuts that are plain programs (I2, #1094; Store apps and shortcuts with "
+        "arguments go to the model); `tests/e2e/open.ps1` (made-up menu, stand-in host that "
+        "records), gating in the Windows job; a real Start menu, a UAC prompt and a translated "
+        "Windows are owed to the hardware pass",
+    ),
+    (
         "Terminal command reports its exit status",
         "yes",
         "yes (the cmd error level, read after a reset; the cases run on the Windows job)",

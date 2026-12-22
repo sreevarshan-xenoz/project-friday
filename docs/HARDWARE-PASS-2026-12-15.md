@@ -416,6 +416,26 @@ from the release page.
 - [ ] Bluetooth headset microphone (**real hardware**): the same hold works
       through it.
 
+### B6b. Exact open and switch (I2, no model)
+
+CI proves the asks on a made-up Start menu with a host that only records. Owed on the real machine
+(`friday feature find-launch` on, a model set up so a miss can be seen):
+
+- [ ] "open Notepad", "launch Notepad" and "open Calculator" (a name only one Start menu program
+      has): the program starts at once, the answer is "Requested the launch of X.", and no model
+      is asked (`friday-ctl timings` shows no model stage). Then a name with two Start menu
+      entries, a part of a name ("open note"), "open Paint?" and a Store-only app (one with no
+      Start menu shortcut to a program): nothing is started by FRIDAY's shortcut; the model
+      answers or asks.
+- [ ] A program that asks for administrator rights (right-click, Run as administrator, set on its
+      shortcut): FRIDAY leaves it to the model, and Windows' own prompt is the only prompt.
+- [ ] A Windows in another display language: the English name (the shortcut's file name) opens
+      it; the translated name goes to the model.
+- [ ] "switch to Notepad" with one Notepad window raises it; with two it asks; "switch to Google
+      Chrome" (the program is called chrome) goes to the model.
+- [ ] Time from the key to the program starting, with the stopwatch: write it next to the row for
+      "Exact open dispatch" in section 20.
+
 ### B7. Private mode, panic and the hard stops
 
 - [ ] Settings, Privacy: turn private mode on; ask "summarize
