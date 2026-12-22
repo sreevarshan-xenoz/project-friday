@@ -89,6 +89,20 @@ radio, second monitor, sleep, Bluetooth, GPU.
       nosuch.txt in my downloads"), FRIDAY stops, chimes and listens once:
       say "cancel": it cancels. (A delete can be cancelled by voice but never
       run by voice.)
+- [ ] Audio-gap safety (I6; no audio recorded or kept): in a terminal run
+      `friday-ctl listen captions --mic` (call notes use the same detector), and while it runs
+      freeze the machine for about 3 s partway through a sentence (a build
+      with every core busy, or suspend and resume the compositor's terminal);
+      the notes file gets an "[audio was lost here]" line before that
+      sentence, and a normal one gets none. Then `friday wake on` and say
+      "Hey Friday, what time is it" with the same stall in the middle: nothing is asked and
+      a notice says "I missed part of that."; once without the stall: it answers.
+- [ ] Hold-to-talk start-up (I6): `pw-record` starts a little after the
+      key and stops a little after the release; the check lets 0.8 s of that
+      pass (`FILE_SLACK_SECS`). Hold Super+Y and speak right away, ten times: the
+      number of times "I missed part of that." appears is the false-note
+      count (it must be 0). Note how late the first word is clipped if it
+      appears (that is a start-up cost, not a loss, if the note stays away).
 
 ### A4. The shell, the pets and what they notice
 
@@ -362,6 +376,16 @@ from the release page.
       laptop's, a USB one or a headset) by kind only.
 - [ ] A quiet room, hold for three seconds without speaking: nothing is
       asked.
+- [ ] Audio-gap safety (I6, WASAPI; no audio kept): hold Win+Y, speak, and
+      freeze the machine for about 3 s while you speak (a stress tool on every
+      core, or suspend a VM); on release the tray says "I missed part of
+      that. Hold Win+Y and speak again." and nothing is asked. Ten
+      normal holds say it 0 times. Also try `friday wake on` with the same stall: a
+      "note" line shows "I missed part of that." and nothing is asked. The WASAPI buffer
+      holds about 1 s, so a stall shorter than that loses nothing and
+      must not trigger the note (the detector is built from timing
+      alone and never reads the driver's discontinuity flag: unverified on
+      real drivers).
 - [ ] Speak in Hindi, Tamil or Indian English: note what you get.
 - [ ] Spoken answers (Settings, Voice): Linnet speaks an answer; Stop cuts it
       off.

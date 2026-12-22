@@ -19,6 +19,7 @@ owed or not built has been run.
 | Private mode: marker first, a failed setup keeps the block | `friday private on` | tray toggle writes the marker, cancels the ask in flight, then restarts; a Windows run of the daemon checks is owed |
 | Results by request id (`friday-ctl goal --wait`, `result <id>`, exit 6 `unknown`) | yes | yes, through `friday-ctl`; `tests/e2e/requests.ps1` checks ids, `result <id>`, exit 6 and two clients on the Windows daemon; the Rust daemon-level tests are Linux only |
 | Cancel by id, `busy`, bounded queues | yes | yes, through `friday-ctl`; the daemon-level tests are Linux only |
+| Audio-gap safety (audio lost mid-sentence: nothing asked, "I missed part of that.") | wake, spoken answer, talk-over and hold to talk; `tests/e2e/audio-gap.sh` (a fake microphone that stalls 3 s), gating in CI | hold, wake, spoken answer and the daemon's mic sensor, same detector (timing against the sample count; unit tests only); never run on a real WASAPI device: the hardware pass |
 | Terminal command reports its exit status | yes | yes (the cmd error level, read after a reset; the cases run on the Windows job) |
 | Deterministic local commands with no provider | `friday ask` answers locally | none until I8 (declared gap, scenario 3 `unsupported`) |
 
