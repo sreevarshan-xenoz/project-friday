@@ -137,6 +137,29 @@ from the goal's own `goal.cancelled` to the return; the desktop is free again). 
 should ignore such an event. `released_ms` is absent while the action runs.
 
 
+### A launch seen later: `goal.observed` (optional, I7)
+
+An exact open ("open Firefox", Linux, Hyprland, `evidence-labels` on, not private) ends as
+always: `goal.completed` with `effect: dispatched` and "Requested the launch of Firefox.".
+When the compositor's event socket then shows a new window of that app (class equal, ignoring
+case, to the entry's `StartupWMClass`, else its desktop id) within the bound (8 s;
+`FRIDAY_LAUNCH_SEEN_SECS`, 0.1 to 10, for a diagnosis), the daemon publishes one internal event,
+`goal.observed`, with the same `id`, `"effect": "verified"`, `"result": "<Name> opened."` and
+`"evidence": "checked: a new window of <Name> opened"`. It is **not** a second `goal.completed`
+and it is **not forwarded** to any phone or WebSocket client (the bridge drops it), so no
+client gets a second message and no other session sees its text. Only the state writer takes
+it: it moves the goal of that `id` in `last_goal` and `recent` of `state.json` from `dispatched`
+to `verified` (never backwards, never a goal that did not complete as `dispatched`), and
+sets its `result` and `evidence`. Anything reading `state.json` (the shell, `friday-ctl result
+<id>`) sees `verified` after the window and `dispatched` before; `friday-ctl --wait` returns at
+the goal's end and so shows `dispatched`. Nothing is published when no window was seen, for an
+app that only raised an old window, for a window of another class, after a cancel naming that
+request, when a newer launch replaced the watch, or once the private or panic marker exists
+(those two are not pushed to an open watch: both are read whenever an event arrives and before the
+update, and the socket closes at the latest when the bound runs out). Window titles and
+addresses are never read, logged, timed or written to state. There is no `started` on Linux:
+the compositor reports no process start and nothing that tells a splash from a window.
+
 ### The final dispatch check and `dispatched` precision (K6)
 
 Right before the desktop, the terminal or music acts on the world, the step passes one
@@ -271,8 +294,8 @@ as far as FRIDAY observed it:
 | `failed` | a definite failure (a command's non-zero exit status, a refused call, a check that failed) | a plain failure |
 | `unknown` | cannot be established (a timeout, a failure no tool classified) | "I can't tell whether it ran" |
 
-`started` (the process or window began, seen as an event) is reserved for the window-event
-observers and is not produced yet. A tool that only reads (search, list, recall) has no
+`verified` for an exact open is also produced later, on Linux (Hyprland), when a new window of
+the app was seen (I7): see "A launch seen later" above. `started` is not produced. A tool that only reads (search, list, recall) has no
 effect when it succeeds: the field is absent. When it fails the effect is `failed`, since a
 definite failure is worth saying; a package job the database disagrees with afterwards is
 `partial`. The field is also absent for an ask that acted on nothing and in anything

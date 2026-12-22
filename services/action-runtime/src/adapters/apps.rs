@@ -80,6 +80,8 @@ pub struct Entry {
     pub try_exec: String,
     /// `NoDisplay` or `Hidden`: not in the menu (a safety check still reads it).
     pub hidden: bool,
+    /// `StartupWMClass`: the window class the app says its windows have.
+    pub wm_class: String,
 }
 
 fn parse(text: &str) -> Option<Entry> {
@@ -107,6 +109,7 @@ fn parse(text: &str) -> Option<Entry> {
             "Categories" => f.categories = value.trim().to_string(),
             "Exec" => f.exec = value.trim().to_string(),
             "TryExec" => f.try_exec = value.trim().to_string(),
+            "StartupWMClass" => f.wm_class = value.trim().to_string(),
             _ => {}
         }
     }

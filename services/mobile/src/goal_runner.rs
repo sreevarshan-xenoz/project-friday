@@ -3482,6 +3482,9 @@ pub struct GoalRunner {
     /// An adapter call that outlived its request, and what has been handed to an OS or
     /// a shell (K5): the cancel's state and the next dispatch's wait read it.
     hold: Arc<crate::hold::Hold>,
+    /// The window watches of exact opens (I7): started when their request has ended.
+    #[cfg(unix)]
+    watches: crate::launch_seen::Watches,
     /// Every ask the runner admitted, by request id: the one running, those waiting
     /// (bounded) and the recently ended. The control subscriber matches
     /// `task.cancel`/`task.pause` against it, and an ask that waits is cancelled out
@@ -3814,6 +3817,8 @@ pub struct ControlHandle {
     pause: Arc<std::sync::atomic::AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
     hold: Arc<crate::hold::Hold>,
+    #[cfg(unix)]
+    watches: crate::launch_seen::Watches,
     bus: EventBus,
     /// The issued approvals: the control lane tells them about private mode (K10).
     issued: crate::approvals::Approvals,
@@ -3836,8 +3841,15 @@ impl ControlHandle {
         // `friday private on` writes its marker and then cancels: the cancel is the first
         // boundary the daemon sees after the transition, so the approval epoch moves here
         // (one `stat`; before any yes given earlier can be used).
-        self.issued
-            .observe_private(self.private_from_start || crate::find_launch::private_live());
+        let private = self.private_from_start || crate::find_launch::private_live();
+        self.issued.observe_private(private);
+        // Private mode beginning ends every window watch of a launch (I7). (Only a cancel that
+        // reaches the daemon does it here; a watch otherwise sees the marker when an event
+        // comes or its bound runs out, and says nothing after it.)
+        #[cfg(unix)]
+        if private {
+            self.watches.end_all();
+        }
         // One critical section: a request is either still waiting (it goes and never
         // starts) or running (it is told to stop); it cannot start between the look and
         // the flag.
@@ -3863,6 +3875,14 @@ impl ControlHandle {
                 first,
             )
         };
+        // Only a cancel that names this very request (its generation, when it gives one) ends
+        // the watch of its launch: a stale or unknown one is `Unknown` and touches nothing. It
+        // comes after the cancel clock started, and it keeps the ask's timing entry for the
+        // cancel stages.
+        #[cfg(unix)]
+        if !matches!(found, Cancel::Unknown) {
+            self.watches.end(id);
+        }
         // Told to stop: that is the acknowledgement, taken before anything else is done.
         if first && found == Cancel::Running {
             crate::timings::since_cancel(id, "cancel_ack");
@@ -4292,6 +4312,8 @@ impl GoalRunner {
         let mut executive = Executive::new().with_investigation_engine(investigation);
         let wake = executive.wake_token();
         let hold = Arc::new(crate::hold::Hold::default());
+        #[cfg(unix)]
+        let watches = crate::launch_seen::Watches::default();
         if let Some(observer) = observer {
             executive = executive.with_observer(observer);
         }
@@ -4465,20 +4487,21 @@ impl GoalRunner {
         let has_desktop = fabric.is_some() && crate::desktop_tool::enabled();
         let mut desktop_tool: Option<Arc<dyn Tool>> = None;
         if let (Some(f), true) = (&fabric, has_desktop) {
-            let tool: Arc<dyn Tool> = Arc::new(
-                crate::desktop_tool::DesktopControlTool::with_adapter(
-                    crate::desktop_tool::default_adapter(),
-                    crate::model_jobs::for_job(f, "chores"),
-                    confirmation_gate.clone(),
-                    executive.abort_token(),
-                    crate::desktop_tool::audit_dir(),
-                    crate::desktop_tool::default_ui(),
-                )
-                .with_stale_guard(crate::show_me::default_source())
-                .with_pause(executive.pause_token())
-                .with_control(wake.clone(), hold.clone())
-                .with_dispatch(dispatch.clone()),
-            );
+            let built = crate::desktop_tool::DesktopControlTool::with_adapter(
+                crate::desktop_tool::default_adapter(),
+                crate::model_jobs::for_job(f, "chores"),
+                confirmation_gate.clone(),
+                executive.abort_token(),
+                crate::desktop_tool::audit_dir(),
+                crate::desktop_tool::default_ui(),
+            )
+            .with_stale_guard(crate::show_me::default_source())
+            .with_pause(executive.pause_token())
+            .with_control(wake.clone(), hold.clone())
+            .with_dispatch(dispatch.clone());
+            #[cfg(unix)]
+            let built = built.with_watches(watches.clone());
+            let tool: Arc<dyn Tool> = Arc::new(built);
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
             desktop_tool = Some(tool);
         }
@@ -4680,6 +4703,8 @@ impl GoalRunner {
             pause,
             wake,
             hold,
+            #[cfg(unix)]
+            watches,
             requests,
             dispatch,
             confirmation_gate,
@@ -4796,6 +4821,72 @@ impl GoalRunner {
         (state, terminating, dispatched)
     }
 
+    /// An exact open that was sent leaves a window watch (I7). Once its request has ended as
+    /// `completed` the watch runs: the first new window of the app says so, later, as a
+    /// `goal.observed` of the same id (`effect`, `result`, `evidence`): `last_goal` and `recent`
+    /// of that id in `state.json` take it and nothing else does (the bridge does not forward
+    /// it). Any other ending drops the watch.
+    #[cfg(unix)]
+    fn watch_launch(&self, id: &str, outcome: &str) {
+        if outcome != "completed" {
+            self.watches.end(id);
+            return;
+        }
+        let Some((generation, name, watch, end)) = self.watches.take(id) else {
+            return;
+        };
+        let (bus, requests, watches, id) = (
+            self.bus.clone(),
+            self.requests.clone(),
+            self.watches.clone(),
+            id.to_string(),
+        );
+        let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
+        tokio::spawn(async move {
+            let hushed = |dir: &std::path::Path| {
+                crate::launch_seen::hushed(crate::find_launch::private_live, dir)
+            };
+            let wait_dir = state_dir.clone();
+            let seen = watch
+                .wait(crate::launch_seen::bound(), &end, move || hushed(&wait_dir))
+                .await;
+            // Ended from outside (a cancel, private mode): `end` has said so, nothing to add.
+            if !watches.done(&id) {
+                return;
+            }
+            // Only the request this watch was made for, as it ended: a cancelled, replaced or
+            // evicted one is not told anything, and nothing is said in private mode or after panic.
+            let still_its = matches!(
+                requests.lock().place(&id, Some(generation)),
+                crate::request_table::Place::Finished(o) if o == "completed"
+            );
+            let Some(after) = seen.filter(|_| still_its && !hushed(&state_dir)) else {
+                crate::timings::observed(&id, None);
+                tracing::info!("launch watch: nothing seen, the answer stays dispatched");
+                return;
+            };
+            tracing::info!("launch watch: verified after {} ms", after.as_millis());
+            crate::timings::observed(&id, Some(after));
+            // Its own event, not a second `goal.completed`: it only moves that goal in
+            // `state.json`, and the phone bridge does not forward it.
+            let _ = bus
+                .publish(Event::new(
+                    "goal.observed",
+                    "planner",
+                    json!({
+                        "id": id,
+                        "effect": "verified",
+                        "result": crate::launch_seen::said(&name),
+                        "evidence": crate::evidence_labels::label(
+                            crate::evidence_labels::Stage::Checked,
+                            Some(&format!("a new window of {name} opened")),
+                        ),
+                    }),
+                ))
+                .await;
+        });
+    }
+
     /// The desktop is held by an action that outlived its request: when it returns, say so
     /// (`released_ms` from the cancel), once, as a late `goal.cancelled` for the same id.
     /// It waits on the hold's wake, not on a timer; the hour is only a bound on the task.
@@ -4831,6 +4922,8 @@ impl GoalRunner {
                 pause: self.pause.clone(),
                 wake: self.wake.clone(),
                 hold: self.hold.clone(),
+                #[cfg(unix)]
+                watches: self.watches.clone(),
                 bus: self.bus.clone(),
                 issued: self.confirmation_gate.lock().unwrap().issued.clone(),
                 private_from_start: self.private_mode,
@@ -5032,6 +5125,8 @@ impl GoalRunner {
                         .await;
                     // The terminal event is out: now the request is over.
                     self.requests.lock().finish(&id, outcome);
+                    #[cfg(unix)]
+                    self.watch_launch(&id, outcome);
                     // Whatever way it ended: it is no longer timed (a cancelled one waits for
                     // its release line).
                     crate::timings::finish(&id);

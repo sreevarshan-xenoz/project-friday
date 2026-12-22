@@ -9465,3 +9465,67 @@ async fn a_goal_over_a_50k_journal_never_stalls_the_runtime() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// I7: the watch of a launch is ended only by a cancel that names its request (its generation,
+/// when it gives one); a stale one touches nothing, and the right one leaves the ask's timing
+/// entry alone, so its three cancel stages are still written.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_cancel_that_names_the_request_ends_its_launch_watch() {
+    let bus = EventBus::new();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let handle = GoalRunner::new(bus.clone())
+        .with_answerer(model.clone())
+        .start();
+    let control = handle.control();
+    handle.admit(
+        "a".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("a");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    let gen_a = handle.generation("a").expect("A is admitted");
+    crate::timings::test_track("a");
+    let dir = std::env::temp_dir().join(format!("friday-watch-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.sock");
+    let _listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let watch = crate::launch_seen::Watch::begin_at(path, vec!["foot".to_string()])
+        .await
+        .expect("a watch");
+    control.watches.register("a", gen_a, "Foot", watch);
+
+    // Not this request (another generation, another id, none): the watch is alive.
+    let r = control.cancel("a", Some(gen_a + 100)).await;
+    assert_eq!(r["cancel"], "unknown", "{r}");
+    let r = control.cancel("no-such-ask", None).await;
+    assert_eq!(r["cancel"], "unknown", "{r}");
+    assert!(!control.watches.is_empty(), "a stale cancel left it alone");
+    assert!(!crate::timings::test_stages("a").contains(&"cancel_ack".to_string()));
+
+    // The right one: the watch ends, and the cancel stages are written (the ask's timing
+    // entry was not taken from under them).
+    let r = control.cancel("a", Some(gen_a)).await;
+    assert_ne!(r["cancel"], "unknown", "{r}");
+    assert!(control.watches.is_empty(), "the right cancel ended it");
+    model.release.add_permits(1);
+    let ended = tokio::time::timeout(SLOW_RUNNER_WAIT, async {
+        while handle.snapshot().current.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the cancelled ask ended");
+    let stages = crate::timings::test_stages("a");
+    for stage in ["cancel_ack", "termination", "release"] {
+        assert!(stages.iter().any(|s| s == stage), "{stage} in {stages:?}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
