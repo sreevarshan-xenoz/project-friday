@@ -1,0 +1,1055 @@
+{
+ "about": "Shared golden fixtures for instant (no-model) answers. Each case is a phrase and what the local path must do with it: an action with its arguments, or none (the normal path, the model). Both runners read this one file: iso/friday/test/checks/cli.sh (bash, via tests/fixtures/instant-answers.sh) and windows-tray/FridayTray.Tests/InstantAnswerFixtureTests.cs (C#). They test the PARSE, never the effect. A case may carry 'switch' (the feature switch that must be on; with it off the result is none) and 'except' (a per-platform result with a reason; nothing is skipped silently).",
+ "not_in_fixtures": [
+  {
+   "family": "saved routines ('run <name>')",
+   "reason": "depends on routines saved on the machine; tested in cli.sh with its own files"
+  },
+  {
+   "family": "saved workspaces ('save this as ...', 'restore ...')",
+   "reason": "depends on saved workspaces; tested in cli.sh"
+  },
+  {
+   "family": "undo",
+   "reason": "depends on the undo journal; tested in cli.sh"
+  }
+ ],
+ "cases": [
+  {
+   "phrase": "battery",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "Battery level?",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "how much battery is left",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "  how much battery do I have.  ",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "BATTERY STATUS!",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "battery status",
+   "expect": {
+    "action": "battery"
+   }
+  },
+  {
+   "phrase": "what is a battery",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "battery life of the iphone",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "how long does a laptop battery last",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "timer 5 min",
+   "expect": {
+    "action": "timer",
+    "seconds": 300,
+    "label": "5 minutes"
+   }
+  },
+  {
+   "phrase": "set a timer for 1 minute",
+   "expect": {
+    "action": "timer",
+    "seconds": 60,
+    "label": "1 minute"
+   }
+  },
+  {
+   "phrase": "Timer for 30 seconds!",
+   "expect": {
+    "action": "timer",
+    "seconds": 30,
+    "label": "30 seconds"
+   }
+  },
+  {
+   "phrase": "SET TIMER 2H",
+   "expect": {
+    "action": "timer",
+    "seconds": 7200,
+    "label": "2 hours"
+   }
+  },
+  {
+   "phrase": "a timer 1 hr",
+   "expect": {
+    "action": "timer",
+    "seconds": 3600,
+    "label": "1 hour"
+   }
+  },
+  {
+   "phrase": "set a timer for 10 mins.",
+   "expect": {
+    "action": "timer",
+    "seconds": 600,
+    "label": "10 minutes"
+   }
+  },
+  {
+   "phrase": "how do I make a timer in python",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "timer five minutes",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "set a timer for 5 minutes \"tea\"",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is a timer",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "remind me in 10 minutes",
+   "expect": {
+    "action": "remind",
+    "seconds": 600,
+    "what": ""
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the tray has no reminder command; a reminder is a standing task on Windows, which goes through the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "Remind me in 5 min to stretch",
+   "expect": {
+    "action": "remind",
+    "seconds": 300,
+    "what": "stretch"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the tray has no reminder command; a reminder is a standing task on Windows, which goes through the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "remind me tomorrow to call back",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "volume 40",
+   "expect": {
+    "action": "volume",
+    "percent": 40
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Windows tray has no volume control of its own; the daemon's host does it, so it takes the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "Set the volume to 70%",
+   "expect": {
+    "action": "volume",
+    "percent": 70
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Windows tray has no volume control of its own; the daemon's host does it, so it takes the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "set volume 200",
+   "expect": {
+    "action": "volume",
+    "percent": 150
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Windows tray has no volume control of its own; the daemon's host does it, so it takes the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "mute",
+   "expect": {
+    "action": "mute",
+    "on": true
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Windows tray has no volume control of its own; the daemon's host does it, so it takes the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "Unmute the sound.",
+   "expect": {
+    "action": "mute",
+    "on": false
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Windows tray has no volume control of its own; the daemon's host does it, so it takes the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "what is the volume of a sphere",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "mute the microphone",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "do not disturb on",
+   "expect": {
+    "action": "dnd",
+    "on": true
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "Windows has no do-not-disturb switch the tray can set; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "turn DND off",
+   "expect": {
+    "action": "dnd",
+    "on": false
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "Windows has no do-not-disturb switch the tray can set; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "wifi settings",
+   "expect": {
+    "action": "settings"
+   }
+  },
+  {
+   "phrase": "open the Wi-Fi settings",
+   "expect": {
+    "action": "settings"
+   }
+  },
+  {
+   "phrase": "network controls",
+   "expect": {
+    "action": "settings"
+   }
+  },
+  {
+   "phrase": "bluetooth settings",
+   "expect": {
+    "action": "settings"
+   }
+  },
+  {
+   "phrase": "sound settings",
+   "expect": {
+    "action": "settings"
+   },
+   "except": {
+    "linux": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the Linux phrase list opens the controls for Wi-Fi, network and Bluetooth only; sound settings goes to the model there (the Windows tray opens its sound page)"
+    }
+   }
+  },
+  {
+   "phrase": "explain wifi settings on routers",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what are bluetooth settings",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "What did I miss?",
+   "expect": {
+    "action": "brief"
+   },
+   "switch": "brief"
+  },
+  {
+   "phrase": "catch me up",
+   "expect": {
+    "action": "brief"
+   },
+   "switch": "brief"
+  },
+  {
+   "phrase": "Good morning, Friday",
+   "expect": {
+    "action": "brief"
+   },
+   "switch": "brief"
+  },
+  {
+   "phrase": "morning brief",
+   "expect": {
+    "action": "brief"
+   },
+   "switch": "brief"
+  },
+  {
+   "phrase": "what did i miss in the rust 1.90 release",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what time is it",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "What's the time?",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what is the time now",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "tell me the time",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "TELL ME THE CURRENT TIME",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what’s the time right now",
+   "expect": {
+    "action": "time"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what's the date",
+   "expect": {
+    "action": "date"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "What is the date today?",
+   "expect": {
+    "action": "date"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what day is it",
+   "expect": {
+    "action": "date"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what's today's date",
+   "expect": {
+    "action": "date"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what is today’s date",
+   "expect": {
+    "action": "date"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what time is the meeting",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what time zone is paris in",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "time",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "2+2",
+   "expect": {
+    "action": "calc",
+    "expr": "2+2"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what is 12 * 7",
+   "expect": {
+    "action": "calc",
+    "expr": "12 * 7"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "Calculate 100 / 4",
+   "expect": {
+    "action": "calc",
+    "expr": "100 / 4"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "15% of 80",
+   "expect": {
+    "action": "calc",
+    "expr": "15/100*80"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what's 20 % of 50?",
+   "expect": {
+    "action": "calc",
+    "expr": "20/100*50"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "how much is (3 + 4) x 2",
+   "expect": {
+    "action": "calc",
+    "expr": "(3 + 4) * 2"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "6 ÷ 3",
+   "expect": {
+    "action": "calc",
+    "expr": "6 / 3"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "10 - 3",
+   "expect": {
+    "action": "calc",
+    "expr": "10 - 3"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "5 km to mi",
+   "expect": {
+    "action": "calc",
+    "expr": "5 km to mi"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "unit conversions need a units library (qalc on Linux); the tray does arithmetic and percentages only, the rest goes to the model"
+    }
+   }
+  },
+  {
+   "phrase": "convert 10 kg to lb",
+   "expect": {
+    "action": "calc",
+    "expr": "10 kg to lb"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "unit conversions need a units library (qalc on Linux); the tray does arithmetic and percentages only, the rest goes to the model"
+    }
+   }
+  },
+  {
+   "phrase": "-40 c to f",
+   "expect": {
+    "action": "calc",
+    "expr": "-40 °C to °F"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "unit conversions need a units library (qalc on Linux); the tray does arithmetic and percentages only, the rest goes to the model"
+    }
+   }
+  },
+  {
+   "phrase": "2026-11-22",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "123-456-7890",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "192.0.2.1/24",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1.0.0-1",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "24/7",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "50/50",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is the capital of France",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is 2 plus 2 in python",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is 'a+b'",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "\"2+2\"",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "pause",
+   "expect": {
+    "action": "media",
+    "verb": "pause"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "Pause the music",
+   "expect": {
+    "action": "media",
+    "verb": "pause"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "play",
+   "expect": {
+    "action": "media",
+    "verb": "play"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "resume",
+   "expect": {
+    "action": "media",
+    "verb": "play"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "play/pause",
+   "expect": {
+    "action": "media",
+    "verb": "play-pause"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "toggle the music",
+   "expect": {
+    "action": "media",
+    "verb": "play-pause"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "next",
+   "expect": {
+    "action": "media",
+    "verb": "next"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "skip this song",
+   "expect": {
+    "action": "media",
+    "verb": "next"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "previous track",
+   "expect": {
+    "action": "media",
+    "verb": "previous"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "stop the music",
+   "expect": {
+    "action": "media",
+    "verb": "stop"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "media words go to the daemon's host on Windows (the normal path), which knows whether a player is running; the tray does not send media keys"
+    }
+   }
+  },
+  {
+   "phrase": "last",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "stop",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "play something by queen",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "pause the movie in my head and explain it",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "brightness 40%",
+   "expect": {
+    "action": "brightness",
+    "set": 40
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "brightness goes to the daemon's host on Windows (the normal path); the tray has no brightness control"
+    }
+   }
+  },
+  {
+   "phrase": "Set the screen brightness to 80 percent",
+   "expect": {
+    "action": "brightness",
+    "set": 80
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "brightness goes to the daemon's host on Windows (the normal path); the tray has no brightness control"
+    }
+   }
+  },
+  {
+   "phrase": "brightness up",
+   "expect": {
+    "action": "brightness",
+    "step": "up"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "brightness goes to the daemon's host on Windows (the normal path); the tray has no brightness control"
+    }
+   }
+  },
+  {
+   "phrase": "turn the screen brightness down",
+   "expect": {
+    "action": "brightness",
+    "step": "down"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "brightness goes to the daemon's host on Windows (the normal path); the tray has no brightness control"
+    }
+   }
+  },
+  {
+   "phrase": "lower the brightness",
+   "expect": {
+    "action": "brightness",
+    "step": "down"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "brightness goes to the daemon's host on Windows (the normal path); the tray has no brightness control"
+    }
+   }
+  },
+  {
+   "phrase": "what is brightness",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "send this to my phone",
+   "expect": {
+    "action": "phone_send",
+    "thread": false
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the phone link and the answers archive are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "share the conversation to phone",
+   "expect": {
+    "action": "phone_send",
+    "thread": true
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the phone link and the answers archive are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "what did you tell me about tax last week",
+   "expect": {
+    "action": "past_answers"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the phone link and the answers archive are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "keep this idea: use a bigger font",
+   "expect": {
+    "action": "thought",
+    "kind": "idea",
+    "text": "use a bigger font"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "notes of ideas and decisions are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "We decided to ship on Friday",
+   "expect": {
+    "action": "thought",
+    "kind": "decision",
+    "text": "ship on Friday"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "notes of ideas and decisions are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "open question: who owns the Windows build",
+   "expect": {
+    "action": "thought",
+    "kind": "question",
+    "text": "who owns the Windows build"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "notes of ideas and decisions are not in the tray's local path yet; the normal path"
+    }
+   }
+  },
+  {
+   "phrase": "",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "   ",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "open firefox",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is the weather",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "hello",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "help",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "tell me a joke",
+   "expect": {
+    "action": "none"
+   }
+  }
+ ]
+}
