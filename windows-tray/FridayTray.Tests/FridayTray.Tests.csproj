@@ -21,6 +21,8 @@
   <ItemGroup>
     <!-- The golden cases for instant answers, shared with the Linux CLI check (tests/fixtures). -->
     <Content Include="../../tests/fixtures/instant-answers.json" Link="instant-answers.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The friday.env reading cases, shared with the daemon's reader (services/intelligence/src/live_env.rs). -->
+    <Content Include="../../tests/fixtures/friday-env-cases.json" Link="friday-env-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../FridayTray.Core/FridayTray.Core.csproj" />

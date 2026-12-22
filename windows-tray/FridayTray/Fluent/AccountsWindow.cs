@@ -229,7 +229,7 @@ internal sealed class AccountsWindow : CardWindow
         var updated = add ? AgentClis.AddId(Env, id) : AgentClis.RemoveId(Env, id);
         Directory.CreateDirectory(Path.GetDirectoryName(_envPath)!);
         var tmp = _envPath + ".tmp";
-        File.WriteAllText(tmp, updated);
+        File.WriteAllText(tmp, EnvFile.ForWrite(updated));
         File.Move(tmp, _envPath, overwrite: true);
     }
 }

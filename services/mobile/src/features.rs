@@ -1,6 +1,13 @@
 //! Features the person switched off (`friday feature <name> off`, the
 //! Features page). The list is read each time, so a switch counts from the
 //! next ask without a restart.
+//!
+//! On Windows the tray's Settings and the presets (simple mode, quiet) write the list into
+//! `FRIDAY_FEATURES_OFF` in `friday.env`, not into a `features-off` file, and do not restart the
+//! daemon for most switches. So there the daemon reads that value live from `friday.env`
+//! ([`off_var`]), through the same cached reader as private mode, and a value in the file wins
+//! over the environment the daemon was started with: a switch turned back on works too.
+//! Linux is unchanged: the environment, and the `features-off` file.
 
 use std::path::PathBuf;
 
@@ -38,10 +45,16 @@ fn off_file() -> PathBuf {
     config_dir().join("features-off")
 }
 
+/// The switches that are off in `FRIDAY_FEATURES_OFF` (comma-separated): on Windows what
+/// `friday.env` in `config_dir` says now, else the environment the process started with.
+pub fn off_var(config_dir: &std::path::Path) -> String {
+    friday_intelligence::live_env::off_var(config_dir)
+}
+
 /// Whether `name` is on: not a line of the file, nor in the variable.
 pub fn on(name: &str) -> bool {
     let file = std::fs::read_to_string(off_file()).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(&config_dir());
     on_in(&file, &var, name)
 }
 
@@ -51,7 +64,7 @@ pub fn on(name: &str) -> bool {
 pub fn opt_in_on(name: &str) -> bool {
     let dir = config_dir();
     let file = std::fs::read_to_string(dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(&dir);
     opt_in_on_in(&dir, &file, &var, name)
 }
 
@@ -66,7 +79,7 @@ fn on_in(file: &str, var: &str, name: &str) -> bool {
 /// Like [`opt_in_on`] for a given config folder (a test, or a caller that was handed one).
 pub(crate) fn opt_in_on_dir(config_dir: &std::path::Path, name: &str) -> bool {
     let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(config_dir);
     opt_in_on_in(config_dir, &file, &var, name)
 }
 
@@ -92,7 +105,7 @@ pub(crate) fn opt_in_on_in_dir(config_dir: &std::path::Path, name: &str) -> bool
 
 pub(crate) fn on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
     let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(config_dir);
     on_in(&file, &var, name)
 }
 

@@ -145,6 +145,15 @@ impl FreeTrainingChoice {
 }
 
 pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
+    // The tray's own override names the folder itself (isolated runs); the same as friday-mobile's.
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var("FRIDAY_CONFIG_DIR")
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+    {
+        return Some(std::path::PathBuf::from(dir));
+    }
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
@@ -159,13 +168,19 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
 
 /// Whether one of FRIDAY's switches is on (`friday feature`): not listed in
 /// `features-off` in FRIDAY's config folder nor in `FRIDAY_FEATURES_OFF`
-/// (Windows); the same check as friday-mobile's. Read each time, so a switch
-/// counts from the next request.
+/// (on Windows read live from `friday.env`, by `live_env`, the one reader that
+/// friday-mobile's `features` uses too). Read each time, so a switch counts
+/// from the next request.
 pub(crate) fn feature_on(name: &str) -> bool {
-    let file = config_dir()
+    let dir = config_dir();
+    let file = dir
+        .as_ref()
         .and_then(|d| std::fs::read_to_string(d.join("features-off")).ok())
         .unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = dir
+        .as_deref()
+        .map(crate::live_env::off_var)
+        .unwrap_or_else(|| std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default());
     !file.lines().any(|l| l.trim() == name) && !var.split(',').any(|v| v.trim() == name)
 }
 
@@ -194,8 +209,12 @@ pub fn free_training_choice_in(
 
 /// Read the tri-state `free-models-may-train` choice from FRIDAY's config dir.
 pub fn free_training_choice() -> FreeTrainingChoice {
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
-    free_training_choice_in(config_dir().as_deref(), &var)
+    let dir = config_dir();
+    let var = dir
+        .as_deref()
+        .map(crate::live_env::off_var)
+        .unwrap_or_else(|| std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default());
+    free_training_choice_in(dir.as_deref(), &var)
 }
 
 fn write_owner_only_marker(path: &std::path::Path) -> std::io::Result<()> {
