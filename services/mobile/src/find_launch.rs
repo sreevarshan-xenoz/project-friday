@@ -2989,6 +2989,7 @@ mod tests {
     }
 
     /// Sets a file's (or folder's) modification time `hours` ago.
+    #[cfg(unix)]
     fn age(path: &Path, hours: u64) {
         let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
         std::fs::File::open(path)
@@ -2997,6 +2998,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_app_list_is_kept_until_a_file_changes() {
         let dir = temp("cache");
@@ -3045,6 +3047,7 @@ mod tests {
 
     /// An app whose file was edited, hidden or whose `TryExec` program went is not started,
     /// whatever a list read earlier says.
+    #[cfg(unix)]
     #[tokio::test]
     async fn launch_reads_the_entry_again_before_it_starts_it() {
         let dir = temp("fresh");
@@ -3114,6 +3117,7 @@ mod tests {
         assert!(apps_cached(&dirs).is_empty(), "the link's target changed");
     }
 
+    #[cfg(unix)]
     fn stamps_of(dir: &Path) -> usize {
         *STAMPS.lock().unwrap().get(dir).unwrap_or(&0)
     }
@@ -3121,6 +3125,7 @@ mod tests {
     /// The folder is read once for an ask, whether later questions about it hold the raw
     /// goal or the goal with earlier turns and memory after it; a remembered "open X" in
     /// that context never makes another ask match.
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_ask_reads_the_folder_once_with_or_without_earlier_turns() {
         let dir = temp("once");
@@ -3159,6 +3164,7 @@ mod tests {
 
     /// Not a test: the per-ask cost of the app list with 300 entries (`cargo test -p
     /// friday-mobile --lib measure_300 -- --ignored --nocapture`).
+    #[cfg(unix)]
     #[test]
     #[ignore]
     fn measure_300_entries() {
