@@ -27,7 +27,10 @@ internal sealed class TrayContext : ApplicationContext
     private readonly TouchHost _touch;
     private readonly ShowMeHost _showMe;
     private string _mode = "";
-    private bool _asking;
+    // The ask being answered by the model, and whether an ask box is open (one owner: AskRun).
+    private readonly AskRun _run = new();
+    // Who is being read aloud now: a card that is replaced or closed stops speech only if it is the speaker.
+    private readonly SpeechOwner _speech = new();
 
     public TrayContext(Install install)
     {
@@ -380,19 +383,6 @@ internal sealed class TrayContext : ApplicationContext
         return true;
     }
 
-    // The request on its way now; a newer question cancels it.
-    private CancellationTokenSource? _inflight;
-
-    /// <summary>The newest question wins: an answer still on its way is cancelled.</summary>
-    private async Task ReplaceInflightAsync()
-    {
-        if (!_asking || _inflight is not { } current)
-            return;
-        current.Cancel();
-        for (var i = 0; i < 40 && _asking; i++)
-            await Task.Delay(50);
-    }
-
     /// <summary>
     /// The pet's asks. A card of the pet's took the focus, so the window the ask is about (the one
     /// that was in front when the menu opened) is brought back first, and "Type it" and a screen
@@ -429,10 +419,12 @@ internal sealed class TrayContext : ApplicationContext
     /// <param name="typed">A question already typed (into the pet's box): asked through the rest of this path as the ask box's Send would, without opening the box.</param>
     private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null, string? dropText = null, bool dropFile = false)
     {
-        await ReplaceInflightAsync();
-        if (_asking)
+        // One ask box at a time. A running ask is left alone: a new question replaces it only once it is
+        // really sent to the model (RunRequestAsync begins a new AskRun token), never by opening this box,
+        // pressing Esc or getting a local answer.
+        var stage = _run.TryEnterStage();
+        if (stage is null)
             return;
-        _asking = true;
         try
         {
             // The window in front, read before anything of ours opens. "Ask
@@ -564,7 +556,9 @@ internal sealed class TrayContext : ApplicationContext
                 question = chip.Question;
                 kind = AskKind.Screen;
             }
-            _log.Remember(question);
+            // Not while the panic switch is on: FRIDAY is stopped, and as on Linux nothing is kept.
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(question);
             if (attachedFile is null && form?.AboutWindow == true)
                 kind = AskKind.Screen;
 
@@ -575,15 +569,12 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
 
-            // The battery, a timer, a settings page: answered here, nothing sent.
-            if (kind == AskKind.Plain && attachedFile is null && LocalCommands.Parse(question) is { } local && LocalOn(local))
-            {
-                if (local.Kind == LocalKind.Brief)
-                    await RunBriefAsync(question);
-                else
-                    RunLocal(question, local);
+            // The battery, a timer, a settings page, the time, a sum: answered here, nothing sent.
+            // Only when nothing is attached: a selection, the screen, a dropped text or file, a file in the box
+            // all mean the question is about that, and go to the model.
+            if (LocalCommands.NothingAttached(kind == AskKind.Plain, context is not null, attachedFile is not null, dropText is not null, dropFile)
+                && await TryLocalAsync(question))
                 return;
-            }
 
             // "Where's …" / "show me …": a ring round that control in the window in front (switch show-me). When FRIDAY
             // can't see inside that app or nothing fits, the question goes on and is answered in words, as on Linux.
@@ -677,11 +668,13 @@ internal sealed class TrayContext : ApplicationContext
                 if (docs.Ok)
                     request = Asking.WithDocs(request, docs.Output);
             }
+            // The box phase is over: a newer ask may open its own box while this one is answered.
+            stage.Dispose();
             await RunRequestAsync(kind, asked, context, request, confirm: null, answer: null, new AskOptions(Web: web, Region: area?.Arg));
         }
         finally
         {
-            _asking = false;
+            stage.Dispose();
         }
     }
 
@@ -748,16 +741,34 @@ internal sealed class TrayContext : ApplicationContext
     /// </summary>
     private async Task RunDueTasksAsync()
     {
-        if (_asking || _runningDue)
+        if (_run.Busy || _runningDue)
             return;
         _runningDue = true;
         try
         {
-            foreach (var goal in StandingTasks.TakeDue(_install.Paths.StandingDueFile))
+            var goals = StandingTasks.TakeDue(_install.Paths.StandingDueFile);
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            for (var i = 0; i < goals.Count; i++)
             {
-                while (_asking)
-                    await Task.Delay(1000);
-                await AskTextAsync(goal, scheduled: true);
+                try
+                {
+                    while (_run.Busy)
+                    {
+                        // Never for ever: after 10 minutes (or at exit) what is left goes back for the next sweep.
+                        if (waited.Elapsed >= StandingTasks.MaxWait)
+                        {
+                            StandingTasks.Requeue(_install.Paths.StandingDueFile, goals.Skip(i));
+                            return;
+                        }
+                        await Task.Delay(1000, _exit.Token);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    StandingTasks.Requeue(_install.Paths.StandingDueFile, goals.Skip(i));
+                    return;
+                }
+                await AskTextAsync(goals[i], scheduled: true);
             }
         }
         catch (IOException e)
@@ -771,6 +782,8 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool _runningDue;
+    // Cancelled when the tray exits: ends the standing tasks' wait.
+    private readonly CancellationTokenSource _exit = new();
     private readonly HashSet<string> _knownFinishedRunIds = new(StringComparer.Ordinal);
     /// <summary>The step each waiting run last showed, so a new one opens a new window.</summary>
     private readonly Dictionary<string, string> _shownStep = new(StringComparer.Ordinal);
@@ -869,7 +882,7 @@ internal sealed class TrayContext : ApplicationContext
     private async Task AskOrTalkAsync()
     {
         await StopForTheKeyAsync();
-        if (_asking || !Listening.Installed(_install.Paths)
+        if (_run.StageOpen || !Listening.Installed(_install.Paths)
             || !AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "hold-to-talk"))
         {
             await AskAsync(AskKind.Plain);
@@ -895,11 +908,12 @@ internal sealed class TrayContext : ApplicationContext
     private async Task PetPressAsync(int press)
     {
         await Task.Delay(PetBubble.HoldTime);
-        if (_asking || !_pet.StillPressed(press))
+        if (_run.StageOpen || !_pet.StillPressed(press))
             return;
+        _run.OnStep(AskStep.PetPressed);
         await StopForTheKeyAsync();
-        // The press may have ended, or an ask begun, while FRIDAY was stopped.
-        if (_asking)
+        // The press may have ended, or an ask box opened, while FRIDAY was stopped.
+        if (_run.StageOpen)
             return;
         switch (_pet.TalkStart(press))
         {
@@ -917,9 +931,34 @@ internal sealed class TrayContext : ApplicationContext
     private async Task StopForTheKeyAsync()
     {
         if (Speaking.Enabled(_install.Paths))
-            Ctl.StopSaying(_install);
+            StopAllSpeech();
         try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        await ReplaceInflightAsync();
+        // The key stops talking and listening only: the answer on its way is replaced only by a question
+        // that is really sent (AskRun.Begin in RunRequestAsync), not by the key, the box or a local answer.
+        _run.OnStep(AskStep.HotkeyPressed);
+        await Task.CompletedTask;
+    }
+
+    /// <summary>The person's own stop, panic, or the talk key: all speech ends.</summary>
+    private void StopAllSpeech()
+    {
+        _speech.StopAll();
+        Ctl.StopSaying(_install);
+    }
+
+    /// <summary>Ends a reading begun for <paramref name="card"/>; the global stop is sent only if that card is the one speaking.</summary>
+    private void StopSpeechOf(AnswerWindow? card, SayStream? saying = null)
+    {
+        var mine = card is not null && _speech.Stop(card);
+        if (saying is not null)
+        {
+            if (mine)
+                saying.Stop();
+            else
+                saying.Release();
+        }
+        else if (mine)
+            Ctl.StopSaying(_install);
     }
 
     // The `friday-ctl listen hold` running now, if any (the tray quitting ends it).
@@ -934,9 +973,11 @@ internal sealed class TrayContext : ApplicationContext
     {
         string text;
         int code;
-        if (_asking || !held())
+        if (!held())
             return;
-        _asking = true;
+        var listening = _run.TryEnterStage();
+        if (listening is null)
+            return;
         try
         {
             _icon.Text = "FRIDAY: listening…";
@@ -991,7 +1032,7 @@ internal sealed class TrayContext : ApplicationContext
         finally
         {
             _talker = null;
-            _asking = false;
+            listening.Dispose();
             UpdateStatus();
         }
         // Let go almost at once: that was a tap after all.
@@ -1009,32 +1050,20 @@ internal sealed class TrayContext : ApplicationContext
         // What was heard, to edit or drop first (Voice page: show what was heard first).
         if (Listening.PreviewOn(_install.Paths) && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "voice-preview"))
         {
-            // Busy while it's open: nothing else starts an ask meanwhile.
-            if (_asking)
+            // Busy while it's open: no other box opens meanwhile.
+            using var preview = _run.TryEnterStage();
+            if (preview is null)
                 return;
-            _asking = true;
-            bool use;
-            try
-            {
-                var box = new AskWindow(AskKind.Plain, "What was heard", null, []) { Initial = text };
-                use = box.ShowDialog() == true && box.Question.Length > 0;
-                if (use)
-                    text = box.Question;
-            }
-            finally { _asking = false; }
+            var box = new AskWindow(AskKind.Plain, "What was heard", null, []) { Initial = text };
+            var use = box.ShowDialog() == true && box.Question.Length > 0;
+            if (use)
+                text = box.Question;
             if (!use)
                 return;
         }
         // Spoken like typed: "set a timer for 5 minutes" is answered here too.
-        if (LocalCommands.Parse(text) is { } local && LocalOn(local))
-        {
-            _log.Remember(text);
-            if (local.Kind == LocalKind.Brief)
-                await RunBriefAsync(text);
-            else
-                RunLocal(text, local);
+        if (await TryLocalAsync(text, remember: true))
             return;
-        }
         await AskTextAsync(text, spoken: true);
     }
 
@@ -1042,26 +1071,45 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task AskTextAsync(string question, bool spoken = false, bool scheduled = false)
     {
-        if (_asking)
+        // A standing task never replaces a person's ask; any other question is the newest and replaces it.
+        if (scheduled && _run.Busy)
             return;
-        _asking = true;
         // Asked from the tray or a standing task: no window to type into.
         _askTarget = IntPtr.Zero;
-        try
-        {
+        // Not while the panic switch is on: nothing is kept, as on Linux.
+        if (!PanicSwitch.On(_install.Paths))
             _log.Remember(question);
-            var (asked, web) = Asking.WebQuestion(question);
-            await RunRequestAsync(AskKind.Plain, asked, null, Asking.BuildRequest(asked, null), confirm: null, answer: null, new AskOptions(Web: web, Spoken: spoken, Scheduled: scheduled));
-        }
-        finally
-        {
-            _asking = false;
-        }
+        var (asked, web) = Asking.WebQuestion(question);
+        await RunRequestAsync(AskKind.Plain, asked, null, Asking.BuildRequest(asked, null), confirm: null, answer: null, new AskOptions(Web: web, Spoken: spoken, Scheduled: scheduled));
     }
 
-    /// <summary>A local command whose feature is off goes to the model like any ask.</summary>
-    private bool LocalOn(LocalCommand cmd) =>
-        cmd.Kind != LocalKind.Brief || AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "brief");
+    /// <summary>
+    /// Answers a question this PC can answer itself, before anything is sent. The time, a sum, the battery,
+    /// a timer and a settings page do not touch the daemon (so they show at once while a goal runs); the
+    /// brief reads FRIDAY's own records through friday-ctl. The panic switch stops it as it stops every ask;
+    /// a switch that is off sends the question on to the model. False: not a local question.
+    /// </summary>
+    private async Task<bool> TryLocalAsync(string question, bool remember = false)
+    {
+        if (LocalCommands.Parse(question) is not { } local)
+            return false;
+        var env = LocalCommands.SafeEnv(_install.Paths);
+        switch (LocalCommands.Gate(local, PanicSwitch.On(_install.Paths), name => AppSettings.FeatureOn(env, name)))
+        {
+            case LocalGate.Model:
+                return false;
+            case LocalGate.Stopped:
+                Notify("FRIDAY is stopped", "The panic switch is on. Turn FRIDAY back on from the tray menu (Stop everything).", ToolTipIcon.Info);
+                return true;
+        }
+        if (remember)
+            _log.Remember(question);
+        if (local.Kind == LocalKind.Brief)
+            await RunBriefAsync(question);
+        else
+            RunLocal(question, local);
+        return true;
+    }
 
     /// <summary>"What did I miss?": friday-ctl brief reads FRIDAY's own records (nothing is
     /// sent), shown and read aloud like any answer.</summary>
@@ -1069,7 +1117,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         // Read aloud the way any answer is (the spoken-answers setting), not here too.
         var (ok, said) = await Ctl.RunAsync(_install, ["brief"], TimeSpan.FromSeconds(60));
-        var outcome = new AskOutcome(ok, ok ? said.Trim() : "Couldn't put the brief together: " + said.Trim(), null, false);
+        var outcome = new AskOutcome(ok, ok ? said.Trim() : "Couldn't put the brief together: " + said.Trim(), null, false, Local: true);
         _log.Save(question, null, outcome, DateTime.Now);
         var answer = NewAnswerWindow(AskKind.Plain, question, "");
         answer.CanAskAnother = false;
@@ -1095,6 +1143,12 @@ internal sealed class TrayContext : ApplicationContext
                         power.PowerLineStatus == PowerLineStatus.Online,
                         power.BatteryChargeStatus.HasFlag(BatteryChargeStatus.Charging));
                     break;
+                case LocalKind.Clock:
+                    text = LocalCommands.ClockAnswer(cmd, DateTime.Now, System.Globalization.CultureInfo.CurrentCulture);
+                    break;
+                case LocalKind.Calc:
+                    text = LocalCommands.CalcAnswer(cmd);
+                    break;
                 case LocalKind.Timer:
                     var label = cmd.Label;
                     var ui = SynchronizationContext.Current;
@@ -1113,7 +1167,7 @@ internal sealed class TrayContext : ApplicationContext
         {
             text = "Couldn't do that: " + e.Message;
         }
-        var outcome = new AskOutcome(!text.StartsWith("Couldn't"), text, null, false);
+        var outcome = new AskOutcome(!text.StartsWith("Couldn't"), text, null, false, Local: true);
         _log.Save(question, null, outcome, DateTime.Now);
         var answer = NewAnswerWindow(AskKind.Plain, question, "");
         answer.CanAskAnother = false;
@@ -1128,6 +1182,9 @@ internal sealed class TrayContext : ApplicationContext
         // streams (state.json's current.partial). Not for a screen ask:
         // FRIDAY captures the focused window, which must still be the one
         // asked about, so that window opens with the first words.
+        // This question is the current one now: the one before it (if any) is cancelled at once, and only
+        // this token can end this ask (a late finish of the old one never touches it).
+        using var ask = _run.Begin();
         using var poll = new System.Windows.Forms.Timer { Interval = 250 };
         string? shown = null;
         // Spoken answers start with the first sentence while the rest streams
@@ -1139,7 +1196,14 @@ internal sealed class TrayContext : ApplicationContext
         {
             if (!speakEarly)
                 return;
-            saying ??= Ctl.StartSaying(_install);
+            // Only the current ask speaks: a replaced one is silent from the moment it is replaced.
+            if (!ask.IsCurrent || ask.IsCancelled || answer is null)
+                return;
+            if (saying is null)
+            {
+                saying = Ctl.StartSaying(_install);
+                _speech.Start(answer);
+            }
             saying?.Feed(partial);
         }
         if (kind == AskKind.Screen)
@@ -1159,6 +1223,12 @@ internal sealed class TrayContext : ApplicationContext
 
             poll.Tick += (_, _) =>
             {
+                // A replaced or ended ask does nothing more: its late ticks never touch the newer ask's card or voice.
+                if (ask.IsCancelled || !ask.IsCurrent)
+                {
+                    poll.Stop();
+                    return;
+                }
                 var partial = ReadPartial(request);
                 if (partial != null && partial != shown && !answer.IsClosed)
                 {
@@ -1171,8 +1241,6 @@ internal sealed class TrayContext : ApplicationContext
         }
         // A screen answer streams through friday-ctl's own output; its
         // window opens with the first words (the capture is done by then).
-        using var inflight = new CancellationTokenSource();
-        _inflight = inflight;
         var ui = SynchronizationContext.Current;
         // Where the control of a point ask is (its receipt says), and whether it has been ringed already.
         PhysicalRect? pointAt = null;
@@ -1188,7 +1256,7 @@ internal sealed class TrayContext : ApplicationContext
                 pointAt = anchor ?? pointAt;
                 ui.Post(_ =>
                 {
-                    if (inflight.IsCancellationRequested)
+                    if (ask.IsCancelled)
                         return;
                     // The latest: a screenshot after the text got no answer
                     // replaces what the card said (no word was shown yet).
@@ -1213,7 +1281,7 @@ internal sealed class TrayContext : ApplicationContext
             ui.Post(_ =>
             {
                 // Replaced by a newer question: its late lines open nothing.
-                if (inflight.IsCancellationRequested)
+                if (ask.IsCancelled)
                     return;
                 if (answer is null || answer.IsClosed)
                     answer = NewAnswerWindow(kind, question, "", pointAt);
@@ -1230,29 +1298,43 @@ internal sealed class TrayContext : ApplicationContext
                 Asking.CtlArguments(kind, question, request, confirm, options),
                 TimeSpan.FromSeconds(240),
                 onLine,
-                inflight.Token,
+                ask.Cancel,
                 kind == AskKind.Screen ? null : request);
         }
-        catch
+        catch (Exception e)
         {
-            _pet.Asking(false, failed: true);
-            throw;
+            // Never leave the "Thinking" card or a half-read answer behind: say what went wrong.
+            poll.Stop();
+            if (ask.IsCurrent)
+                _pet.Asking(false, failed: true);
+            StopSpeechOf(answer, saying);
+            if (!ask.IsCancelled)
+            {
+                if (answer is { IsClosed: false })
+                    answer.ShowOutcome(new AskOutcome(false, "Couldn't ask: " + e.Message, null, false));
+                else
+                    Notify("FRIDAY", "Couldn't ask: " + e.Message, ToolTipIcon.Warning);
+            }
+            else if (answer is { IsClosed: false })
+                answer.Close();
+            return;
         }
         var (ok, output, exitCode) = run;
-        if (_inflight == inflight)
-            _inflight = null;
         poll.Stop();
         // A newer question replaced this one: its card goes, nothing is shown.
-        if (inflight.IsCancellationRequested)
+        if (ask.IsCancelled)
         {
-            _pet.Asking(false, failed: true);
-            saying?.Stop();
+            // The pet and the voice belong to the current ask: a replaced one leaves them alone.
+            if (ask.IsCurrent)
+                _pet.Asking(false, failed: true);
+            StopSpeechOf(answer, saying);
             if (answer is { IsClosed: false })
                 answer.Close();
             return;
         }
         var outcome = Asking.Interpret(kind, question, exitCode, output);
-        _pet.Asking(false, failed: !outcome.Ok);
+        if (ask.IsCurrent)
+            _pet.Asking(false, failed: !outcome.Ok);
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
         // "Act, then tell me": said only once the daemon took the automatic yes (it did not
         // ask again), never for one it refused.
@@ -1281,7 +1363,9 @@ internal sealed class TrayContext : ApplicationContext
             && AppSettings.AutoConfirm(AppSettings.AutonomyMode(EnvFile.Load(_install.Paths.EnvFile)),
                 screenAsk: kind == AskKind.Screen, alreadyConfirming: confirm is not null, autoConf.Action))
         {
-            saying?.Stop();
+            StopSpeechOf(answer, saying);
+            // This ask is over: the confirmed one is the next model question.
+            ask.Dispose();
             // This is the app's own answer, not a person's: the daemon refuses it for a hard
             // stop, a changed plan, a step with no undo and the like. The notice waits for it.
             await RunRequestAsync(kind, question, context, request, autoConf.Action, answer,
@@ -1294,7 +1378,7 @@ internal sealed class TrayContext : ApplicationContext
             Action<string>? onConfirm = null;
             onConfirm = action =>
             {
-                if (_asking)
+                if (_run.Running)
                 {
                     Notify("FRIDAY", "Still answering. Press Run again in a moment.", ToolTipIcon.Info);
                     return;
@@ -1331,7 +1415,7 @@ internal sealed class TrayContext : ApplicationContext
     private async Task ListenForAnswerAsync(AnswerWindow answer, string action)
     {
         var irreversible = Listening.Irreversible(action);
-        Ctl.StopSaying(_install);
+        StopAllSpeech();
         var said = Listening.YesNo(await ListenOnceAsync(answer,
             irreversible ? "After the sound, say cancel. Run needs a click." : "After the sound, say run or cancel."));
         if (answer.Waiting && (said == "cancel" || (said == "run" && !irreversible)))
@@ -1353,7 +1437,8 @@ internal sealed class TrayContext : ApplicationContext
             return;
         await RunAgainAsync(() =>
         {
-            _log.Remember(heard);
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(heard);
             return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said, LastAnswerWasLocal()),
                 confirm: null, answer: null, new AskOptions(Spoken: true));
         });
@@ -1430,20 +1515,8 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
-    private async Task RunAgainAsync(Func<Task> run)
-    {
-        if (_asking)
-            return;
-        _asking = true;
-        try
-        {
-            await run();
-        }
-        finally
-        {
-            _asking = false;
-        }
-    }
+    /// <summary>A card's "Try another" and a follow-up are new model questions: the newest wins, as any ask.</summary>
+    private static Task RunAgainAsync(Func<Task> run) => run();
 
     /// <summary>The last answer was made on this computer: its follow-up does not carry it to a model.</summary>
     private bool LastAnswerWasLocal()
@@ -1457,27 +1530,21 @@ internal sealed class TrayContext : ApplicationContext
         string question;
         var preview = previousAnswer.ReplaceLineEndings(" ");
         var form = new AskWindow(AskKind.Plain, "Follow up on: " + (preview.Length > 50 ? preview[..50] : preview), null, []);
-        if (form.ShowDialog() != true)
-            return;
+        using (var box = _run.TryEnterStage())
+        {
+            if (box is null || form.ShowDialog() != true)
+                return;
+        }
         question = form.Question;
-        _log.Remember(question);
+        if (!PanicSwitch.On(_install.Paths))
+            _log.Remember(question);
         await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer, LastAnswerWasLocal()),
             confirm: null, answer: null, new AskOptions());
     });
 
     private async Task ExecuteConfirmedAsync(AskKind kind, string question, string? context, string request, string confirmAction, AnswerWindow answer, AskOptions options)
     {
-        if (_asking)
-            return;
-        _asking = true;
-        try
-        {
-            await RunRequestAsync(kind, question, context, request, confirmAction, answer, options);
-        }
-        finally
-        {
-            _asking = false;
-        }
+        await RunRequestAsync(kind, question, context, request, confirmAction, answer, options);
     }
 
     /// <summary>
@@ -1505,7 +1572,7 @@ internal sealed class TrayContext : ApplicationContext
             || !Speaking.Enabled(_install.Paths))
         {
             // Begun while it streamed, but not an answer to read: stop.
-            saying?.Stop();
+            StopSpeechOf(form, saying);
             return;
         }
         if (spoken && Listening.Installed(_install.Paths)
@@ -1518,8 +1585,10 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     /// <summary>The card's orb pulses while <paramref name="reading"/> is read aloud.</summary>
-    private static async Task<int> SpeakOnCard(AnswerWindow card, Task<int> reading)
+    private async Task<int> SpeakOnCard(AnswerWindow card, Task<int> reading)
     {
+        // This card is the one speaking now (a new reading replaces the one before it).
+        _speech.Start(card);
         if (!card.IsClosed)
             card.ShowSpeaking(true);
         try
@@ -1528,6 +1597,8 @@ internal sealed class TrayContext : ApplicationContext
         }
         finally
         {
+            // Read to the end: nobody is speaking for this card any more.
+            _speech.Stop(card);
             if (!card.IsClosed)
                 card.ShowSpeaking(false);
         }
@@ -1550,7 +1621,7 @@ internal sealed class TrayContext : ApplicationContext
             WrongRetryOn = AppSettings.FeatureOn(env, "wrong-retry-button"),
         };
         // Closing the card (or asking again) ends the reading.
-        form.Closed += (_, _) => { if (Speaking.Enabled(_install.Paths)) Ctl.StopSaying(_install); };
+        form.Closed += (_, _) => { if (Speaking.Enabled(_install.Paths)) StopSpeechOf(form); };
         form.CanAskAnother = kind != AskKind.Screen && !PrivateModeOn();
         // "I use fish …": the card offers to remember it; kept only on a yes.
         if (kind == AskKind.Plain && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "propose-memories"))
@@ -1740,6 +1811,7 @@ internal sealed class TrayContext : ApplicationContext
         switch (PanicSwitch.Decide(PanicSwitch.On(_install.Paths), _daemon.Running, _stoppedByPanic))
         {
             case PanicSwitch.Step.StopDaemon:
+                StopAllSpeech();
                 _daemon.Stop();
                 _stoppedByPanic = true;
                 Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
@@ -2029,14 +2101,12 @@ internal sealed class TrayContext : ApplicationContext
                     if (Listening.WakeLine(line) is not { } heard)
                         continue;
                     var (kind, text) = heard;
-                    if (kind != "note")
-                        await ReplaceInflightAsync();
+                    // Hearing the wake word replaces nothing: only a question really sent does.
+                    _run.OnStep(AskStep.WakeHeard);
                     if (kind == "note")
                         Notify("FRIDAY", text, ToolTipIcon.None);
-                    else if (_asking)
-                        Notify("FRIDAY", $"Still answering, so this wasn't asked: \"{text}\". Ask again in a moment.", ToolTipIcon.Info);
                     else if (kind == "ask")
-                        _ = AskTextAsync(text);
+                        _ = AskSpokenAsync(text);
                     else
                         _ = WakeFollowUpAsync(text);
                 }
@@ -2049,6 +2119,14 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    /// <summary>A question said after the wake word: "what time is it" or a sum is answered here, like a held key's.</summary>
+    private async Task AskSpokenAsync(string text)
+    {
+        if (await TryLocalAsync(text, remember: true))
+            return;
+        await AskTextAsync(text);
+    }
+
     /// <summary>In a hands-free conversation: the question follows on from the last answer.</summary>
     private Task WakeFollowUpAsync(string question)
     {
@@ -2057,7 +2135,8 @@ internal sealed class TrayContext : ApplicationContext
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return AskTextAsync(question); }
         return RunAgainAsync(() =>
         {
-            _log.Remember(question);
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(question);
             return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last, AnswerLog.IsLocal(last)),
                 confirm: null, answer: null, new AskOptions());
         });
@@ -2070,6 +2149,8 @@ internal sealed class TrayContext : ApplicationContext
         _showMe.Dispose();
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
+        _exit.Cancel();
+        _run.CancelCurrent();
         _poll.Stop();
         _hotkeys.Dispose();
         _daemon.Dispose();

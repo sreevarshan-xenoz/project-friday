@@ -5511,14 +5511,44 @@ EOF2
 # Arithmetic, a percentage or a unit conversion, as an expression qalc takes
 # ("12*7+3", "15/100*240", "5 km to mi"); nothing for anything else (words
 # are units to qalc, so only these shapes go).
+# This computer's decimal mark (from LC_NUMERIC, by the printf builtin: no process), in FRIDAY_MARK.
+friday_decimal_mark() {
+  local m loc=${LC_ALL:-${LC_NUMERIC:-${LANG:-}}}
+  printf -v m '%.1f' 1; FRIDAY_MARK=${m:1:1}
+  # A language that is not installed makes printf fall back to C and say ".": when the person's locale
+  # names something other than C, POSIX or English, a "." proves nothing, so the mark is unknown ("?")
+  # and numbers with a dot or a comma go to the model.
+  case "${loc%%[.@]*}" in
+    ''|C|POSIX|en|en_*) ;;
+    *) [ "$FRIDAY_MARK" != . ] || FRIDAY_MARK='?' ;;
+  esac
+}
+
 friday_calc_expr() {
   local q="$1" units='km|m|cm|mm|mi|miles?|ft|feet|foot|in|inch(es)?|yd|yards?|kg|g|lb|lbs|pounds?|oz|ounces?|l|ml|gal|gallons?|c|f|celsius|fahrenheit|kph|mph|kb|mb|gb|tb'
   local pct='^([0-9.]+) ?% of ([0-9.]+)$' conv arith='^[-0-9. ()+*/^x×÷]+$'
   # An operator that can't be a date, version, phone number or "24/7":
   # + * x × ÷ ^ anywhere, or - and / only with spaces around them.
-  local op='[0-9)] *[+*^x×÷] *[0-9(]|[0-9)] [-/] [0-9(]' dots='[0-9]*\.[0-9]*\.'
+  local op='[0-9)] *[+*^x×÷] *[0-9(.]|[0-9)] [-/] [0-9(.]' dots='[0-9]*\.[0-9]*\.' datelike='^[0-9]{4} +[-/] +[0-9]{1,2} +[-/] +[0-9]{1,2}$'
   conv="^(-?[0-9.]+) ?($units) (to|in|into) ($units)\$"
-  q=$(sed -E -e "s/^(what is|what's|calculate|calc|compute|convert|how much is) //" -e 's/,//g' <<<"$q")
+  q=${q//’/\'}
+  q=$(sed -E -e "s/^(what is|what's|calculate|calc|compute|convert|how much is) //" <<<"$q")
+  # One rule, from this computer's own decimal mark, never a guess from the shape of a number. A dot
+  # is the mark: a dot is a decimal point (0.125, 1.000, .5) and a comma is taken only in valid groups
+  # (1,500 or 1,00,000); anything else ("1,5") goes to the model. Not a dot: any number with a dot or a
+  # comma goes to the model. (tests/fixtures/instant-answers.json holds the cases, shared with the tray.)
+  friday_decimal_mark
+  local rest="$q" run
+  while [[ "$rest" =~ \.?[0-9][0-9.,]* ]]; do
+    run=${BASH_REMATCH[0]}; rest=${rest#*"$run"}
+    [[ "$run" == *[.,]* ]] || continue
+    [ "$FRIDAY_MARK" = . ] || return 1
+    [[ "$run" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ || "$run" =~ ^[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]+)?$ \
+      || "$run" =~ ^[1-9][0-9]?(,[0-9]{2})*,[0-9]{3}(\.[0-9]+)?$ ]] || return 1
+  done
+  q=${q//,/}
+  # "2026 - 11 - 22" is a date, not a subtraction.
+  [[ ! "$q" =~ $datelike ]] || return 1
   if [[ "$q" =~ $pct ]]; then
     echo "${BASH_REMATCH[1]}/100*${BASH_REMATCH[2]}"
   elif [[ "$q" =~ $conv ]]; then

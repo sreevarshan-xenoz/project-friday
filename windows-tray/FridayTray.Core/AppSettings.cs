@@ -267,6 +267,7 @@ public static class AppSettings
         ("usage-page", "Settings shows calls, failures, free-limit hits and speed per AI provider"),
         ("memory-changes", "A changed fact (\"I moved to Pune\") closes the old one with a date in the memory file"),
         ("brief", "\"What did I miss?\" answered from FRIDAY's own records (agents, standing tasks, reminders)"),
+        ("instant-answers", "The time, the date, arithmetic and percentages worked out here at once, with no AI model (on Linux also unit conversions, media keys and screen brightness)"),
         ("call-pause", "\"Hey Friday\" rests while a call or meeting app uses the microphone"),
         ("action-check", "Before a risky action, say what will change; after it, check and say done, partly or failed"),
         ("extension-autoinstall", "Settings installs the browser extension for you (Developer mode, Load unpacked)"),

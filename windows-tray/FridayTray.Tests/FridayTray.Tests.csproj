@@ -19,6 +19,10 @@
     <Compile Include="../../windows-host/IPC/FrameCodec.cs" Link="HostUiTree/FrameCodec.cs" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The golden cases for instant answers, shared with the Linux CLI check (tests/fixtures). -->
+    <Content Include="../../tests/fixtures/instant-answers.json" Link="instant-answers.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../FridayTray.Core/FridayTray.Core.csproj" />
   </ItemGroup>
 </Project>

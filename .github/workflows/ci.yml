@@ -444,8 +444,8 @@ jobs:
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
         timeout-minutes: 10
         run: pwsh tests/e2e/hotkeys.ps1
-      # Safe-Core responsiveness, the Windows twin of tests/e2e/responsive.sh: 15 of 16
-      # scenarios must pass; scenario 3 is `unsupported` by declaration (roadmap 19.1) until I8.
+      # Safe-Core responsiveness, the Windows twin of tests/e2e/responsive.sh: all 16
+      # scenarios must pass (scenario 3 runs the tray's local answers through `friday-tray.exe --local`).
       - name: Responsiveness on the installed daemon (the controls answer while the provider is held or the machine is busy)
         timeout-minutes: 12
         run: pwsh tests/e2e/responsive.ps1

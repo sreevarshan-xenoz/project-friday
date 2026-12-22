@@ -66,6 +66,9 @@ internal static class Ctl
         foreach (var (k, v) in install.ChildEnvironment())
             psi.Environment[k] = v;
 
+        // Cancelled before it starts (a newer question already replaced this one): nothing is sent.
+        if (cancel.IsCancellationRequested)
+            return new CtlResult(false, "cancelled: a newer question replaced this one", -2);
         using var p = new Process { StartInfo = psi };
         try
         {
@@ -77,8 +80,15 @@ internal static class Ctl
         }
         if (input is not null)
         {
-            using (var stdin = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)))
-                await stdin.WriteAsync(input);
+            try
+            {
+                await CtlInput.WriteAsync(p.StandardInput.BaseStream, input, cancel);
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                return new CtlResult(false, "cancelled: a newer question replaced this one", -2);
+            }
         }
         var stdout = ReadLinesAsync(p.StandardOutput, onLine);
         var stderr = p.StandardError.ReadToEndAsync();
@@ -286,8 +296,16 @@ internal sealed class SayStream
     /// <summary>Stops reading (the answer failed, or a newer question replaced it).</summary>
     public void Stop()
     {
+        Release();
+        Ctl.StopSaying(_install);
+    }
+
+    /// <summary>Ends only this stream's own reading (it is not the one being read aloud now): the global stop is not sent.</summary>
+    public void Release()
+    {
         try { _process.StandardInput.Close(); }
         catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException) { }
-        Ctl.StopSaying(_install);
+        try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 }

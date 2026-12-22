@@ -10,6 +10,11 @@ using FridayTray.Core;
 ///   --screenshots <folder>
 ///                   open each window with sample content, save a picture of
 ///                   it in the folder, exit (CI looks at the Windows side this way)
+///   --local <words> [<file>]
+///                   answer the words the way the tray's local path does (the time, the
+///                   date, a sum), print it, also write it to the file; exit 0 answered,
+///                   1 not a local question, 3 a local command this mode does not run,
+///                   4 stopped by the panic switch (tests/e2e/responsive.ps1, scenario 3)
 ///   --smoke         headless check for CI and installers: start the daemon and
 ///                   host, wait until state.json reports "running" and
 ///                   friday-ctl reaches the daemon, stop them, exit 0 (or 1);
@@ -26,6 +31,21 @@ internal static class Program
         var shots = Array.IndexOf(args, "--screenshots");
         if (shots >= 0 && args.Length > shots + 1)
             return Screenshots.Run(install, args[shots + 1]);
+        var localAt = Array.IndexOf(args, "--local");
+        if (localAt >= 0)
+        {
+            if (args.Length <= localAt + 1)
+            {
+                Console.Error.WriteLine("usage: friday-tray --local <words> [<file>]");
+                return 2;
+            }
+            var (exit, text) = LocalCommands.TryFor(install.Paths, args[localAt + 1], DateTime.Now, System.Globalization.CultureInfo.CurrentCulture);
+            Console.WriteLine(text);
+            // A GUI-subsystem exe may have no console: the answer also goes to a file.
+            if (args.Length > localAt + 2)
+                File.WriteAllText(args[localAt + 2], exit + "\n" + text);
+            return exit;
+        }
         if (args.Contains("--smoke"))
             return Smoke(install).GetAwaiter().GetResult();
         // Settings' "Install in <browser>", without the window: for checking
