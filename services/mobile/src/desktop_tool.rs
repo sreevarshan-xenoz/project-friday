@@ -190,6 +190,14 @@ struct FastStep {
     hit: crate::label_fast_path::Hit,
 }
 
+/// What the exact open chose: the `launch` the model would have given, what to
+/// tell the person once it went out, and the name of the row for a failure.
+struct OpenStep {
+    reply: String,
+    said: String,
+    name: String,
+}
+
 pub struct DesktopControlTool {
     model: Arc<dyn LlmStrategyClient>,
     adapter: Arc<dyn ActionAdapter>,
@@ -534,6 +542,46 @@ impl DesktopControlTool {
             return crate::features::on_in_dir(dir, crate::label_fast_path::FEATURE);
         }
         crate::features::on(crate::label_fast_path::FEATURE)
+    }
+
+    /// The exact open's pre-step (switch `find-launch`; Linux): an ask that is exactly
+    /// "open X" or "switch to X" and names ONE installed app (or, for a switch, one
+    /// open window of the app) is the `launch` of that row, with no model. None, two
+    /// or more, or a partial name is `None`, and the loop asks the model as always:
+    /// it never guesses and never picks. It only chooses: the step then goes through
+    /// every gate of the loop (private mode, the confirmation level, the final
+    /// dispatch check), and what it reports is a launch that was requested (K9).
+    async fn open_step(&self, goal: &str) -> Option<OpenStep> {
+        use crate::find_launch as fl;
+        if !self.find_launch_on() {
+            return None;
+        }
+        let ask = fl::parse_open(goal)?;
+        let ctx = self.find_ctx();
+        let started = std::time::Instant::now();
+        let (row, said) = match &ask {
+            fl::OpenAsk::Open(name) => {
+                let row = fl::exact_app(&ctx, name)?;
+                let said = format!("Requested the launch of {}.", row.label);
+                (row, said)
+            }
+            fl::OpenAsk::Switch(name) => {
+                let guarded = Guarded { tool: self };
+                let adapter: &dyn ActionAdapter = &guarded;
+                let row = fl::exact_window(adapter, &ctx, name).await?;
+                let said = format!("Requested a switch to {}.", row.label);
+                (row, said)
+            }
+        };
+        tracing::info!(
+            "exact open: one row, found in {} us, the model is not asked",
+            started.elapsed().as_micros()
+        );
+        Some(OpenStep {
+            reply: json!({"action": "launch", "params": {"key": row.key}}).to_string(),
+            said,
+            name: row.label,
+        })
     }
 
     /// The exact-label fast path's pre-step (`docs/roadmap/exact-label-fast-path.md`):
@@ -1563,8 +1611,15 @@ impl DesktopControlTool {
         let mut driving: Option<DrivingMark> = None;
         let mut failed: Vec<String> = Vec::new();
         let mut last_failure = String::new();
-        // A short click command naming one control is the first step, with no model.
-        let mut fast = self.fast_step(&goal).await;
+        // "open X" naming one installed app is the first step, with no model; else a
+        // short click command naming one control is.
+        let mut open = self.open_step(&goal).await;
+        let open_said = open.as_ref().map(|o| (o.said.clone(), o.name.clone()));
+        let mut fast = if open.is_some() {
+            None
+        } else {
+            self.fast_step(&goal).await
+        };
         // Why the fast step's click did not go through, in a sentence for the
         // person: told as it is when no model can take it from there.
         let mut fast_failure: Option<String> = None;
@@ -1591,8 +1646,13 @@ impl DesktopControlTool {
                 }
             };
             let fast_hit = fast.as_ref().map(|f| f.hit.clone());
+            // Set only on the turn the exact open's own step is the one that runs.
+            let mut open_run: Option<(String, String)> = None;
             let (reply, planned) = if let Some(f) = fast.take() {
                 (f.reply, guard.as_ref().map(|_| f.planned))
+            } else if let Some(o) = open.take() {
+                open_run = open_said.clone();
+                (o.reply, None)
             } else {
                 tokio::select! {
                     _ = self.cancelled() => return ToolResult::error(stopped_message(&steps)),
@@ -1979,6 +2039,19 @@ impl DesktopControlTool {
             if let (Some(hit), true) = (&fast_hit, ok) {
                 self.gate.lock().unwrap().local_answer = true;
                 return ToolResult::success(crate::label_fast_path::said(hit));
+            }
+            // An exact open is one launch: the sentence is the answer, and a failure
+            // is told as it is (no model is asked to try again).
+            if let Some((said, name)) = &open_run {
+                if ok {
+                    self.gate.lock().unwrap().local_answer = true;
+                    return ToolResult::success(said.clone());
+                }
+                let (reason, _) = crate::show_me::clean(&out);
+                return ToolResult::error(format!(
+                    "I couldn't start {name}: {}.",
+                    reason.trim_end_matches('.')
+                ));
             }
             if !ok {
                 if let Some(h) = &fast_hit {

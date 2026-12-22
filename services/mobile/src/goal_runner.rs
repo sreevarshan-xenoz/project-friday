@@ -4011,11 +4011,14 @@ impl GoalRunnerHandle {
 /// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
 /// and only while the switch is on and a desktop can be driven (`enabled`).
 /// The same for a plain music command, which riff does with the person's own
-/// words (`music_on`): no model sees them.
+/// words (`music_on`): no model sees them. And for "open X" or "switch to X"
+/// when exactly one installed app is called X (`exact_open`, switch `find-launch`):
+/// the desktop tool starts it itself.
 struct LocalCommandFirst {
     model: LlmInvestigationStrategy,
     enabled: Box<dyn Fn() -> bool + Send + Sync>,
     music_on: Box<dyn Fn() -> bool + Send + Sync>,
+    exact_open: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 #[async_trait]
@@ -4027,8 +4030,20 @@ impl InvestigationStrategy for LocalCommandFirst {
         if friday_goal_execution::planning::routes_to_music_control(goal) && (self.music_on)() {
             return InvestigationPlan::default();
         }
+        if (self.exact_open)(goal) {
+            return InvestigationPlan::default();
+        }
         self.model.investigate(goal).await
     }
+}
+
+/// Whether `goal` is exactly "open X" or "switch to X" for one installed app X, and the
+/// desktop tool can start it itself (switch `find-launch`): the planner sends it there
+/// and the investigation model is left out.
+fn exact_open_goal(goal: &str) -> bool {
+    crate::features::on("find-launch")
+        && crate::desktop_tool::enabled()
+        && crate::find_launch::exact_open_known(goal)
 }
 
 impl GoalRunner {
@@ -4071,6 +4086,7 @@ impl GoalRunner {
 
     /// The model-backed investigation both daemon constructors use.
     fn model_investigation(fabric: &Arc<InferenceFabric>) -> InvestigationEngine {
+        friday_goal_execution::planning::set_exact_open(exact_open_goal);
         InvestigationEngine::new(Box::new(LocalCommandFirst {
             model: LlmInvestigationStrategy::new(Box::new(crate::model_jobs::for_job(
                 fabric, "ask",
@@ -4080,6 +4096,7 @@ impl GoalRunner {
                     && crate::desktop_tool::enabled()
             }),
             music_on: Box::new(|| crate::features::on(crate::music::SWITCH)),
+            exact_open: Box::new(exact_open_goal),
         }))
     }
 

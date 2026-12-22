@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use friday_actions::{ActionAdapter, ActionRequest};
 use serde::Serialize;
@@ -670,6 +671,156 @@ fn try_exec_present(try_exec: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(t).is_file()))
 }
 
+/// The apps in `dirs`, read once and kept: the next call gets the same list until
+/// a folder changes (its modification time, one `stat` each), so an ask never
+/// rescans the menu. [`apps_from_dirs`] is the reading.
+pub fn apps_cached(dirs: &[PathBuf]) -> Arc<Vec<Cand>> {
+    type Stamp = Vec<Option<std::time::SystemTime>>;
+    type Index = HashMap<Vec<PathBuf>, (Stamp, Arc<Vec<Cand>>)>;
+    // One entry per list of folders (the daemon has one; a test has its own).
+    static INDEX: Mutex<Option<Index>> = Mutex::new(None);
+    let stamp: Stamp = dirs
+        .iter()
+        .map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok())
+        .collect();
+    let mut slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let map = slot.get_or_insert_with(HashMap::new);
+    if let Some((seen, apps)) = map.get(dirs) {
+        if *seen == stamp {
+            return apps.clone();
+        }
+    }
+    let apps = Arc::new(apps_from_dirs(dirs));
+    map.insert(dirs.to_vec(), (stamp, apps.clone()));
+    apps
+}
+
+/// What "open X" or "switch to X" names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenAsk {
+    /// "open X", "launch X": an installed app.
+    Open(String),
+    /// "switch to X": an open window of the app.
+    Switch(String),
+}
+
+/// The words in front of a command that change nothing.
+const OPEN_POLITE: [&str; 7] = [
+    "hey friday",
+    "friday",
+    "please",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+];
+
+/// `text` without `prefix` (any case, whole words), when it starts with it.
+fn open_strip<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = &text[prefix.len()..];
+    match rest.chars().next() {
+        None => Some(rest),
+        Some(c) if c.is_whitespace() || c == ',' => Some(rest.trim_start_matches([',', ' '])),
+        Some(_) => None,
+    }
+}
+
+/// The name in a short ask that is exactly "open X", "launch X" or "switch to X"
+/// (politeness, "the" and a trailing "app" taken off), else `None`. Anything
+/// longer or carrying an address, a path or a second sentence is not one.
+pub fn parse_open(goal: &str) -> Option<OpenAsk> {
+    let text = friday_goal_execution::planning::goal_segment(goal).trim();
+    if text.is_empty() || text.chars().count() > 80 || text.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut s = text.trim_end_matches(['.', '!', ' ']);
+    'again: loop {
+        for p in OPEN_POLITE {
+            if let Some(r) = open_strip(s, p) {
+                s = r;
+                continue 'again;
+            }
+        }
+        break;
+    }
+    let s = s
+        .strip_suffix(" please")
+        .or_else(|| s.strip_suffix(", please"))
+        .unwrap_or(s)
+        .trim();
+    let (switch, rest) = if let Some(r) = open_strip(s, "switch to") {
+        (true, r)
+    } else {
+        (
+            false,
+            open_strip(s, "open").or_else(|| open_strip(s, "launch"))?,
+        )
+    };
+    let mut name = rest.trim();
+    if let Some(r) = open_strip(name, "the") {
+        name = r.trim();
+    }
+    for kind in [" app", " application"] {
+        if let Some(r) = name.strip_suffix(kind).filter(|r| !r.is_empty()) {
+            name = r.trim();
+        }
+    }
+    let name = name
+        .strip_prefix(['"', '\''])
+        .and_then(|n| n.strip_suffix(['"', '\'']))
+        .unwrap_or(name)
+        .trim();
+    if name.is_empty()
+        || name.chars().count() > 40
+        || name.contains(['.', '/', '\\', ':', '@', '\n'])
+        || squash(name).is_empty()
+    {
+        return None;
+    }
+    Some(if switch {
+        OpenAsk::Switch(name.to_string())
+    } else {
+        OpenAsk::Open(name.to_string())
+    })
+}
+
+/// The one installed app whose name or id is exactly `name` (spelling, case and
+/// spacing ignored), or `None` for none and for two or more: a guess or a
+/// choice is never made here. Linux only (the Windows host searches by itself).
+pub fn exact_app(ctx: &Ctx, name: &str) -> Option<Row> {
+    let wanted = squash(name);
+    let all = apps_cached(ctx.app_dirs.as_deref()?);
+    let mut hits = all
+        .iter()
+        .filter(|c| c.names.iter().any(|n| squash(n) == wanted));
+    let first = hits.next()?;
+    hits.next().is_none().then(|| first.row.clone())
+}
+
+/// The one open window of the app called exactly `name`, or `None` for none and
+/// for two or more.
+pub async fn exact_window(adapter: &dyn ActionAdapter, ctx: &Ctx, name: &str) -> Option<Row> {
+    let wanted = squash(name);
+    let all = open_windows(adapter, ctx.private).await;
+    let mut hits = all.iter().filter(|c| squash(&c.names[0]) == wanted);
+    let first = hits.next()?;
+    hits.next().is_none().then(|| first.row.clone())
+}
+
+/// Whether the daemon may skip its investigation model for this goal: it is
+/// exactly "open X" or "switch to X" and one installed app is called X.
+pub fn exact_open_known(goal: &str) -> bool {
+    let ctx = Ctx::system(false, None);
+    match parse_open(goal) {
+        Some(OpenAsk::Open(n) | OpenAsk::Switch(n)) => exact_app(&ctx, &n).is_some(),
+        None => false,
+    }
+}
+
 /// The apps the Windows host found for a query (`find_app`'s `apps`: names).
 pub fn apps_from_host(found: &Value) -> Vec<Cand> {
     found["apps"]
@@ -1056,7 +1207,7 @@ async fn open_windows(adapter: &dyn ActionAdapter, private: bool) -> Vec<Cand> {
 
 async fn apps(adapter: &dyn ActionAdapter, ctx: &Ctx, query: &str) -> Vec<Cand> {
     match &ctx.app_dirs {
-        Some(dirs) => apps_from_dirs(dirs),
+        Some(dirs) => apps_cached(dirs).to_vec(),
         None => call(adapter, "find_app", json!({ "query": query }))
             .await
             .map(|found| apps_from_host(&found))
@@ -1112,7 +1263,7 @@ pub async fn launch(
         }
         Key::App(id) => {
             let known = match &ctx.app_dirs {
-                Some(dirs) => apps_from_dirs(dirs)
+                Some(dirs) => apps_cached(dirs)
                     .iter()
                     .any(|c| c.row.key == format!("app:{id}")),
                 // The host's own search must still hold this exact name.
@@ -2529,5 +2680,94 @@ mod tests {
         let kept: Value =
             serde_json::from_str(&filter_find_app_in(&all, &out.to_string())).unwrap();
         assert_eq!(kept, json!({"apps": [{"id": "fine", "name": "Fine"}]}));
+    }
+
+    #[test]
+    fn only_a_short_open_or_switch_is_an_open_ask() {
+        let open = |n: &str| Some(OpenAsk::Open(n.to_string()));
+        for (goal, want) in [
+            ("open firefox", open("firefox")),
+            ("Open the Firefox app.", open("Firefox")),
+            (
+                "please launch \"Brave Web Browser\"",
+                open("Brave Web Browser"),
+            ),
+            ("hey friday, could you open Files please", open("Files")),
+            (
+                "switch to firefox",
+                Some(OpenAsk::Switch("firefox".to_string())),
+            ),
+        ] {
+            assert_eq!(parse_open(goal), want, "{goal}");
+        }
+        for goal in [
+            "open",
+            "open example.com",
+            "open ~/notes/todo.txt",
+            "open firefox and play music",
+            "open youtube in brave\nand more",
+            "switch to workspace 2 and open mail now because it is a very long sentence indeed",
+            "what does open mean",
+            "close firefox",
+        ] {
+            let got = parse_open(goal);
+            // A compound ask parses as a name that no app has, so it still launches nothing.
+            if let Some(OpenAsk::Open(n) | OpenAsk::Switch(n)) = &got {
+                assert!(n.contains(' ') && !n.contains(['.', '/']), "{goal}: {n}");
+            }
+        }
+        assert_eq!(parse_open("open example.com"), None);
+        assert_eq!(parse_open("open ~/notes/todo.txt"), None);
+        assert_eq!(parse_open("close firefox"), None);
+    }
+
+    #[test]
+    fn exact_app_names_one_row_and_never_picks() {
+        let dir = temp("exact");
+        for (file, name) in [
+            ("firefox.desktop", "Firefox"),
+            ("firefox-dev.desktop", "Firefox Developer Edition"),
+            ("notepad-a.desktop", "Notepad"),
+            ("notepad-b.desktop", "Notepad"),
+            ("brave-browser.desktop", "Brave Web Browser"),
+            ("brave-beta.desktop", "Brave Beta"),
+        ] {
+            std::fs::write(dir.join(file), entry(name, "Test", "true")).unwrap();
+        }
+        let ctx = Ctx {
+            app_dirs: Some(vec![dir.clone()]),
+            private: false,
+            state: None,
+        };
+        let key = |n: &str| exact_app(&ctx, n).map(|r| r.key);
+        // One exact name, however it is spelled; an id counts as a name.
+        assert_eq!(key("firefox").as_deref(), Some("app:firefox"));
+        assert_eq!(key("FIRE FOX").as_deref(), Some("app:firefox"));
+        assert_eq!(
+            key("brave web browser").as_deref(),
+            Some("app:brave-browser")
+        );
+        assert_eq!(key("brave-beta").as_deref(), Some("app:brave-beta"));
+        // Two entries with one name, a part of a name, a prefix of several, nothing.
+        assert_eq!(key("notepad"), None);
+        assert_eq!(key("fire"), None);
+        assert_eq!(key("brave"), None);
+        assert_eq!(key("developer edition"), None);
+        assert_eq!(key("nothing like this"), None);
+    }
+
+    #[test]
+    fn the_app_list_is_read_once_until_a_folder_changes() {
+        let dir = temp("cache");
+        std::fs::write(dir.join("one.desktop"), entry("One", "Test", "true")).unwrap();
+        let dirs = vec![dir.clone()];
+        let first = apps_cached(&dirs);
+        assert!(Arc::ptr_eq(&first, &apps_cached(&dirs)), "read again");
+        // A new entry changes the folder's time: the list is read again.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("two.desktop"), entry("Two", "Test", "true")).unwrap();
+        let second = apps_cached(&dirs);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.len(), 2);
     }
 }
