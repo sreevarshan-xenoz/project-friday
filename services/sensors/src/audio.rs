@@ -304,6 +304,22 @@ pub struct AudioSensor {
     capture: Option<WasapiCapture>,
     /// Partial frame left over between polls.
     pending: Vec<i16>,
+    /// Lost audio (see `gap`): the capture's samples against the clock.
+    gap: crate::gap::GapMeter,
+    /// Samples that have been through the frames so far.
+    consumed: u64,
+    /// Turns whose stretch of audio is not yet known to be whole (the lag was
+    /// raised when they closed): decided at the next poll, or dropped.
+    held: Vec<Held>,
+}
+
+/// A closed turn waiting for the gap check, with where it lies in the stream.
+struct Held {
+    turn: Turn,
+    from: u64,
+    to: u64,
+    /// Already waited one poll.
+    waited: bool,
 }
 
 /// Build a [`TurnDetector`] from optional env overrides.
@@ -343,6 +359,9 @@ impl AudioSensor {
             asr: None,
             capture: open_default_capture(),
             pending: Vec::new(),
+            gap: crate::gap::GapMeter::new(),
+            consumed: 0,
+            held: Vec::new(),
         }
     }
 
@@ -356,6 +375,9 @@ impl AudioSensor {
             asr: None,
             capture: None,
             pending: Vec::new(),
+            gap: crate::gap::GapMeter::new(),
+            consumed: 0,
+            held: Vec::new(),
         }
     }
 
@@ -430,16 +452,56 @@ impl AudioSensor {
     /// Pure pipeline entry: feed raw i16 PCM and get back any closed turns.
     /// Used by `poll` on captured audio and by tests over synthetic audio.
     pub fn process_pcm(&mut self, samples: &[i16]) -> Vec<Turn> {
+        self.process_marked(samples)
+            .into_iter()
+            .map(|(turn, _)| turn)
+            .collect()
+    }
+
+    /// `process_pcm` with the stream position each turn closed at.
+    fn process_marked(&mut self, samples: &[i16]) -> Vec<(Turn, u64)> {
         self.pending.extend_from_slice(samples);
         let mut closed = Vec::new();
         while self.pending.len() >= FRAME_SAMPLES {
             let frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
+            self.consumed += FRAME_SAMPLES as u64;
             let speech = self.vad.classify(rms(&frame));
             if let Some(turn) = self.turns.feed(speech, &frame) {
-                closed.push(turn);
+                closed.push((turn, self.consumed));
             }
         }
         closed
+    }
+
+    /// One read of the capture at `t` (see `gap::clock_secs`): the turns it
+    /// closes that are whole. A turn with audio lost in it is dropped, never
+    /// the next one and never handed on first: when the lag is raised at its
+    /// end the check waits one more poll, and a turn still unclear then is
+    /// dropped too. Nothing is said: this sensor only feeds events.
+    fn feed_read(&mut self, t: f64, samples: &[i16]) -> Vec<Turn> {
+        use crate::gap::Verdict;
+        self.gap.arrive(t, samples.len());
+        for (turn, to) in self.process_marked(samples) {
+            let from = to.saturating_sub(turn.samples.len() as u64);
+            self.held.push(Held {
+                turn,
+                from,
+                to,
+                waited: false,
+            });
+        }
+        let mut whole = Vec::new();
+        for mut h in std::mem::take(&mut self.held) {
+            match self.gap.judge(h.from, h.to, crate::gap::POLL_LOOKBACK_SECS) {
+                Verdict::Clean => whole.push(h.turn),
+                Verdict::Unclear if h.waited => {}
+                Verdict::Unclear => {
+                    h.waited = true;
+                    self.held.push(h);
+                }
+            }
+        }
+        whole
     }
 
     /// Turn closed turns into workspace events (running the ASR seam when
@@ -521,7 +583,7 @@ impl Sensor for AudioSensor {
         let Some(samples) = capture.read_available() else {
             return Vec::new();
         };
-        let turns = self.process_pcm(&samples);
+        let turns = self.feed_read(crate::gap::clock_secs(), &samples);
         self.turns_to_events(turns).await
     }
 }
@@ -563,6 +625,10 @@ struct WasapiCapture {
     /// so the VAD/turn pipeline and whisper.cpp all keep the same 16 kHz
     /// contract (whisper.cpp refuses non-16 kHz honestly).
     sample_rate: u32,
+    /// Native samples not yet converted: a read is converted in whole groups
+    /// (3 native samples to 1 at 48 kHz) so that no fraction of a sample is
+    /// dropped from every read, which would add up to a lag in the gap check.
+    rate_carry: std::cell::RefCell<Vec<i16>>,
 }
 
 // Never constructed on non-Windows; keeps `AudioSensor`'s `Option<WasapiCapture>`
@@ -677,6 +743,7 @@ fn open_default_capture() -> Option<WasapiCapture> {
                     endpoint_volume,
                     peak_meter,
                     sample_rate: (*mix).nSamplesPerSec,
+                    rate_carry: Default::default(),
                 });
             }
             // Initialize failed with the mix format — the client stays
@@ -714,6 +781,7 @@ fn open_default_capture() -> Option<WasapiCapture> {
                 endpoint_volume,
                 peak_meter,
                 sample_rate: DEFAULT_SAMPLE_RATE,
+                rate_carry: Default::default(),
             });
         }
 
@@ -765,6 +833,28 @@ fn resample_i16(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
         out.push((a + (b - a) * frac).round() as i16);
     }
     out
+}
+
+/// [`resample_i16`] of whole groups of samples only (the ratio's smallest
+/// repeating unit), the rest kept in `carry` for the next read: batches of
+/// any size add up to exactly `to / from` of what came in.
+#[cfg(any(target_os = "windows", test))]
+fn resample_carry(samples: &[i16], carry: &mut Vec<i16>, from: u32, to: u32) -> Vec<i16> {
+    if from == to {
+        return samples.to_vec();
+    }
+    fn gcd(a: u32, b: u32) -> u32 {
+        if b == 0 {
+            a
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    carry.extend_from_slice(samples);
+    let unit = (from / gcd(from, to)) as usize;
+    let whole = carry.len() / unit * unit;
+    let batch: Vec<i16> = carry.drain(..whole).collect();
+    resample_i16(&batch, from, to)
 }
 
 #[cfg(target_os = "windows")]
@@ -820,7 +910,12 @@ impl WasapiCapture {
                 self.capture.ReleaseBuffer(frames).ok()?;
             }
             let out = if self.sample_rate != DEFAULT_SAMPLE_RATE {
-                resample_i16(&out, self.sample_rate, DEFAULT_SAMPLE_RATE)
+                resample_carry(
+                    &out,
+                    &mut self.rate_carry.borrow_mut(),
+                    self.sample_rate,
+                    DEFAULT_SAMPLE_RATE,
+                )
             } else {
                 out
             };
@@ -1040,6 +1135,82 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].payload["transcript"].is_null());
         assert!(events[0].payload["asr"].is_null());
+    }
+
+    /// A turn of `speech` frames and a pause, as reads of 100 ms.
+    fn reads_of(pcm: &[i16]) -> Vec<&[i16]> {
+        pcm.chunks(1600).collect()
+    }
+
+    fn utterance() -> Vec<i16> {
+        let mut pcm = silence(10);
+        pcm.extend(tone(20, 440.0, DEFAULT_SAMPLE_RATE));
+        pcm.extend(silence(70));
+        pcm
+    }
+
+    /// Feeds reads on a clock (`skip` seconds of audio lost before read
+    /// `skip_at`) and returns how many turns came out of each poll.
+    fn run(reads: &[&[i16]], skip_at: usize, skip: f64) -> Vec<usize> {
+        let mut sensor = AudioSensor::without_capture();
+        let mut out = Vec::new();
+        for (i, r) in reads.iter().enumerate() {
+            let lost = if i >= skip_at { skip } else { 0.0 };
+            out.push(sensor.feed_read(0.1 * (i + 1) as f64 + lost, r).len());
+        }
+        // A last, empty poll: what was held is decided or dropped.
+        out.push(
+            sensor
+                .feed_read(0.1 * (reads.len() + 12) as f64 + skip, &[])
+                .len(),
+        );
+        out
+    }
+
+    #[test]
+    fn a_clean_turn_is_handed_on_at_once() {
+        let pcm = utterance();
+        let reads = reads_of(&pcm);
+        let got = run(&reads, usize::MAX, 0.0);
+        assert_eq!(got.iter().sum::<usize>(), 1, "{got:?}");
+    }
+
+    #[test]
+    fn the_turn_that_holds_the_loss_is_dropped_and_the_next_one_is_not() {
+        // Two utterances of 2 s: 0.2 s quiet, 0.4 s speech, 1.4 s quiet.
+        let mut pcm = utterance();
+        pcm.extend(utterance());
+        let reads = reads_of(&pcm);
+        assert_eq!(reads.len(), 40);
+        // The loss falls inside the first speech, or on any read up to the
+        // one that closes it (and so is the closing read itself): the first
+        // is never handed on, and the second is.
+        for at in 2..=7 {
+            let got = run(&reads, at, 1.0);
+            assert_eq!(
+                got.iter().take(20).sum::<usize>(),
+                0,
+                "loss at {at}: {got:?}"
+            );
+            assert_eq!(got.iter().sum::<usize>(), 1, "loss at {at}: {got:?}");
+        }
+        // Lost after the first turn closed: that one was whole, and so is
+        // the next (it starts more than a second later).
+        let got = run(&reads, 8, 1.0);
+        assert_eq!(got.iter().sum::<usize>(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn resampling_in_odd_batches_loses_no_samples() {
+        // 48 kHz packets of 1024 (not a multiple of 3): per-read truncation
+        // would lose a third of a sample on each, about 1000 ppm.
+        let mut carry = Vec::new();
+        let mut out = 0usize;
+        for _ in 0..600 {
+            out += resample_carry(&vec![100i16; 1024], &mut carry, 48_000, 16_000).len();
+        }
+        let expected = 600 * 1024 / 3;
+        assert!(out.abs_diff(expected) <= 2, "{out} of {expected}");
     }
 
     #[test]

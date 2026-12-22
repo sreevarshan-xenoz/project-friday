@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use friday_cognitive::WorkspaceEvent;
 
 pub mod audio;
+pub mod gap;
 pub mod hyprland;
 pub mod screen;
 pub mod vision;

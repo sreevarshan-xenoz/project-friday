@@ -1534,6 +1534,14 @@ internal sealed class TrayContext : ApplicationContext
                     answer.ShowListening(true);
                 }
             }
+            // No words: the exit code says whether audio went missing (once).
+            using (var done = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+            {
+                try { await p.WaitForExitAsync(done.Token); }
+                catch (OperationCanceledException) { }
+            }
+            if (p.HasExited && !answer.IsClosed && Listening.AnswerProblem(p.ExitCode) is { } missed)
+                Notify("FRIDAY", missed, ToolTipIcon.Info);
             return null;
         }
         catch (IOException)

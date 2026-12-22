@@ -17,6 +17,177 @@ pub const RATE: usize = 16_000;
 /// One frame is 100 ms.
 pub const FRAME: usize = RATE / 10;
 
+/// What a piece of speech must never be heard through: lost audio. The frames
+/// of a microphone are counted against the clock as they are read
+/// (`friday_sensors::gap`), and a piece is judged when it ends: [`Gaps::hit`].
+/// `Gaps::default()` watches nothing and never says a piece is spoiled.
+#[derive(Clone)]
+pub struct Gaps(std::rc::Rc<std::cell::RefCell<Shared>>);
+
+/// What asking a source for its next frame gave.
+enum Pull {
+    /// A frame, and when it was read (`friday_sensors::gap::clock_secs`).
+    Frame(f64, Vec<i16>),
+    /// Nothing came in time, the stream ended, or (a hold) the stop was asked.
+    Nothing,
+}
+
+/// A microphone, or a simulated one. Asked with `Some(t)` it gives a frame that
+/// is already buffered at once and otherwise waits for one until the clock
+/// reaches `t`; asked with `None` it waits as long as it takes.
+type Source = Box<dyn FnMut(Option<f64>) -> Pull>;
+
+/// A source of (clock seconds, frame) pairs that never has to wait.
+fn iter_source(mut iter: impl Iterator<Item = (f64, Vec<i16>)> + 'static) -> Source {
+    Box::new(move |_| {
+        iter.next()
+            .map_or(Pull::Nothing, |(t, f)| Pull::Frame(t, f))
+    })
+}
+
+struct Shared {
+    src: Source,
+    meter: friday_sensors::gap::GapMeter,
+    /// Frames read to settle a verdict but not yet given to the consumer.
+    ahead: std::collections::VecDeque<Vec<i16>>,
+    /// Frames given to the consumer.
+    served: u64,
+}
+
+impl Default for Gaps {
+    fn default() -> Self {
+        Gaps::over(iter_source(std::iter::empty()))
+    }
+}
+
+/// What a spoiled piece makes FRIDAY say, in the way each path already talks.
+pub const MISSED: &str = "I missed part of that.";
+
+/// The exit code of `listen hold`, `record`, `answer` and `barge` when audio went
+/// missing (2 is "usage" in `friday-ctl`; 3 to 5 mean no voice, no microphone, a tap).
+pub const EXIT_MISSED: u8 = 7;
+
+impl Gaps {
+    fn over(src: Source) -> Self {
+        Gaps(std::rc::Rc::new(std::cell::RefCell::new(Shared {
+            src,
+            meter: friday_sensors::gap::GapMeter::new(),
+            ahead: Default::default(),
+            served: 0,
+        })))
+    }
+
+    /// Did audio go missing in the piece of `len` samples that has just come
+    /// out of the frames given so far (or in the two seconds before it)? A
+    /// clean piece is answered at once. When the lag is raised this reads what
+    /// is already buffered, then waits at most half a second on the clock for
+    /// more, to see whether the reader was only behind: nothing in time, or
+    /// the stream ending, counts as a gap, so it never blocks for long. The
+    /// frames read are kept for the consumer. Ask it BEFORE a piece is heard
+    /// or acted on (hearing takes longer than the wait).
+    pub fn hit(&self, len: usize) -> bool {
+        let to = self.0.borrow().served * FRAME as u64;
+        self.judge(to.saturating_sub((len / FRAME * FRAME) as u64), to)
+    }
+
+    /// Everything of a hold, `0..to` samples, without the lookback: nothing
+    /// came before it.
+    #[cfg(unix)]
+    fn judge_to(&self, to: u64) -> bool {
+        self.judge_with(0, to, 0.0)
+    }
+
+    /// Takes every frame that is already here (read ahead, or waiting in the
+    /// source, none waited for) into `out`, each one counted by the meter on
+    /// the way: what goes into a recording has passed the detector.
+    #[cfg(unix)]
+    fn drain_into(&self, out: &mut Vec<i16>) {
+        let mut sh = self.0.borrow_mut();
+        let Shared {
+            src,
+            meter,
+            ahead,
+            served,
+        } = &mut *sh;
+        while let Some(f) = ahead.pop_front() {
+            out.extend(f);
+            *served += 1;
+        }
+        while let Pull::Frame(t, f) = src(Some(0.0)) {
+            meter.arrive(t, f.len());
+            out.extend(f);
+            *served += 1;
+        }
+    }
+
+    /// `n` more samples (less than a frame) arrived now.
+    #[cfg(unix)]
+    fn arrive_partial(&self, n: usize) {
+        self.0
+            .borrow_mut()
+            .meter
+            .arrive(friday_sensors::gap::clock_secs(), n);
+    }
+
+    fn judge(&self, from: u64, to: u64) -> bool {
+        self.judge_with(from, to, friday_sensors::gap::PIPE_LOOKBACK_SECS)
+    }
+
+    fn judge_with(&self, from: u64, to: u64, lookback: f64) -> bool {
+        let mut sh = self.0.borrow_mut();
+        let Shared {
+            src, meter, ahead, ..
+        } = &mut *sh;
+        friday_sensors::gap::settle(
+            meter,
+            from,
+            to,
+            lookback,
+            friday_sensors::gap::clock_secs(),
+            |m, deadline| match src(Some(deadline)) {
+                Pull::Frame(t, frame) => {
+                    m.arrive(t, frame.len());
+                    ahead.push_back(frame);
+                    true
+                }
+                Pull::Nothing => false,
+            },
+        )
+    }
+
+    fn next_frame(&self) -> Option<Vec<i16>> {
+        let mut sh = self.0.borrow_mut();
+        let frame = match sh.ahead.pop_front() {
+            Some(f) => f,
+            None => {
+                let Pull::Frame(t, f) = (sh.src)(None) else {
+                    return None;
+                };
+                sh.meter.arrive(t, f.len());
+                f
+            }
+        };
+        sh.served += 1;
+        Some(frame)
+    }
+}
+
+/// The frames of a microphone, watched by their `Gaps`.
+struct Watched(Gaps);
+
+impl Iterator for Watched {
+    type Item = Vec<i16>;
+
+    fn next(&mut self) -> Option<Vec<i16>> {
+        self.0.next_frame()
+    }
+}
+
+fn watched_at(src: Source) -> (impl Iterator<Item = Vec<i16>>, Gaps) {
+    let gaps = Gaps::over(src);
+    (Watched(gaps.clone()), gaps)
+}
+
 /// Cuts a stream of 100 ms frames into spoken pieces: a piece starts when a
 /// frame is clearly louder than the room, keeps a little before it, and ends
 /// after a pause or at its maximum length.
@@ -932,8 +1103,10 @@ pub fn setup(dir: &std::path::Path) -> Result<(), String> {
 /// `friday-ctl listen file <wav>`: what the chosen engine hears in a recording
 /// (`friday voice hear`: Moonshine by default once it is installed), printed.
 /// Exit 0 with the text; 1 when nothing was caught; 3 when no engine is
-/// installed (the caller's own whisper.cpp hears it then); 4 when the file is
-/// not a 16 kHz mono WAV.
+/// installed (the caller's own whisper.cpp hears it then, and checks the
+/// engine first, so a bad file is also 3 then); 4 when the file is missing or
+/// not a 16 kHz mono WAV. It does not look for lost audio: a recording has
+/// no clock (`listen record` does that while it records).
 pub fn run_file(path: &str) -> u8 {
     let Some((program, model)) = crate::hear::pair() else {
         return 3;
@@ -949,6 +1122,152 @@ pub fn run_file(path: &str) -> u8 {
         }
         None => 1,
     }
+}
+
+/// Where a `listen record` that found audio missing says so: the recording's
+/// path with this ending, an empty file (the recording itself is not kept).
+pub const MISSED_SUFFIX: &str = ".missed";
+
+#[cfg(unix)]
+static STOP_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(unix)]
+extern "C" fn on_stop(_: libc::c_int) {
+    let fd = STOP_PIPE.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: write(2) is async-signal-safe; one byte from a static.
+        unsafe {
+            libc::write(fd, b"x".as_ptr().cast(), 1);
+        }
+    }
+}
+
+/// The exit code of `listen record` when the key came up before a single
+/// frame came in: a tap, nothing is written (the same as `listen hold`'s).
+pub const EXIT_TAP: u8 = 5;
+/// `listen record`: its press was cancelled (a cancel mark, or its folder gone):
+/// nothing is kept.
+pub const EXIT_CANCEL: u8 = 6;
+
+/// Hold to talk on Linux: records the microphone (`pw-record` through a pipe,
+/// the same frames and the same lost-audio check as the wake and answer
+/// paths) until SIGUSR1 or the `stop_flag` file (the key was let go; the flag is
+/// looked for once the handler is in place, so a release at any moment is seen,
+/// before, during or after start-up; SIGTERM, `friday panic`'s way, ends it at
+/// once with nothing kept, and the recorder dies with it) or `max` seconds,
+/// then writes the recording to `path` (a 16 kHz mono WAV, only you can read
+/// it). Everything in the recording has passed the detector, and it is judged
+/// once, at the end. When audio went missing while it listened nothing is
+/// written but an empty `path` + [`MISSED_SUFFIX`]: what was heard is not what
+/// was said. The check starts at the first frame received, so a slow start of
+/// the recorder (a Bluetooth headset switching profile) is not a loss. A clean
+/// hold is answered at once; one whose lag is raised at the release waits up to
+/// half a second to tell a late read from a loss. `check` off (voice typing,
+/// which types what was heard in front of you, even when the recorder dies
+/// part way) skips it. Exit 0 with the file, 7 missed, 5 when no frame came
+/// before the release (a tap), 6 when the press was cancelled, 4 when
+/// `pw-record` could not be started or gave nothing. The press is the folder
+/// of `stop_flag`: it is looked at on every frame (and every 200 ms when none
+/// comes), so a release or a cancel is seen whether or not the signal came:
+/// the stop flag is a release, a `cancel` mark in the folder, or the folder
+/// gone, is a cancel (nothing kept, `pw-record` ended).
+#[cfg(unix)]
+pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&str>) -> u8 {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: a two-int array for pipe2 to fill in.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return 4;
+    }
+    STOP_PIPE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: a handler that only writes one byte (see `on_stop`).
+    unsafe {
+        libc::signal(libc::SIGUSR1, on_stop as *const () as libc::sighandler_t);
+    }
+    // The press is looked at on every frame, not only when the signal comes:
+    // the signal only makes the stop quicker, so one that was never sent, or
+    // came too early, costs at most a frame.
+    let watch = stop_flag.map(PressWatch::new);
+    // A release before the handler was in place was ignored (the caller starts
+    // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
+    match watch.as_ref().map(PressWatch::state) {
+        Some(PressState::Cancelled) => return EXIT_CANCEL,
+        Some(PressState::Stopped) => return EXIT_TAP,
+        _ => {}
+    }
+    let mut cmd = recorder();
+    cmd.arg("-");
+    let Ok(mut feed) = PipeFeed::spawn(cmd, Some(fds[0])) else {
+        eprintln!("friday-ctl: couldn't start pw-record");
+        return 4;
+    };
+    feed.watch = watch;
+    let feed = std::rc::Rc::new(std::cell::RefCell::new(feed));
+    let (frames, gaps) = watched_at(pipe_source(&feed));
+    let max = max_secs * RATE;
+    let mut samples: Vec<i16> = Vec::new();
+    for frame in frames {
+        samples.extend(frame);
+        if samples.len() >= max {
+            break;
+        }
+    }
+    if feed.borrow().cancelled {
+        return EXIT_CANCEL;
+    }
+    let stopped = feed.borrow().stopped;
+    if !stopped && samples.len() < max {
+        // The recorder ended by itself: nothing at all is no microphone;
+        // otherwise it stopped under the person's voice (voice typing types
+        // what was heard, as it always did).
+        if samples.is_empty() {
+            return 4;
+        }
+        if check {
+            return missed_file(path);
+        }
+    }
+    if stopped {
+        // Whatever the pipe holds at the release is part of the hold, and is
+        // counted like the rest.
+        gaps.drain_into(&mut samples);
+        let tail = feed.borrow_mut().take_partial();
+        gaps.arrive_partial(tail.len());
+        samples.extend(tail);
+    }
+    if samples.is_empty() {
+        return EXIT_TAP;
+    }
+    if check && gaps.judge_to(samples.len() as u64) {
+        return missed_file(path);
+    }
+    samples.truncate(max);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let part = format!("{path}.part");
+    let written = opts
+        .open(&part)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &wav_bytes(&samples)))
+        .and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+        return 4;
+    }
+    0
+}
+
+#[cfg(unix)]
+fn missed_file(path: &str) -> u8 {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let _ = opts.open(format!("{path}{MISSED_SUFFIX}"));
+    EXIT_MISSED
+}
+
+#[cfg(not(unix))]
+pub fn run_record(_path: &str, _max_secs: usize, _check: bool, _stop_flag: Option<&str>) -> u8 {
+    4
 }
 
 /// The longest hold that is recorded.
@@ -981,8 +1300,10 @@ pub fn record_with(
 
 /// Hold-to-talk: records until stdin closes (the tray closes it when the key
 /// is let go), then prints what was said. Exit 0 with the text; 1 when
-/// nothing was caught; 3 when voice isn't set up; 4 with no microphone; 5
-/// when the key was let go almost at once (a tap: the tray opens the box).
+/// nothing was caught; 7 when audio went missing while it listened (nothing
+/// is heard: the tray says so); 3 when voice isn't set up; 4 with no
+/// microphone; 5 when the key was let go almost at once (a tap: the tray opens
+/// the box).
 pub fn run_hold() -> u8 {
     let Some((whisper, model)) = find_whisper() else {
         eprintln!("friday-ctl: voice isn't set up yet: friday-ctl listen setup");
@@ -998,11 +1319,30 @@ pub fn run_hold() -> u8 {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         stopped.store(true, std::sync::atomic::Ordering::SeqCst);
     });
+    // The time it ran is counted from the first sound the microphone gave, as
+    // on Linux (the check starts at the first frame): a driver that is slow to
+    // deliver its first packet is not a loss.
+    let first = std::cell::Cell::new(None::<f64>);
     let samples = record_with(
-        || mic.read(),
+        || {
+            let got = mic.read();
+            if first.get().is_none() && got.as_ref().is_some_and(|v| !v.is_empty()) {
+                first.set(Some(friday_sensors::gap::clock_secs()));
+            }
+            got
+        },
         || stop.load(std::sync::atomic::Ordering::SeqCst),
         RATE * HOLD_MAX_SECS,
     );
+    // The whole recording against the time it ran: what a stall took is
+    // missing from the total however it fell. Judged first: a stall that
+    // leaves almost nothing is not a tap of the key.
+    let ran = first
+        .get()
+        .map_or(0.0, |t| friday_sensors::gap::clock_secs() - t);
+    if friday_sensors::gap::file_gap(samples.len(), ran, friday_sensors::gap::OPEN_SLACK_SECS) {
+        return EXIT_MISSED;
+    }
     // Under a quarter of a second is a tap of the key, not speech.
     if samples.len() < RATE / 4 {
         return 5;
@@ -1023,13 +1363,17 @@ pub const CONTINUE_WAIT_FRAMES: usize = 20;
 /// Maximum number of pieces joined into one spoken turn.
 pub const MAX_TURN_PIECES: usize = 3;
 
+/// A spoken turn that had audio missing: nothing of it is used.
+struct Missed;
+
 fn answer_with(
     frames: impl Iterator<Item = Vec<i16>>,
     wait: usize,
     natural_turns: bool,
+    gaps: &Gaps,
     mut on_listening: impl FnMut(),
     mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
-) -> Option<String> {
+) -> Result<Option<String>, Missed> {
     let mut seg = Segmenter::new(6, 40);
     let mut frames = frames.enumerate();
     let mut joined: Option<String> = None;
@@ -1041,30 +1385,43 @@ fn answer_with(
         if n + 1 == CALIBRATE {
             on_listening();
         }
-        if let Some(text) = piece.and_then(|p| transcribe_piece(&p)) {
-            joined = Some(text);
-            break;
+        if let Some(p) = piece {
+            // A "yes" with a hole in it is not a yes.
+            if gaps.hit(p.len()) {
+                return Err(Missed);
+            }
+            if let Some(text) = transcribe_piece(&p) {
+                joined = Some(text);
+                break;
+            }
         }
     }
-    let mut text = joined?;
+    let Some(mut text) = joined else {
+        return Ok(None);
+    };
     if !natural_turns || !continues(&text) {
-        return Some(text);
+        return Ok(Some(text));
     }
     let mut pieces = 1usize;
     let (mut idle, mut total) = (0usize, 0usize);
     for (_, frame) in frames {
         total += 1;
         let piece = seg.feed(&frame);
-        if let Some(next) = piece.and_then(|p| transcribe_piece(&p)) {
-            text.push(' ');
-            text.push_str(&next);
-            pieces += 1;
-            if pieces >= MAX_TURN_PIECES || !continues(&text) {
-                break;
+        if let Some(p) = piece {
+            if gaps.hit(p.len()) {
+                return Err(Missed);
             }
-            idle = 0;
-            total = 0;
-            continue;
+            if let Some(next) = transcribe_piece(&p) {
+                text.push(' ');
+                text.push_str(&next);
+                pieces += 1;
+                if pieces >= MAX_TURN_PIECES || !continues(&text) {
+                    break;
+                }
+                idle = 0;
+                total = 0;
+                continue;
+            }
         }
         if !seg.speaking {
             idle += 1;
@@ -1073,13 +1430,22 @@ fn answer_with(
             break;
         }
     }
-    Some(text)
+    Ok(Some(text))
+}
+
+/// Tells the person, where the path can (a notice on Linux; on Windows the
+/// tray reads this process's lines as the words heard, so it says nothing
+/// there and the exit code tells it), that a turn was dropped.
+fn say_missed() {
+    #[cfg(not(windows))]
+    tell("note", MISSED);
 }
 
 /// One short spoken answer, for Run/Cancel by voice: the first second learns
 /// the room ("listening" is printed then, for the caller's chime), then the
 /// first thing said within six seconds is printed. Exit 0 with the text; 1
-/// when nothing was said; 3 when voice isn't set up; 4 with no microphone.
+/// when nothing was said; 7 when audio went missing in it (nothing printed:
+/// it is never an answer); 3 when voice isn't set up; 4 with no microphone.
 pub fn run_answer(wait_secs: Option<usize>) -> u8 {
     // Frames are 100 ms; a conversation waits longer than a Run/Cancel does.
     let wait = wait_secs
@@ -1090,7 +1456,7 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
         eprintln!("friday-ctl: voice isn't set up yet");
         return 3;
     };
-    let Some(frames) = mic_frames() else {
+    let Some((frames, gaps)) = mic_frames() else {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 4;
     };
@@ -1098,33 +1464,56 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
         frames,
         wait,
         crate::features::on("natural-turns"),
+        &gaps,
         || {
             println!("listening");
             let _ = std::io::stdout().flush();
         },
         |p| transcribe(&whisper, &model, p),
     ) {
-        Some(text) => {
+        Ok(Some(text)) => {
             println!("{text}");
             0
         }
-        None => 1,
+        Ok(None) => 1,
+        Err(Missed) => {
+            say_missed();
+            EXIT_MISSED
+        }
     }
 }
 
+/// 100 ms frames of one microphone.
+type Frames = Box<dyn Iterator<Item = Vec<i16>>>;
+
 /// The microphone as 100 ms frames: PipeWire on Linux, WASAPI on Windows.
-fn mic_frames() -> Option<Box<dyn Iterator<Item = Vec<i16>>>> {
+fn mic_frames() -> Option<(Frames, Gaps)> {
     #[cfg(windows)]
     {
         let mic = friday_sensors::audio::Mic::open()?;
         let mut buf: Vec<i16> = Vec::new();
-        Some(Box::new(std::iter::from_fn(move || loop {
+        let (frames, gaps) = watched_at(Box::new(move |deadline| loop {
             if buf.len() >= FRAME {
-                return Some(buf.drain(..FRAME).collect());
+                return Pull::Frame(
+                    friday_sensors::gap::clock_secs(),
+                    buf.drain(..FRAME).collect(),
+                );
             }
-            buf.extend(mic.read()?);
+            // What the microphone holds now is read at once; otherwise wait
+            // for it (20 ms at a time) until the deadline, if there is one.
+            let Some(more) = mic.read() else {
+                return Pull::Nothing;
+            };
+            if !more.is_empty() {
+                buf.extend(more);
+                continue;
+            }
+            if deadline.is_some_and(|d| friday_sensors::gap::clock_secs() >= d) {
+                return Pull::Nothing;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
-        })))
+        }));
+        Some((Box::new(frames) as Frames, gaps))
     }
     #[cfg(not(windows))]
     {
@@ -1132,7 +1521,7 @@ fn mic_frames() -> Option<Box<dyn Iterator<Item = Vec<i16>>>> {
         // is taken out of it.
         frames_from(talk_over_on().then_some(ECHO_SOURCE))
             .ok()
-            .map(|f| Box::new(f) as Box<dyn Iterator<Item = Vec<i16>>>)
+            .map(|(f, g)| (Box::new(f) as Frames, g))
     }
 }
 
@@ -1169,10 +1558,11 @@ pub const BARGE_FRAMES: usize = 4;
 fn barge_with(
     frames: impl Iterator<Item = Vec<i16>>,
     natural_turns: bool,
+    gaps: &Gaps,
     mut speaking: impl FnMut() -> bool,
     mut stop_speech: impl FnMut(),
     mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
-) -> Option<String> {
+) -> Result<Option<String>, Missed> {
     let mut seg = Segmenter::new(8, 150);
     let (mut loud, mut started, mut stopped, mut n) = (0, false, false, 0usize);
     for frame in frames {
@@ -1182,11 +1572,11 @@ fn barge_with(
             if speaking() {
                 started = true;
             } else if started || n > 30 {
-                return None;
+                return Ok(None);
             }
         } else if n > 80 {
             // Stopped for something that never became words.
-            return None;
+            return Ok(None);
         }
         let level = rms(&frame);
         let piece = seg.feed(&frame);
@@ -1200,27 +1590,34 @@ fn barge_with(
             }
         }
         if let Some(p) = piece {
+            if !natural_turns && !stopped {
+                continue;
+            }
+            // Judged before it is heard, and before FRIDAY stops speaking for
+            // it: a piece with audio missing is never a backchannel "okay" or
+            // a question.
+            if gaps.hit(p.len()) {
+                return Err(Missed);
+            }
             if !natural_turns {
-                if !stopped {
-                    continue;
-                }
-                return transcribe_piece(&p);
+                return Ok(transcribe_piece(&p));
             }
             if let Some(text) = transcribe_piece(&p) {
                 if !is_backchannel(&text) {
                     stop_speech();
-                    return Some(text);
+                    return Ok(Some(text));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Talking over FRIDAY (talk-over on): while it speaks, listens on the
 /// echo-cancelled microphone; once the person has spoken for a moment, the
 /// speech stops and what they say is printed. Exit 0 with the text; 1 when
-/// nothing was said before the speech ended; 3 without voice or talk-over.
+/// nothing was said before the speech ended; 7 when audio went missing in
+/// it (nothing printed); 3 without voice or talk-over.
 pub fn run_barge() -> u8 {
     let Some((whisper, model)) = find_whisper() else {
         return 3;
@@ -1228,29 +1625,34 @@ pub fn run_barge() -> u8 {
     if !talk_over_on() {
         return 3;
     }
-    let Ok(frames) = frames_from(Some(ECHO_SOURCE)) else {
+    let Ok((frames, gaps)) = frames_from(Some(ECHO_SOURCE)) else {
         return 3;
     };
     match barge_with(
         frames,
         crate::features::on("natural-turns"),
+        &gaps,
         crate::speech::speaking,
         || {
             crate::speech::stop_running();
         },
         |p| transcribe(&whisper, &model, p),
     ) {
-        Some(text) => {
+        Ok(Some(text)) => {
             println!("{text}");
             0
         }
-        None => 1,
+        Ok(None) => 1,
+        Err(Missed) => {
+            say_missed();
+            EXIT_MISSED
+        }
     }
 }
 
 /// Frames of 100 ms from PipeWire: what is heard (`sink`: the sound the
 /// computer plays) or the microphone. Ends when the recorder does.
-fn frames(sink: bool) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
+fn frames(sink: bool) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
     let mut cmd = recorder();
     if sink {
         cmd.args(["-P", "stream.capture.sink=true"]);
@@ -1259,7 +1661,7 @@ fn frames(sink: bool) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
 }
 
 /// Frames of 100 ms from one PipeWire source (`None`: the default microphone).
-fn frames_from(target: Option<&str>) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
+fn frames_from(target: Option<&str>) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
     let mut cmd = recorder();
     if let Some(t) = target {
         cmd.args(["--target", t]);
@@ -1281,26 +1683,250 @@ fn recorder() -> std::process::Command {
     cmd
 }
 
-fn read_frames(mut cmd: std::process::Command) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
-    use std::io::Read;
-    let mut child = cmd
-        .arg("-")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    let mut out = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
-    Ok(std::iter::from_fn(move || {
-        let mut buf = vec![0u8; FRAME * 2];
-        if out.read_exact(&mut buf).is_err() {
-            let _ = child.kill();
-            return None;
+/// The frames of a recorder's pipe, read with a clock on them and a limit on
+/// how long a read may wait (see [`Source`]): `poll` on the pipe, so the wait
+/// is the kernel's, with no thread or timer of its own.
+#[cfg(unix)]
+enum PressState {
+    Held,
+    Stopped,
+    Cancelled,
+}
+
+/// A hold's press folder, looked at while the microphone is open: its stop
+/// flag (the key came up), its cancel mark or its absence (cancelled).
+#[cfg(unix)]
+struct PressWatch {
+    dir: std::path::PathBuf,
+    stop: std::path::PathBuf,
+    cancel: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl PressWatch {
+    fn new(stop_flag: &str) -> Self {
+        let stop = std::path::PathBuf::from(stop_flag);
+        let dir = match stop.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => std::path::PathBuf::from("."),
+        };
+        PressWatch {
+            cancel: dir.join("cancel"),
+            dir,
+            stop,
         }
-        Some(
-            buf.chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]))
-                .collect(),
-        )
-    }))
+    }
+
+    fn state(&self) -> PressState {
+        if !self.dir.is_dir() || self.cancel.exists() {
+            PressState::Cancelled
+        } else if self.stop.exists() {
+            PressState::Stopped
+        } else {
+            PressState::Held
+        }
+    }
+}
+
+/// How long a wait on the pipe may last while a press is watched.
+#[cfg(unix)]
+const WATCH_MS: libc::c_int = 200;
+
+#[cfg(unix)]
+struct PipeFeed {
+    child: std::process::Child,
+    out: std::process::ChildStdout,
+    buf: Vec<u8>,
+    /// A descriptor that becomes readable when the reader should stop (a hold:
+    /// the key was let go). It is asked about once, then not any more.
+    stop: Option<std::os::fd::RawFd>,
+    stopped: bool,
+    ended: bool,
+    /// The press this recording belongs to, if any (a hold).
+    watch: Option<PressWatch>,
+    /// The press was cancelled: nothing of this is kept.
+    cancelled: bool,
+}
+
+#[cfg(unix)]
+impl PipeFeed {
+    fn spawn(
+        mut cmd: std::process::Command,
+        stop: Option<std::os::fd::RawFd>,
+    ) -> std::io::Result<Self> {
+        // The recorder never outlives this process, however it ends (a TERM
+        // from `friday panic` gives no chance to clean up).
+        // SAFETY: prctl between fork and exec touches nothing but this child.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let out = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        Ok(PipeFeed {
+            child,
+            out,
+            buf: Vec::new(),
+            stop,
+            stopped: false,
+            ended: false,
+            watch: None,
+            cancelled: false,
+        })
+    }
+
+    /// One frame: what is buffered at once, else what comes before `deadline`
+    /// (`None`: whenever it comes).
+    fn pull(&mut self, deadline: Option<f64>) -> Pull {
+        use std::os::fd::AsRawFd;
+        loop {
+            if !self.stopped && !self.cancelled {
+                match self.watch.as_ref().map(PressWatch::state) {
+                    Some(PressState::Cancelled) => {
+                        self.cancelled = true;
+                        self.ended = true;
+                        self.buf.clear();
+                        return Pull::Nothing;
+                    }
+                    // What the pipe holds is still read (and counted) by the caller.
+                    Some(PressState::Stopped) => {
+                        self.stopped = true;
+                        self.stop = None;
+                        return Pull::Nothing;
+                    }
+                    _ => {}
+                }
+            }
+            if self.buf.len() >= FRAME * 2 {
+                let frame = self
+                    .buf
+                    .drain(..FRAME * 2)
+                    .collect::<Vec<u8>>()
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect();
+                return Pull::Frame(friday_sensors::gap::clock_secs(), frame);
+            }
+            if self.ended {
+                return Pull::Nothing;
+            }
+            let mut wait_ms = match deadline {
+                None => -1,
+                Some(d) => ((d - friday_sensors::gap::clock_secs()).max(0.0) * 1000.0).ceil()
+                    as libc::c_int,
+            };
+            // A watched press is looked at again when nothing comes, so a
+            // silent stalled stream cannot keep the microphone open.
+            let watched = self.watch.is_some() && !self.stopped && !self.cancelled;
+            if watched && !(0..=WATCH_MS).contains(&wait_ms) {
+                wait_ms = WATCH_MS;
+            }
+            let mut fds = [
+                libc::pollfd {
+                    fd: self.out.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.stop.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: two valid pollfd structs, a count of two.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait_ms) };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                self.ended = true;
+                return Pull::Nothing;
+            }
+            if n == 0 {
+                if watched && deadline.is_none_or(|d| friday_sensors::gap::clock_secs() < d) {
+                    continue;
+                }
+                return Pull::Nothing;
+            }
+            // Data first: what is in the pipe when the stop comes is read (and
+            // counted) before the stop is acted on.
+            if fds[0].revents != 0 {
+                self.fill();
+                continue;
+            }
+            if fds[1].revents != 0 {
+                self.stopped = true;
+                self.stop = None;
+                return Pull::Nothing;
+            }
+        }
+    }
+
+    /// Reads what the pipe holds now (it was said to be readable).
+    fn fill(&mut self) {
+        use std::os::fd::AsRawFd;
+        let mut tmp = [0u8; 8192];
+        // SAFETY: a valid buffer and its length; the descriptor is open.
+        let n = unsafe { libc::read(self.out.as_raw_fd(), tmp.as_mut_ptr().cast(), tmp.len()) };
+        if n > 0 {
+            self.buf.extend_from_slice(&tmp[..n as usize]);
+        } else if n == 0
+            || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+        {
+            self.ended = true;
+        }
+    }
+
+    /// The bytes of a frame that never completed, as samples (called after
+    /// everything ready has been read).
+    fn take_partial(&mut self) -> Vec<i16> {
+        std::mem::take(&mut self.buf)
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PipeFeed {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+fn pipe_source(feed: &std::rc::Rc<std::cell::RefCell<PipeFeed>>) -> Source {
+    let feed = feed.clone();
+    Box::new(move |deadline| feed.borrow_mut().pull(deadline))
+}
+
+fn read_frames(
+    mut cmd: std::process::Command,
+) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
+    #[cfg(unix)]
+    {
+        let feed = PipeFeed::spawn(
+            {
+                cmd.arg("-");
+                cmd
+            },
+            None,
+        )?;
+        Ok(watched_at(pipe_source(&std::rc::Rc::new(
+            std::cell::RefCell::new(feed),
+        ))))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = &mut cmd;
+        Err::<(std::vec::IntoIter<Vec<i16>>, Gaps), _>(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// The `friday` command with `args`. What this module hands on was heard,
@@ -1329,7 +1955,7 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         eprintln!("friday-ctl: captions need voice first: friday voice setup");
         return 1;
     };
-    let Ok(frames) = frames(!mic) else {
+    let Ok((frames, gaps)) = frames(!mic) else {
         eprintln!("friday-ctl: couldn't start pw-record");
         return 1;
     };
@@ -1365,11 +1991,15 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         let Some(piece) = seg.feed(&frame) else {
             continue;
         };
+        // Notes act on nothing, so they keep what was heard; the place where
+        // audio went missing is marked in the file. Judged before it is
+        // heard: hearing takes longer than the check's wait.
+        let lost = gaps.hit(piece.len());
         // Captions are word for word.
         let Some(text) = transcribe_as(&whisper, &model, &piece, false) else {
             continue;
         };
-        if text == last {
+        if text == last && !lost {
             continue;
         }
         last = text.clone();
@@ -1379,6 +2009,9 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         let line = format!("{} {text}", chrono::Local::now().format("%H:%M:%S"));
         if let Ok(mut f) = opts.open(&notes) {
+            if lost {
+                let _ = writeln!(f, "[audio was lost here]");
+            }
             let _ = writeln!(f, "{line}");
         }
         if let Some(r) = rec.as_mut() {
@@ -1410,7 +2043,7 @@ pub fn run_wake() -> u8 {
         eprintln!("friday-ctl: the wake word needs voice first: friday voice setup");
         return 1;
     };
-    let Some(mut frames) = mic_frames() else {
+    let Some((mut frames, gaps)) = mic_frames() else {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 1;
     };
@@ -1500,13 +2133,26 @@ pub fn run_wake() -> u8 {
         if !wanted {
             continue;
         }
+        // Judged when the piece ends, before anything is made of it. A spoiled
+        // piece is still heard, only to tell talk meant for FRIDAY (which gets
+        // the notice) from talk that was not (which gets nothing); its words
+        // are never used.
+        let gapped = gaps.hit(piece.len());
         let Some(text) = transcribe(&whisper, &model, &piece) else {
             continue;
         };
         // Its own voice can still be in the piece just after it stopped speaking.
         let echo = crate::speech::speaking()
             || last_spoke.elapsed() < std::time::Duration::from_millis(1500);
-        let (rest, follow_up) = match heard(&text, conversing.is_some(), echo) {
+        let said = heard(&text, conversing.is_some(), echo);
+        // Audio went missing in what was said: not a wake word, a stop or a
+        // question, whatever it sounds like. Talk that was not for FRIDAY
+        // (an ignored piece) is passed over without a word.
+        if gapped && !matches!(said, Heard::Ignore) {
+            note(MISSED);
+            continue;
+        }
+        let (rest, follow_up) = match said {
             Heard::Ignore => continue,
             Heard::Start => {
                 conversing = Some(std::time::Instant::now());
@@ -1555,15 +2201,25 @@ pub fn run_wake() -> u8 {
             let mut ask = seg.continuing(12, 150);
             let mut waited = 0;
             question = String::new();
+            let mut missed = false;
             for f in frames.by_ref() {
                 waited += 1;
                 if let Some(p) = ask.feed(&f) {
-                    question = transcribe(&whisper, &model, &p).unwrap_or_default();
+                    missed = gaps.hit(p.len());
+                    if !missed {
+                        question = transcribe(&whisper, &model, &p).unwrap_or_default();
+                    }
                     break;
                 }
                 if waited > 80 + 150 {
                     break;
                 }
+            }
+            if missed {
+                note(MISSED);
+                quiet_until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                seg = Segmenter::new(8, 50);
+                continue;
             }
         }
         // "Cancel that", "no, I meant X", "resume": for a task that is running
@@ -2409,9 +3065,12 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.clone().into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| transcripts.borrow_mut().next(),
-        );
+        )
+        .ok()
+        .flatten();
         // Capped at 3 pieces.
         assert_eq!(
             got.as_deref(),
@@ -2424,12 +3083,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.clone().into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| {
                 calls.set(calls.get() + 1);
                 Some("What time is it?".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got_normal.as_deref(), Some("What time is it?"));
         assert_eq!(calls.get(), 1);
 
@@ -2439,12 +3101,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.into_iter(),
             60,
             false,
+            &Gaps::default(),
             || {},
             |_| {
                 calls_off.set(calls_off.get() + 1);
                 Some("Open the browser and".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got_off.as_deref(), Some("Open the browser and"));
         assert_eq!(calls_off.get(), 1);
     }
@@ -2461,12 +3126,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| {
                 calls.set(calls.get() + 1);
                 Some("Check the".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got.as_deref(), Some("Check the"));
         assert_eq!(calls.get(), 1);
     }
@@ -2484,11 +3152,257 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         let got = barge_with(
             frames.into_iter(),
             true,
+            &Gaps::default(),
             || true,
             || stopped.set(stopped.get() + 1),
             |_| transcripts.borrow_mut().next(),
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got.as_deref(), Some("wait"));
         assert_eq!(stopped.get(), 1);
+    }
+
+    /// Frames read on a clock at 100 ms each, with `lost` seconds of audio
+    /// gone before frame `at` (the clock went on, the samples did not), as the
+    /// frames of a microphone and the `Gaps` that judge them.
+    fn simulated(
+        frames: Vec<Vec<i16>>,
+        loss: Option<(usize, f64)>,
+    ) -> (impl Iterator<Item = Vec<i16>>, Gaps) {
+        watched_at(iter_source(frames.into_iter().enumerate().map(
+            move |(k, f)| {
+                let lost = loss.filter(|(at, _)| k >= *at).map_or(0.0, |(_, d)| d);
+                (0.1 * (k + 1) as f64 + lost, f)
+            },
+        )))
+    }
+
+    /// A short answer: a second of room, a piece, then quiet to read on in.
+    fn a_short_answer() -> Vec<Vec<i16>> {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 12));
+        frames
+    }
+
+    #[test]
+    fn a_yes_with_a_hole_in_it_is_never_a_yes() {
+        let said = std::cell::Cell::new(0);
+        let frames = a_short_answer();
+        // First speech frame 12, last 19, the piece ends at 25 (hang 6).
+        for at in [8, 12, 15, 19, 22, 25] {
+            let (iter, gaps) = simulated(frames.clone(), Some((at, 0.3)));
+            let got = answer_with(
+                iter,
+                60,
+                true,
+                &gaps,
+                || {},
+                |_| {
+                    said.set(said.get() + 1);
+                    Some("yes".into())
+                },
+            );
+            assert!(got.is_err(), "a loss at frame {at}");
+        }
+        assert_eq!(said.get(), 0, "a spoiled piece is not even transcribed");
+        // The same audio with nothing lost.
+        let (iter, gaps) = simulated(frames, None);
+        let got = answer_with(iter, 60, true, &gaps, || {}, |_| Some("yes".into()));
+        assert_eq!(got.ok().flatten().as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn a_loss_on_the_closing_read_with_nothing_after_it_is_a_gap_too() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        // The recording ends with the piece's last frame, which is the one
+        // that follows the loss.
+        let (iter, gaps) = simulated(frames, Some((CALIBRATE + 2 + 8 + 5, 0.3)));
+        let got = answer_with(iter, 60, true, &gaps, || {}, |_| Some("yes".into()));
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn a_loss_in_a_later_piece_of_a_turn_spoils_the_whole_turn() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 4));
+        let second = frames.len() + 3;
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 12));
+        let (iter, gaps) = simulated(frames, Some((second, 0.3)));
+        let texts = std::cell::RefCell::new(vec!["delete".to_string(), "the backup".into()]);
+        let got = answer_with(
+            iter,
+            60,
+            true,
+            &gaps,
+            || {},
+            |_| Some(texts.borrow_mut().remove(0)),
+        );
+        assert!(got.is_err(), "the first piece was clean, the turn is not");
+    }
+
+    #[test]
+    fn a_loss_long_before_a_piece_does_not_spoil_it() {
+        let mut frames = vec![tone(20); CALIBRATE + 2 + 40];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 12));
+        // Lost at frame 2, four seconds before the speech.
+        let (iter, gaps) = simulated(frames, Some((2, 1.0)));
+        let got = answer_with(iter, 60, true, &gaps, || {}, |_| Some("what time".into()));
+        assert_eq!(got.ok().flatten().as_deref(), Some("what time"));
+    }
+
+    #[test]
+    fn talking_over_with_a_hole_in_it_is_not_heard_or_asked() {
+        for natural in [true, false] {
+            let mut frames = vec![tone(20); CALIBRATE + 2];
+            push_piece(&mut frames, 6, 8);
+            frames.extend(std::iter::repeat_n(tone(20), 12));
+            let (iter, gaps) = simulated(frames, Some((CALIBRATE + 4, 0.3)));
+            let heard = std::cell::Cell::new(0);
+            let stopped = std::cell::Cell::new(0);
+            let got = barge_with(
+                iter,
+                natural,
+                &gaps,
+                || true,
+                || stopped.set(stopped.get() + 1),
+                |_| {
+                    heard.set(heard.get() + 1);
+                    Some("okay".into())
+                },
+            );
+            assert!(got.is_err(), "natural turns {natural}");
+            assert_eq!(heard.get(), 0, "never transcribed (natural {natural})");
+            if natural {
+                assert_eq!(stopped.get(), 0, "speech is not stopped for it");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn feed(script: &str) -> PipeFeed {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script]);
+        PipeFeed::spawn(cmd, None).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stream_that_stalls_without_ending_does_not_hold_the_check_for_ever() {
+        // One frame, then a recorder that goes quiet for 5 s without closing.
+        let mut f = feed("head -c 3200 /dev/zero; exec sleep 5");
+        assert!(matches!(f.pull(None), Pull::Frame(..)));
+        let start = std::time::Instant::now();
+        let deadline = friday_sensors::gap::clock_secs() + 0.3;
+        assert!(matches!(f.pull(Some(deadline)), Pull::Nothing));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // And the verdict built on it: a raised lag with nothing coming is a gap.
+        let gaps = Gaps::over(Box::new(move |d| f.pull(d)));
+        {
+            let mut sh = gaps.0.borrow_mut();
+            sh.meter.arrive(1.0, FRAME);
+            sh.meter.arrive(1.5, FRAME);
+            sh.served = 2;
+        }
+        let start = std::time::Instant::now();
+        assert!(gaps.hit(FRAME * 2));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_already_in_the_pipe_is_read_at_once_whatever_the_deadline() {
+        // Six frames waiting: all are read with a deadline long past, then the
+        // end of the stream is nothing.
+        let mut f = feed("head -c 19200 /dev/zero");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for k in 0..6 {
+            assert!(matches!(f.pull(Some(0.0)), Pull::Frame(..)), "frame {k}");
+        }
+        assert!(matches!(f.pull(Some(0.0)), Pull::Nothing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_press_is_held_stopped_or_cancelled_by_its_folder() {
+        let dir = std::env::temp_dir().join(format!("friday-press-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = PressWatch::new(dir.join("stop").to_str().unwrap());
+        assert!(matches!(w.state(), PressState::Held));
+        std::fs::write(dir.join("stop"), "").unwrap();
+        assert!(matches!(w.state(), PressState::Stopped));
+        std::fs::write(dir.join("cancel"), "").unwrap();
+        assert!(
+            matches!(w.state(), PressState::Cancelled),
+            "cancel beats stop"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            matches!(w.state(), PressState::Cancelled),
+            "no folder is a cancel"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stop_is_seen_without_a_timer_and_what_is_in_the_pipe_is_read_first() {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: a two-int array for pipe2 to fill in.
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // Four frames and 100 bytes are in the pipe, then the recorder waits.
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "head -c 12900 /dev/zero; exec sleep 5"]);
+        let mut f = PipeFeed::spawn(cmd, Some(fds[0])).unwrap();
+        assert!(matches!(f.pull(None), Pull::Frame(..)));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // The stop is asked while three more frames are ready: all three come
+        // out before the stop is seen.
+        // SAFETY: one byte written to the open write end.
+        unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) };
+        for k in 0..3 {
+            assert!(matches!(f.pull(None), Pull::Frame(..)), "frame {k}");
+        }
+        assert!(!f.stopped);
+        assert!(matches!(f.pull(None), Pull::Nothing));
+        assert!(f.stopped);
+        assert_eq!(
+            f.take_partial().len(),
+            50,
+            "the 100 bytes of a frame to come"
+        );
+        // SAFETY: closing the two ends made above.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn everything_taken_at_the_release_is_counted_by_the_detector() {
+        // Three frames the reader has not taken, 0.4 s of audio lost before
+        // them: draining them at the release counts them, so the hold is a gap.
+        let frames = vec![tone(20); 6];
+        let (iter, gaps) = simulated(frames, Some((3, 0.4)));
+        let mut got: Vec<i16> = Vec::new();
+        for f in iter.take(3) {
+            got.extend(f);
+        }
+        gaps.drain_into(&mut got);
+        assert_eq!(got.len(), 6 * FRAME);
+        assert!(gaps.judge_to(got.len() as u64));
+        // The same without the loss is clean.
+        let (iter, gaps) = simulated(vec![tone(20); 6], None);
+        let mut got: Vec<i16> = Vec::new();
+        for f in iter.take(3) {
+            got.extend(f);
+        }
+        gaps.drain_into(&mut got);
+        assert!(!gaps.judge_to(got.len() as u64));
     }
 }
