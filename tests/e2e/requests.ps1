@@ -194,7 +194,6 @@ function Up {
         LLAMACPP_ENABLED = '1'; LLAMACPP_BASE_URL = "http://127.0.0.1:$port/v1"
         HTTP_PROXY = $dead; HTTPS_PROXY = $dead; ALL_PROXY = $dead; NO_PROXY = '127.0.0.1,localhost'
         HOME = (Join-Path $P 'home'); FRIDAY_SESSION = ('req-' + $PID)
-        FRIDAY_TEST_APP_DIRS = (Join-Path $P 'empty-menu')   # no Start menu read: an "open X" ask goes to the model (I2)
         FAKE_MODEL_PORT = "$port"; FAKE_MODEL_PAUSE = '0'; FAKE_MODEL_CALL_LOG = (Join-Path $P 'calls')
         FAKE_MODEL_DELAY_answer = '2'   # the answer step is held 2 s: two asks overlap
     }

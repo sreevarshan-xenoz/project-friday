@@ -1,35 +1,38 @@
 # End-to-end exact open and switch on Windows (switch find-launch; I2 in docs/roadmap/friday-live.md,
 # the Windows twin of tests/e2e/open.sh), hermetic like responsive.ps1: the real daemon and
-# friday-ctl on a private profile, the fake model counting every call it gets, a stand-in Windows
-# host on the daemon's named pipe that RECORDS what it is asked and starts nothing, a Start menu
-# made up in a temp folder (FRIDAY_TEST_APP_DIRS: the machine's own menu is never read) whose
-# shortcuts point at empty files, and a proxy that only counts the connections made to it (so any web
-# lookup shows). It requires, for EACH case and not just the last:
+# friday-ctl on a private profile, the fake model counting every call it gets, and a proxy that only
+# counts the connections made to it (so any web lookup shows). The host is the ONLY reader of the
+# Start menu: the open checks run against the REAL friday-windows-host.exe, whose menu folders are
+# replaced for the test by FRIDAY_TEST_APP_DIRS (two made-up folders, all users and this user; the
+# machine's own menu is never read), and whose targets are copies of a recorder program that only
+# appends a line to a file next to itself (so a real start is counted and harmless). It requires, for
+# EACH case and not just the last:
 #   - "open <name>" for each of the 18 names that exactly one program has, "launch <name>", a polite
-#     ask: 0 model calls, the host was asked to start that one shortcut once (and asked nothing else
-#     about apps), the goal ended completed and dispatched, and the answer is
-#     "Requested the launch of <name>." (never opened/open/checked),
+#     ask: 0 model calls, that program's recorder ran once and no other did, the goal ended completed
+#     and dispatched, and the answer is "Requested the launch of <name>." (never opened/open/checked),
 #   - the same program under one name in the all-users and the per-user menu is one program (opens),
 #   - "open Weather" (an app, though the word is a weather question's) makes no web connection,
-#   - two shortcuts with the same name for two programs, a prefix, a part of a name, an unknown
-#     name, "open Paint?", "open the door", an uninstaller, a help shortcut, a command-interpreter
-#     shortcut and a shortcut with arguments: the host is NOT asked to start anything and the
-#     normal path (the model) is used,
-#   - a shortcut deleted after the daemon read the menu: nothing is started,
-#   - "switch to <app>" focuses the one open window of the app with 0 model calls, and never
-#     picks between two windows,
-#   - find-launch off: the same ask goes to the model as before,
-#   - ask-all: it asks first and nothing is started,
-#   - private mode: the same exact open, 0 model calls.
-# On a CI runner (CI is set) it also checks the real Windows host's exact resolver
-# (`friday-windows-host.exe --resolve-shortcut`) against shortcuts made in the runner's own
-# per-user Start menu under a unique folder, removed again.
-# What it cannot drive: starting a real program (nothing here may), so "the host starts the shortcut"
-# is the host's own resolver check above plus the stand-in's record of the request.
+#   - two shortcuts with one name for two programs, a prefix, a part of a name, an unknown name,
+#     "open Paint?", an uninstaller, a help shortcut, a command-interpreter shortcut, a shortcut with
+#     arguments and a shortcut to a network path: nothing starts and the model is used,
+#   - a shortcut deleted after the host listed the menu: nothing starts,
+#   - find-launch off: the same ask goes to the model; ask-all: it asks first and nothing starts;
+#     private mode: the same exact open, 0 model calls,
+#   - the host's two reads, driven without the daemon (`--start-apps`, `--start-check`): a shortcut
+#     changed between the list and the start (retargeted, given arguments, made to run as another
+#     program, a forged key) is refused and nothing would start; a shortcut to a network path is not
+#     listed and listing it takes no network time (what is PROVEN here is "the listing did not wait
+#     on a connection to an unroutable address"; that no connection is ever attempted is proven by the
+#     host unit tests, whose spy sees no file access before the text rules refuse the path),
+#   - an OLD host (a stand-in that answers "no handler" to the Start menu verb): the ask goes to the
+#     model and nothing starts (no opening by name),
+#   - "switch to <app>" (a stand-in host with a window list: the real desktop's windows cannot be
+#     driven) focuses the one open window of the app with 0 model calls, and never picks between two.
 # Prints the exact-open ask times (ms) and the daemon's own "found in N us" lines for LiveBench.
 #
-# Usage (Windows, PowerShell 7; needs Python for the fake model and the counting proxy):
-#   pwsh tests/e2e/open.ps1 [-Bin <folder with friday-daemon.exe and friday-ctl.exe>]  (default: the MSI's folder)
+# Usage (Windows, PowerShell 7; needs Python for the fake model and the counting proxy, and Windows
+# PowerShell 5.1 to build the recorder):
+#   pwsh tests/e2e/open.ps1 [-Bin <folder with friday-daemon.exe, friday-ctl.exe, friday-windows-host.exe>]
 param([string]$Bin = '')
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Host 'open.ps1 needs PowerShell 7 (pwsh)'; exit 2 }
@@ -46,7 +49,7 @@ function Find-Bin([string[]]$names) {
 $daemonExe = Find-Bin @('friday-daemon.exe', 'friday-linux-daemon.exe')
 $ctlExe = Find-Bin @('friday-ctl.exe')
 $hostExe = Find-Bin @('friday-windows-host.exe')
-if (-not $daemonExe -or -not $ctlExe) { Write-Host "no daemon/friday-ctl in $Bin"; exit 2 }
+if (-not $daemonExe -or -not $ctlExe -or -not $hostExe) { Write-Host "no daemon, friday-ctl or friday-windows-host in $Bin"; exit 2 }
 $pyCmd = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue |
     Where-Object { $_.Source -notmatch 'WindowsApps' } | Select-Object -First 1
 if (-not $pyCmd) { Write-Host 'open.ps1 needs Python (for the fake model and the counting proxy)'; exit 2 }
@@ -61,7 +64,6 @@ $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 function Now { [int]$script:Clock.ElapsedMilliseconds }
 $script:Procs = New-Object 'System.Collections.Generic.List[object]'
 $script:Fails = 0
-$script:RealMenu = $null
 
 function Pass([string]$m) { Write-Host "  ok   $m" }
 function Fail([string]$m) { Write-Host "  FAIL $m"; $script:Fails++ }
@@ -114,40 +116,62 @@ function Restore-Env {
     $script:SavedEnv = @{}
 }
 
-# ---- the made-up Start menu: all users, this user, 20 shortcuts for 18 names + traps ----------
+# ---- the recorder: the only program any shortcut starts -------------------------------------
+# A console program that appends a line to a file named like itself (x.exe -> x.ran). It is built with
+# Windows PowerShell 5.1 (Add-Type can write an exe there), then copied once per target.
 $bins = Join-Path $W 'bin'; $allMenu = Join-Path $W 'menu-all'; $userMenu = Join-Path $W 'menu-user'
 foreach ($d in $bins, $allMenu, $userMenu) { New-Item -ItemType Directory -Force $d | Out-Null }
+$recSrc = Join-Path $W 'recorder.cs'
+Write-File $recSrc 'public static class Recorder { public static void Main() { var me = System.Reflection.Assembly.GetExecutingAssembly().Location; System.IO.File.AppendAllText(System.IO.Path.ChangeExtension(me, ".ran"), "ran\n"); } }'
+$recExe = Join-Path $W 'recorder.exe'
+$build = "Add-Type -TypeDefinition ([IO.File]::ReadAllText('$recSrc')) -OutputAssembly '$recExe' -OutputType ConsoleApplication"
+& powershell.exe -NoProfile -NonInteractive -Command $build 2>&1 | Out-Null
+if (-not (Test-Path $recExe)) { Write-Host 'the recorder program could not be built (Windows PowerShell 5.1 Add-Type)'; exit 2 }
+
+# ---- the made-up Start menu: all users, this user; 18 names + duplicates + traps ---------------
 $shell = New-Object -ComObject WScript.Shell
-function New-Lnk([string]$dir, [string]$sub, [string]$name, [string]$targetFile, [string]$arguments = '') {
+function Target-Of([string]$file) {
+    $t = Join-Path $bins $file
+    if (-not (Test-Path $t)) { Copy-Item $recExe $t }
+    return $t
+}
+function New-Lnk([string]$dir, [string]$sub, [string]$name, [string]$target, [string]$arguments = '') {
     $folder = if ($sub) { Join-Path $dir $sub } else { $dir }
     New-Item -ItemType Directory -Force $folder | Out-Null
-    $target = Join-Path $bins $targetFile
-    if (-not (Test-Path $target)) { [IO.File]::WriteAllBytes($target, [byte[]]@()) }   # an empty file: never started
     $lnk = $shell.CreateShortcut((Join-Path $folder "$name.lnk"))
     $lnk.TargetPath = $target
     if ($arguments) { $lnk.Arguments = $arguments }
     $lnk.Save()
 }
+function Ran-File([string]$name) { Join-Path $bins ((($name.ToLower() -replace ' ', '-')) + '.ran') }
+function Ran-Count([string]$name) { Count-Of (Ran-File $name) }
+function Ran-Total { @(Get-ChildItem $bins -Filter *.ran -ErrorAction SilentlyContinue | ForEach-Object { Count-Of $_.FullName } | Measure-Object -Sum).Sum + 0 }
 $UNIQUE = @('Firefox', 'Foot', 'Brave Web Browser', 'Brave Beta', 'Files', 'Calculator', 'Text Editor', 'Music Player', 'Video Player',
             'Image Viewer', 'Settings', 'Calendar', 'Mail', 'Notes', 'Maps', 'Clock', 'Weather', 'Terminal')
-foreach ($n in $UNIQUE) { New-Lnk $allMenu '' $n (($n.ToLower() -replace ' ', '-') + '.exe') }
-# The same name for two programs (two shortcuts, in two folders): 20 in all.
-New-Lnk $allMenu 'Accessories' 'Notepad' 'notepad-a.exe'
-New-Lnk $userMenu 'Tools' 'Notepad' 'notepad-b.exe'
+foreach ($n in $UNIQUE) { New-Lnk $allMenu '' $n (Target-Of (($n.ToLower() -replace ' ', '-') + '.exe')) }
+# The same name for two programs (two shortcuts, in two folders).
+New-Lnk $allMenu 'Accessories' 'Notepad' (Target-Of 'notepad-a.exe')
+New-Lnk $userMenu 'Tools' 'Notepad' (Target-Of 'notepad-b.exe')
 # The same program under the same name in the all-users and the per-user menu: ONE program.
-New-Lnk $allMenu '' 'Paint' 'paint.exe'
-New-Lnk $userMenu '' 'Paint' 'paint.exe'
-# Not programs to open: an uninstaller, help, a command interpreter, a shortcut with arguments.
-New-Lnk $allMenu 'Acme' 'Uninstall Acme' 'unins.exe'
-New-Lnk $allMenu 'Acme' 'Acme Help' 'acmehelp.exe'
-New-Lnk $allMenu '' 'Command Thing' 'cmd.exe'
-New-Lnk $allMenu '' 'Editor Safe Mode' 'editor.exe' '--safe-mode'
+New-Lnk $allMenu '' 'Paint' (Target-Of 'paint.exe')
+New-Lnk $userMenu '' 'Paint' (Target-Of 'paint.exe')
+# Not programs to open: an uninstaller, help, a command interpreter (a copy named cmd.exe), a shortcut
+# with arguments.
+New-Lnk $allMenu 'Acme' 'Uninstall Acme' (Target-Of 'unins-acme.exe')
+New-Lnk $allMenu 'Acme' 'Acme Help' (Target-Of 'acmehelp.exe')
+New-Lnk $allMenu '' 'Command Thing' (Target-Of 'cmd.exe')
+New-Lnk $allMenu '' 'Editor Safe Mode' (Target-Of 'editor.exe') '--safe-mode'
+# A shortcut to a network path, and one that runs as administrator (the flag set in the file itself).
+New-Lnk $allMenu '' 'Remote Tool' '\\192.0.2.1\share\tool.exe'
+New-Lnk $allMenu '' 'Admin Tool' (Target-Of 'admin.exe')
+$adminLnk = Join-Path $allMenu 'Admin Tool.lnk'; $ab = [IO.File]::ReadAllBytes($adminLnk); $ab[0x15] = $ab[0x15] -bor 0x20; [IO.File]::WriteAllBytes($adminLnk, $ab)
 $menuDirs = "$allMenu;$userMenu"
 
 # ---- the stand-in Windows host: records every request, starts nothing -------------------------
-# One request per connection, as the real host does. <dir>\calls has one line per request:
-# "windows.open <path> shortcut=<True|False>", "windows.focus <window_id>", "windows.findapp <query>",
-# or just the action. windows.list answers with <dir>\windows.json when it exists.
+# For the cases the real host cannot give: a window list ("switch to"), and an OLD host. One request
+# per connection, as the real host does. <dir>\calls has one line per request: the action, with the
+# window id of a focus or the name of an openstart. windows.list answers with <dir>\windows.json;
+# windows.startapps with <dir>\startapps.json, or "no handler" while <dir>\old exists.
 $stubHost = @'
 param([string]$PipeName, [string]$Dir)
 $ErrorActionPreference = 'Continue'
@@ -169,21 +193,22 @@ while ($true) {
         $action = [string]$req.message.action
         $pl = $req.message.payload
         $line = $action
-        if ($action -eq 'windows.open') { $line = "$action $([string]$pl.path) shortcut=$([bool]$pl.shortcut)" }
+        if ($action -eq 'windows.openstart') { $line = "$action $([string]$pl.name)" }
         elseif ($action -eq 'windows.focus') { $line = "$action $([string]$pl.window_id)" }
-        elseif ($action -eq 'windows.findapp') { $line = "$action $([string]$pl.query)" }
+        elseif ($action -eq 'windows.open') { $line = "$action $([string]$pl.path)" }
         Log 'calls' $line
-        $output = '{}'
+        $output = '{}'; $ok = 'true'; $err = 'null'
         if ($action -eq 'windows.list') {
             $f = Join-Path $Dir 'windows.json'
             $output = if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '[]' }
-        } elseif ($action -eq 'windows.open') {
-            $output = '{"launched":"x","window":null}'
-        } elseif ($action -eq 'windows.findapp') {
-            $output = '{"apps":[]}'
+        } elseif ($action -eq 'windows.startapps') {
+            if (Test-Path (Join-Path $Dir 'old')) { $ok = 'false'; $err = '"Unknown:no handler for windows.startapps"' }
+            else { $f = Join-Path $Dir 'startapps.json'; $output = if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '{"apps":[]}' } }
+        } elseif ($action -eq 'windows.openstart') {
+            $output = '{"started":"x"}'
         }
         $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-        $resp = '{"protocol_version":1,"message":{"id":"' + [guid]::NewGuid().ToString() + '","source":"windows-host","target":"windows-adapter","action":"' + $action + '.response","payload":{"ok":true,"output":' + $output + ',"error":null,"meta":null},"reply_to":"' + [string]$req.message.id + '","timestamp":"' + $now + '"}}'
+        $resp = '{"protocol_version":1,"message":{"id":"' + [guid]::NewGuid().ToString() + '","source":"windows-host","target":"windows-adapter","action":"' + $action + '.response","payload":{"ok":' + $ok + ',"output":' + $output + ',"error":' + $err + ',"meta":null},"reply_to":"' + [string]$req.message.id + '","timestamp":"' + $now + '"}}'
         $bytes = $utf8.GetBytes($resp)
         $pipe.Write([BitConverter]::GetBytes([int]$bytes.Length), 0, 4)
         $pipe.Write($bytes, 0, $bytes.Length)
@@ -221,7 +246,7 @@ foreach ($agent in 'opencode', 'agy', 'codex', 'kiro-cli', 'kilo', 'cline', 'cla
 # ---- a stack: the fake model, the stand-in host and the daemon, each on a profile of its own ---
 # Stack <name> <extra env>: starts them (the environment is set only while they are started) and
 # returns what Ctl needs. Several stacks start together.
-function Start-Stack([string]$name, [hashtable]$extra = @{}) {
+function Start-Stack([string]$name, [hashtable]$extra = @{}, [switch]$Stub) {
     $P = Join-Path $W $name
     foreach ($d in 'home', 'local', 'roaming', 'tmp', 'host') { New-Item -ItemType Directory -Force (Join-Path $P $d) | Out-Null }
     $port = Get-FreePort
@@ -247,10 +272,17 @@ function Start-Stack([string]$name, [hashtable]$extra = @{}) {
     foreach ($k in $vars.Keys) { Set-Env $k $vars[$k] }
     $stack = @{ Name = $name; P = $P; Env = $vars; Host = (Join-Path $P 'host') }
     $pipeName = 'friday-windows-' + $vars.FRIDAY_SESSION
-    $stack.Stub = Start-Proc $psExe @('-NoProfile', '-File', (Q (Join-Path $W 'stubhost.ps1')), '-PipeName', $pipeName, '-Dir', (Q $stack.Host)) (Join-Path $P 'stub')
+    if ($Stub) {
+        $stack.Stub = Start-Proc $psExe @('-NoProfile', '-File', (Q (Join-Path $W 'stubhost.ps1')), '-PipeName', $pipeName, '-Dir', (Q $stack.Host)) (Join-Path $P 'stub')
+    } else {
+        # The REAL host: its Start menu folders are the two made-up ones (FRIDAY_TEST_APP_DIRS, set in
+        # the host's own environment; the machine's own menu is never read).
+        $stack.Stub = Start-Proc $hostExe @() (Join-Path $P 'stub')
+    }
     $stack.Fake = Start-Proc $py @((Q (Join-Path $repo 'tests/e2e/fake_model.py')), (Q (Join-Path $P 'port')), (Q (Join-Path $P 'model.log'))) (Join-Path $P 'fake')
     if (-not (Wait-Until 90 { (Read-Text (Join-Path $P 'port')).Trim() -eq "$port" })) { Restore-Env; throw "the fake model of $name never started" }
-    if (-not (Wait-Until 60 { Test-Path (Join-Path $stack.Host 'listening') })) { Restore-Env; throw "the stand-in host of $name never started" }
+    $up = if ($Stub) { { Test-Path (Join-Path $stack.Host 'listening') } } else { { (Read-Text (Join-Path $P 'stub.out')) -match 'listening on' } }
+    if (-not (Wait-Until 60 $up)) { Restore-Env; throw "the host of $name never started" }
     $stack.Daemon = Start-Proc $daemonExe @() (Join-Path $P 'daemon')
     Restore-Env
     return $stack
@@ -265,6 +297,21 @@ function Wait-Running($stack) {
 }
 function Calls-Model($stack) { Count-Of (Join-Path $stack.P 'calls') }
 function Calls-Host($stack, [string]$prefix) { @(Lines-Of (Join-Path $stack.Host 'calls') | Where-Object { $_ -like "$prefix*" }) }
+
+# The real host's own command line (it reads the same override folders), without the pipe.
+function Host-Cli([string]$menu, [string[]]$argv) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $hostExe; $psi.Arguments = (Join-Args $argv)
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.Environment['FRIDAY_TEST_APP_DIRS'] = $menu
+    $t = Now
+    $p = [Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(30000)) { Stop-Tree $p; return [pscustomobject]@{ Rc = -1; Out = 'timed out'; Ms = (Now) - $t } }
+    $null = $p.WaitForExit()
+    return [pscustomobject]@{ Rc = $p.ExitCode; Out = ($o.Result + $e.Result).Trim(); Ms = (Now) - $t }
+}
 function Ask($stack, [string]$goal, [int]$timeoutMs = 60000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ctlExe
@@ -291,42 +338,48 @@ function Ask($stack, [string]$goal, [int]$timeoutMs = 60000) {
 }
 function Proxy-Hits { Count-Of (Join-Path $W 'proxy-hits') }
 
+# Waits for the recorder of <name> to have run <n> times, then a moment more, so a second start would show.
+function Wait-Ran([string]$name, [int]$n) {
+    $null = Wait-Until 15 { (Ran-Count $name) -ge $n }
+    Start-Sleep -Milliseconds 400
+}
 # check_open <stack> <goal> <Name>: one exact open, every claim asserted.
 $script:OpenMs = New-Object 'System.Collections.Generic.List[int]'
 function Check-Open($stack, [string]$goal, [string]$name) {
-    $c0 = Calls-Model $stack; $o0 = (Calls-Host $stack 'windows.open').Count; $f0 = (Calls-Host $stack 'windows.findapp').Count
+    $c0 = Calls-Model $stack; $r0 = Ran-Count $name; $t0 = Ran-Total
     $r = Ask $stack $goal
+    Wait-Ran $name ($r0 + 1)
     $dm = (Calls-Model $stack) - $c0
-    $opens = @(Calls-Host $stack 'windows.open')
     $bad = ''
     if ($dm -ne 0) { $bad += " model calls $dm;" }
-    if ($opens.Count - $o0 -ne 1) { $bad += " host open requests $($opens.Count - $o0);" }
-    elseif ($opens[-1] -ne "windows.open $name shortcut=True") { $bad += " host was asked '$($opens[-1])' not '$name' as a shortcut;" }
-    if ((Calls-Host $stack 'windows.findapp').Count -ne $f0) { $bad += ' the host was asked to search apps;' }
+    if ((Ran-Count $name) - $r0 -ne 1) { $bad += " the program ran $((Ran-Count $name) - $r0) times;" }
+    if ((Ran-Total) - $t0 -ne 1) { $bad += " $((Ran-Total) - $t0) programs ran in all;" }
     if (-not $r.Completed) { $bad += ' not completed;' }
     if (-not $r.Dispatched) { $bad += ' effect is not dispatched;' }
     if ($r.Said -ne "Requested the launch of $name.") { $bad += " said '$($r.Said)';" }
     if ($r.Said -match '(^|[^a-z])(opened|is open|checked|verified)([^a-z]|$)') { $bad += ' the answer claims it is open;' }
-    if (-not $bad) { Pass "$goal : 0 model calls, the host was asked for that one shortcut once, dispatched, ""$($r.Said)"" ($($r.Ms) ms)"; $script:OpenMs.Add($r.Ms) }
+    if (-not $bad) { Pass "$goal : 0 model calls, that program started once and no other, dispatched, ""$($r.Said)"" ($($r.Ms) ms)"; $script:OpenMs.Add($r.Ms) }
     else { Fail "${goal}:$bad"; $r.Out -split "`n" | Select-Object -Last 8 | ForEach-Object { Write-Host "       $_" } }
 }
-# check_not_exact <stack> <goal>: nothing is started and the model is asked.
+# check_model <stack> <goal>: nothing is started and the model is asked.
 function Check-Model($stack, [string]$goal) {
-    $c0 = Calls-Model $stack; $o0 = (Calls-Host $stack 'windows.open').Count
+    $c0 = Calls-Model $stack; $t0 = Ran-Total
     $null = Ask $stack $goal
-    if ((Calls-Host $stack 'windows.open').Count -eq $o0) { Pass "$goal : the host was not asked to start anything" } else { Fail "$goal : an app was started" }
+    Start-Sleep -Milliseconds 400
+    if ((Ran-Total) -eq $t0) { Pass "$goal : nothing was started" } else { Fail "$goal : a program was started" }
     if ((Calls-Model $stack) - $c0 -gt 0) { Pass "$goal : the model was asked (the normal path)" } else { Fail "$goal : no model call, so it took a shortcut" }
 }
 
-$main = $null; $priv = $null; $askall = $null
+$main = $null; $priv = $null; $askall = $null; $stub = $null
 try {
-    Write-Host 'starting 3 stacks (normal, private, ask-all)'
+    Write-Host 'starting 4 stacks: the real host (normal, private, ask-all) and a stand-in host (switch, old host)'
     $main = Start-Stack 'main'
     $priv = Start-Stack 'priv' @{ FRIDAY_PRIVATE = '1' }
     $askall = Start-Stack 'askall' @{ FRIDAY_AUTONOMY = 'ask-all' }
-    foreach ($s in $main, $priv, $askall) { Wait-Running $s; Pass "daemon $($s.Name) running" }
+    $stub = Start-Stack 'stub' @{} -Stub
+    foreach ($s in $main, $priv, $askall, $stub) { Wait-Running $s; Pass "daemon $($s.Name) running" }
 
-    Write-Host 'one exact name: no model, one launch, dispatched'
+    Write-Host 'one exact name: no model, one start, dispatched (the real host reads the menu)'
     foreach ($n in $UNIQUE) { Check-Open $main "open $n" $n }
     if ($script:OpenMs.Count -gt 0) {
         $mean = [int](($script:OpenMs | Measure-Object -Average).Average)
@@ -347,30 +400,20 @@ try {
     if ((Proxy-Hits) -gt $h0) { Pass '(control) a question about the weather does make web connections, so the counter sees them' }
     else { Fail '(control) the weather question made no connection: the proxy counter would not see a search' }
 
-    Write-Host 'not exactly one: nothing is launched, the model path is used'
+    Write-Host 'not exactly one, or not a program to open: nothing starts, the model path is used'
     foreach ($g in 'open Notepad', 'open Note', 'open Pai', 'open zzz-no-such-app', 'open Paint?', 'open the door', 'open README',
-                   'open Paint and then tell me a joke', 'open Uninstall Acme', 'open Acme Help', 'open Command Thing', 'open Editor Safe Mode') {
+                   'open Paint and then tell me a joke', 'open Uninstall Acme', 'open Acme Help', 'open Command Thing', 'open Editor Safe Mode',
+                   'open Remote Tool', 'open Admin Tool') {
         Check-Model $main $g
     }
 
-    Write-Host 'a shortcut deleted after the daemon read the menu: nothing is started'
+    Write-Host 'a shortcut deleted just before the ask: nothing is started'
+    $t0 = Ran-Total
     Remove-Item (Join-Path $allMenu 'Clock.lnk') -Force
-    Check-Model $main 'open Clock'
-
-    Write-Host 'switch to an open window'
-    Write-File (Join-Path $main.Host 'windows.json') '[{"id":"win-11","title":"one","process":"firefox.exe","state":"Normal"},{"id":"win-12","title":"inbox","process":"mail.exe","state":"Normal"},{"id":"win-13","title":"draft","process":"mail.exe","state":"Normal"}]'
-    $c0 = Calls-Model $main; $o0 = (Calls-Host $main 'windows.open').Count
-    $r = Ask $main 'switch to firefox'
-    if ((Calls-Model $main) - $c0 -eq 0) { Pass 'switch to firefox: 0 model calls' } else { Fail 'switch to firefox: the model was asked' }
-    $focus = @(Calls-Host $main 'windows.focus')
-    if ($focus.Count -eq 1 -and $focus[0] -eq 'windows.focus win-11') { Pass 'exactly one focus, of the one firefox window' } else { Fail "firefox window not focused once: $($focus -join ', ')" }
-    if ($r.Completed -and $r.Dispatched) { Pass 'and the goal ended completed, dispatched' } else { Fail 'switch to firefox: not completed/dispatched' }
-    if ($r.Said -like 'Requested a switch to firefox*') { Pass "and says it requested the switch (""$($r.Said)"")" } else { Fail "switch said: $($r.Said)" }
-    if ((Calls-Host $main 'windows.open').Count -eq $o0) { Pass 'and nothing was launched' } else { Fail 'a switch launched an app' }
-    $c0 = Calls-Model $main
-    $null = Ask $main 'switch to mail'
-    if ((Calls-Host $main 'windows.focus').Count -eq 1) { Pass 'two mail windows: none was picked' } else { Fail 'picked one of two windows' }
-    if ((Calls-Model $main) - $c0 -gt 0) { Pass 'and the model path was used' } else { Fail 'no model call for an ambiguous switch' }
+    $r = Ask $main 'open Clock'
+    Start-Sleep -Milliseconds 400
+    if ((Ran-Total) -eq $t0 -and (Ran-Count 'Clock') -eq 0) { Pass 'open Clock: nothing started' } else { Fail 'open Clock: a program started though its shortcut was gone' }
+    if ($r.Said -ne 'Requested the launch of Clock.') { Pass "and it did not say it asked for the launch (""$($r.Said)"")" } else { Fail 'open Clock: said it asked for the launch' }
 
     Write-Host 'find-launch off: as before'
     $cfg = Join-Path (Join-Path $main.P 'roaming') 'friday'
@@ -379,14 +422,71 @@ try {
     Check-Model $main 'open Calculator'
     Remove-Item (Join-Path $cfg 'features-off') -Force
 
-    Write-Host 'ask-all: it asks first, nothing is launched'
-    $o0 = (Calls-Host $askall 'windows.open').Count
+    Write-Host 'ask-all: it asks first, nothing is started'
+    $t0 = Ran-Total; $c0 = Calls-Model $askall
     $r = Ask $askall 'open Calculator'
-    if ((Calls-Host $askall 'windows.open').Count -eq $o0) { Pass 'ask-all: the host was not asked to start anything' } else { Fail 'ask-all: an app was started without a yes' }
+    Start-Sleep -Milliseconds 400
+    if ((Ran-Total) -eq $t0) { Pass 'ask-all: nothing was started' } else { Fail 'ask-all: a program started without a yes' }
+    if ((Calls-Model $askall) -eq $c0) { Pass 'ask-all: with no model call (the exact open chose, the gate asked)' } else { Fail 'ask-all: the model was asked' }
+    if ($r.Out.Trim() -and $r.Said -ne 'Requested the launch of Calculator.') { Pass 'ask-all: the answer is not the launch answer, and says something' } else { Fail "ask-all: the answer claims the launch or is empty: $($r.Out)" }
     if ($r.Rc -ne 0) { Pass "ask-all: the ask did not end as done (exit $($r.Rc))" } else { Fail "ask-all: the ask ended as done: $($r.Out)" }
 
     Write-Host 'private mode: the same exact open'
     Check-Open $priv 'open Weather' 'Weather'
+
+    Write-Host 'an old host (no Start menu verbs): the model decides, nothing starts, nothing opens by name'
+    Write-File (Join-Path $stub.Host 'old') 'old'
+    $c0 = Calls-Model $stub
+    $null = Ask $stub 'open Firefox'
+    if ((Calls-Model $stub) - $c0 -gt 0) { Pass 'old host: the model was asked' } else { Fail 'old host: no model call' }
+    if ((Calls-Host $stub 'windows.openstart').Count -eq 0 -and (Calls-Host $stub 'windows.open').Count -eq 0) { Pass 'old host: nothing was started, by name or otherwise' }
+    else { Fail "old host: $((Calls-Host $stub 'windows.open').Count) opens, $((Calls-Host $stub 'windows.openstart').Count) openstarts" }
+    Remove-Item (Join-Path $stub.Host 'old') -Force
+
+    Write-Host 'switch to an open window (a stand-in host gives the window list)'
+    Write-File (Join-Path $stub.Host 'startapps.json') '{"apps":[{"name":"Firefox","key":"00aa00aa00aa00aa","target":"C:\\Apps\\firefox.exe"},{"name":"Mail","key":"00bb00bb00bb00bb","target":"C:\\Apps\\mail.exe"}]}'
+    Write-File (Join-Path $stub.Host 'windows.json') '[{"id":"win-11","title":"one","process":"firefox.exe","state":"Normal"},{"id":"win-12","title":"inbox","process":"mail.exe","state":"Normal"},{"id":"win-13","title":"draft","process":"mail.exe","state":"Normal"}]'
+    $c0 = Calls-Model $stub; $o0 = (Calls-Host $stub 'windows.openstart').Count
+    $r = Ask $stub 'switch to firefox'
+    if ((Calls-Model $stub) - $c0 -eq 0) { Pass 'switch to firefox: 0 model calls' } else { Fail 'switch to firefox: the model was asked' }
+    $focus = @(Calls-Host $stub 'windows.focus')
+    if ($focus.Count -eq 1 -and $focus[0] -eq 'windows.focus win-11') { Pass 'exactly one focus, of the one firefox window' } else { Fail "firefox window not focused once: $($focus -join ', ')" }
+    if ($r.Completed -and $r.Dispatched) { Pass 'and the goal ended completed, dispatched' } else { Fail 'switch to firefox: not completed/dispatched' }
+    if ($r.Said -like 'Requested a switch to firefox*') { Pass "and says it requested the switch (""$($r.Said)"")" } else { Fail "switch said: $($r.Said)" }
+    if ((Calls-Host $stub 'windows.openstart').Count -eq $o0) { Pass 'and nothing was started' } else { Fail 'a switch started an app' }
+    $c0 = Calls-Model $stub
+    $null = Ask $stub 'switch to mail'
+    if ((Calls-Host $stub 'windows.focus').Count -eq 1) { Pass 'two mail windows: none was picked' } else { Fail 'picked one of two windows' }
+    if ((Calls-Model $stub) - $c0 -gt 0) { Pass 'and the model path was used' } else { Fail 'no model call for an ambiguous switch' }
+
+    # The host's own two reads, driven without the daemon: what is listed, and what would still start.
+    Write-Host 'the real host: a shortcut changed between the list and the start is refused'
+    $cli = Join-Path $W 'menu-cli'
+    foreach ($n in 'Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon') { New-Lnk $cli '' $n (Target-Of ($n.ToLower() + '.exe')) }
+    # A network path (a documentation address: nothing is there). It must not be listed, and listing must not wait on it.
+    New-Lnk $cli '' 'Remote' '\\192.0.2.1\share\remote.exe'
+    $r = Host-Cli $cli @('--start-apps')
+    $apps = @(); try { $apps = @($r.Out | ConvertFrom-Json) } catch { }
+    $names = @($apps | ForEach-Object { $_.name })
+    if ($r.Rc -eq 0 -and ('Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon' | Where-Object { $names -notcontains $_ }).Count -eq 0) { Pass "host lists the 5 local programs ($($r.Ms) ms)" } else { Fail "host listing: rc $($r.Rc) names '$($names -join ',')'" }
+    if ($names -notcontains 'Remote') { Pass 'a shortcut to a network path is not listed' } else { Fail 'a network path was listed' }
+    if ($r.Ms -lt 5000) { Pass "the listing did not wait on the unreachable network path ($($r.Ms) ms; the unit tests prove no file access precedes the path rules)" } else { Fail "the listing took $($r.Ms) ms: it may have waited on the network path" }
+    function App-Of([string]$n) { $apps | Where-Object { $_.name -eq $n } | Select-Object -First 1 }
+    function Check-Start([string]$n, $a) { (Host-Cli $cli @('--start-check', [string]$a.name, [string]$a.key, [string]$a.target)).Rc }
+    $a = App-Of 'Alpha'
+    if ((Check-Start 'Alpha' $a) -eq 0) { Pass 'unchanged: it would start' } else { Fail 'unchanged shortcut refused' }
+    if ((Check-Start 'Alpha' @{ name = 'Alpha'; key = 'ffffffffffffffff'; target = $a.target }) -ne 0) { Pass 'a forged key is refused' } else { Fail 'a forged key was accepted' }
+    if ((Check-Start 'Alpha' @{ name = 'Alpha'; key = $a.key; target = (Join-Path $bins 'beta.exe') }) -ne 0) { Pass 'a different program than listed is refused' } else { Fail 'a different program was accepted' }
+    $b = App-Of 'Beta';    New-Lnk $cli '' 'Beta' (Target-Of 'other.exe')
+    if ((Check-Start 'Beta' $b) -ne 0) { Pass 'retargeted after the list: refused' } else { Fail 'a retargeted shortcut was accepted' }
+    $g = App-Of 'Gamma';   New-Lnk $cli '' 'Gamma' $g.target '--evil'
+    if ((Check-Start 'Gamma' $g) -ne 0) { Pass 'given arguments after the list: refused' } else { Fail 'a shortcut with arguments was accepted' }
+    $d = App-Of 'Delta';   $lnk = Join-Path $cli 'Delta.lnk'; $bytes = [IO.File]::ReadAllBytes($lnk); $bytes[0x15] = $bytes[0x15] -bor 0x20; [IO.File]::WriteAllBytes($lnk, $bytes)
+    if ((Check-Start 'Delta' $d) -ne 0) { Pass 'made to run as administrator after the list: refused' } else { Fail 'a run-as-administrator shortcut was accepted' }
+    $e = App-Of 'Epsilon'; New-Lnk $cli '' 'Epsilon' (Target-Of 'cmd.exe')
+    if ((Check-Start 'Epsilon' $e) -ne 0) { Pass 'retargeted to a command interpreter: refused' } else { Fail 'a shortcut to cmd was accepted' }
+    Remove-Item (Join-Path $cli 'Alpha.lnk') -Force
+    if ((Check-Start 'Alpha' $a) -ne 0) { Pass 'deleted after the list: refused' } else { Fail 'a deleted shortcut was accepted' }
 
     Write-Host 'cost: what the daemon logged for the exact opens'
     $us = @()
@@ -395,42 +495,13 @@ try {
     }
     if ($us.Count -gt 0) {
         $sorted = $us | Sort-Object
-        Write-Host "  exact open, menu read to row: first $($us[0]) us, median $($sorted[[int]($sorted.Count / 2)]) us, max $($sorted[-1]) us over $($us.Count) asks"
+        Write-Host "  exact open, list to row: first $($us[0]) us, median $($sorted[[int]($sorted.Count / 2)]) us, max $($sorted[-1]) us over $($us.Count) asks"
     } else { Write-Host '  (the daemon logged no "found in" line)' }
-
-    # The real host's exact resolver, against shortcuts made in the runner's own per-user menu.
-    if ($hostExe -and $env:CI) {
-        Write-Host 'the real host resolves exactly one shortcut (CI only: shortcuts made in the runner''s own Start menu)'
-        $real = Join-Path ([Environment]::GetFolderPath('Programs')) ('FridayI2Test-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
-        $script:RealMenu = $real
-        $a = Join-Path $real 'A'; $b = Join-Path $real 'B'
-        New-Item -ItemType Directory -Force $a, $b | Out-Null
-        $alpha = Join-Path $bins 'alpha.exe'; $twinA = Join-Path $bins 'twin-a.exe'; $twinB = Join-Path $bins 'twin-b.exe'; $doc = Join-Path $bins 'readme.txt'
-        foreach ($f in $alpha, $twinA, $twinB, $doc) { [IO.File]::WriteAllBytes($f, [byte[]]@()) }
-        function Make([string]$dir, [string]$name, [string]$target) { $l = $shell.CreateShortcut((Join-Path $dir "$name.lnk")); $l.TargetPath = $target; $l.Save() }
-        Make $a 'FridayI2 Alpha' $alpha
-        Make $a 'FridayI2 Twin' $twinA
-        Make $b 'FridayI2 Twin' $twinB
-        Make $b 'FridayI2 Alpha' $alpha     # the same program twice: still one
-        Make $a 'FridayI2 Doc' $doc
-        $res = @{}
-        foreach ($n in 'FridayI2 Alpha', 'fridayi2 alpha', 'FridayI2 Twin', 'FridayI2 Doc', 'FridayI2 Alpha.exe', 'FridayI2') {
-            $o = (& $hostExe --resolve-shortcut $n) -join ' '
-            $res[$n] = @{ Rc = $LASTEXITCODE; Out = $o }
-        }
-        if ($res['FridayI2 Alpha'].Rc -eq 0 -and $res['FridayI2 Alpha'].Out -like '*alpha.exe') { Pass 'host: one program under a name (also listed twice) resolves to its program' } else { Fail "host: Alpha -> $($res['FridayI2 Alpha'] | ConvertTo-Json -Compress)" }
-        if ($res['fridayi2 alpha'].Rc -eq 0) { Pass 'host: the name matches in any case' } else { Fail 'host: a lower-case name did not resolve' }
-        if ($res['FridayI2 Twin'].Rc -ne 0) { Pass 'host: one name for two programs resolves to nothing' } else { Fail "host: Twin resolved to $($res['FridayI2 Twin'].Out)" }
-        if ($res['FridayI2 Doc'].Rc -ne 0) { Pass 'host: a shortcut to a document resolves to nothing' } else { Fail "host: Doc resolved to $($res['FridayI2 Doc'].Out)" }
-        if ($res['FridayI2 Alpha.exe'].Rc -ne 0 -and $res['FridayI2'].Rc -ne 0) { Pass 'host: a name that is not exactly the shortcut''s resolves to nothing' } else { Fail 'host: a partial name resolved' }
-        Remove-Item $real -Recurse -Force -ErrorAction SilentlyContinue
-        $script:RealMenu = $null
-    } else { Write-Host '  (the real host check runs on CI with the installed host only)' }
 } catch {
     Fail "the run broke: $($_.Exception.Message)"
 } finally {
     Restore-Env
-    foreach ($s in $main, $priv, $askall) {
+    foreach ($s in $main, $priv, $askall, $stub) {
         if ($s) {
             if ($script:Fails -gt 0) {
                 Write-Host "---- diagnostics: $($s.Name)"
@@ -442,7 +513,6 @@ try {
     }
     Stop-Tree $script:Proxy
     foreach ($p in @($script:Procs)) { Stop-Tree $p }
-    if ($script:RealMenu) { Remove-Item $script:RealMenu -Recurse -Force -ErrorAction SilentlyContinue }
     $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
     try { Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue } catch { }
 }

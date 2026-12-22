@@ -5975,7 +5975,11 @@ mod tests {
             assert!(r.success, "{ask}: {:?}", r.error);
             assert_eq!(r.output, "Requested the launch of Notepad.", "{ask}");
             assert!(model.prompts.lock().unwrap().is_empty(), "{ask}: no model");
-            assert_eq!(sent(&desk, "start_open"), [row.clone()], "{ask}");
+            assert_eq!(
+                sent(&desk, "start_open"),
+                std::slice::from_ref(&row),
+                "{ask}"
+            );
             assert_eq!(
                 sent(&desk, "start_apps").len(),
                 1,

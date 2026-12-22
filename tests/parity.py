@@ -107,9 +107,10 @@ surfaces = [
     (
         'Exact open and switch ("open Firefox", "switch to Mail": no model when exactly one)',
         "installed apps' desktop entries (I1, #1083); `tests/e2e/open.sh`, gating in CI",
-        "Start menu shortcuts that are plain programs (I2, #1094; Store apps and shortcuts with "
-        "arguments go to the model); `tests/e2e/open.ps1` (made-up menu, stand-in host that "
-        "records), gating in the Windows job; a real Start menu, a UAC prompt and a translated "
+        "Start menu shortcuts that are plain programs, read only by the host (I2, #1094; Store "
+        "apps, shortcuts with arguments and run-as-administrator ones go to the model); "
+        "`tests/e2e/open.ps1` (the real host on made-up menu folders, recorder programs) and "
+        "`windows-host.Tests`, gating in the Windows job; a real Start menu and a translated "
         "Windows are owed to the hardware pass",
     ),
     (

@@ -418,7 +418,7 @@ from the release page.
 
 ### B6b. Exact open and switch (I2, no model)
 
-CI proves the asks on a made-up Start menu with a host that only records. Owed on the real machine
+CI proves the asks on made-up menu folders, with the real host starting a recorder program. Owed on the real machine
 (`friday feature find-launch` on, a model set up so a miss can be seen):
 
 - [ ] "open Notepad", "launch Notepad" and "open Calculator" (a name only one Start menu program
@@ -427,8 +427,11 @@ CI proves the asks on a made-up Start menu with a host that only records. Owed o
       entries, a part of a name ("open note"), "open Paint?" and a Store-only app (one with no
       Start menu shortcut to a program): nothing is started by FRIDAY's shortcut; the model
       answers or asks.
-- [ ] A program that asks for administrator rights (right-click, Run as administrator, set on its
-      shortcut): FRIDAY leaves it to the model, and Windows' own prompt is the only prompt.
+- [ ] A shortcut that runs as administrator (Properties, Shortcut, Advanced, Run as administrator) and a
+      program whose own manifest asks for administrator rights: FRIDAY never starts either by
+      itself (the shortcut is not listed; the manifest case would fail to start and say so, it
+      cannot show a prompt), and the model answers. Also a shortcut to a network folder: not
+      listed, and nothing on the network is contacted (watch with a network monitor if you can).
 - [ ] A Windows in another display language: the English name (the shortcut's file name) opens
       it; the translated name goes to the model.
 - [ ] "switch to Notepad" with one Notepad window raises it; with two it asks; "switch to Google
