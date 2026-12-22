@@ -677,6 +677,17 @@ pub fn routes_to_desktop_control(description: &str) -> bool {
     capability_for_description(description) == Capability::Custom("desktop.control".into())
 }
 
+/// A check the daemon registers: whether a goal is exactly "open X", "launch X" or "switch to X" for
+/// one installed app X (the app list lives in the daemon's crate, not here). Such a goal
+/// goes to the desktop tool whatever X is called: the "file" and "web" words of an app
+/// called Files or Brave Web Browser must not send it elsewhere.
+static EXACT_OPEN: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Registers [`EXACT_OPEN`] (the first call wins).
+pub fn set_exact_open(check: fn(&str) -> bool) {
+    let _ = EXACT_OPEN.set(check);
+}
+
 /// Whether the planner sends this goal to the music tool (riff): one plain
 /// music command. The daemon's investigation step asks it too, so a plain
 /// music command needs no model.
@@ -695,6 +706,9 @@ pub fn routes_to_music_control(description: &str) -> bool {
 /// (a remembered fact containing "git" or "remember" must not hijack the next
 /// goal's routing).
 fn capability_for_description(description: &str) -> Capability {
+    if EXACT_OPEN.get().is_some_and(|check| check(description)) {
+        return Capability::Custom("windows.open".into());
+    }
     let d = goal_segment(description).to_lowercase();
 
     // "Remember that I use opencode": a fact to keep, whatever it names

@@ -70,6 +70,7 @@ jobs:
           bash tests/e2e/ask.sh
           bash tests/e2e/show-me.sh
           bash tests/e2e/find-launch.sh
+          bash tests/e2e/open.sh
           bash tests/e2e/private-titles.sh
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh

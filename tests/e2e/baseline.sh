@@ -89,7 +89,7 @@ start_pair() {
     -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET
     PATH="$W/bin:$PATH" XDG_RUNTIME_DIR="$W/run"
     FRIDAY_STATE_FILE="$P/state.json" FRIDAY_MEMORY_DIR="$P/memory" FRIDAY_LISTEN=127.0.0.1:0
-    HOME="$P/home" XDG_CONFIG_HOME="$P/config" LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
+    HOME="$P/home" XDG_CONFIG_HOME="$P/config" XDG_DATA_HOME="$P/data" XDG_DATA_DIRS="$W/empty-menu" FRIDAY_TEST_APP_DIRS="$W/empty-menu" LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
   "${ctl[@]}" "$DAEMON_BIN" >"$P/daemon.log" 2>&1 </dev/null &
   DAEMON=$!
   for _ in $(seq 120); do [[ "$(jq -r .status "$P/state.json" 2>/dev/null)" == running ]] && break; sleep 0.5; done
