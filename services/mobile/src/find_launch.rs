@@ -698,7 +698,7 @@ type FolderStamp = Vec<(
 
 /// How long after its newest change a folder is still read again on every call: two
 /// changes inside one timestamp tick cannot then be missed (the rule
-/// [`env_file_private_cached`] keeps for its file).
+/// friday_intelligence::live_env keeps for `friday.env`).
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn stamp_of(dirs: &[PathBuf]) -> (FolderStamp, Option<std::time::SystemTime>) {
@@ -1149,76 +1149,10 @@ pub fn private_live() -> bool {
     private_live_in(&crate::features::config_dir())
 }
 
-/// What a file looked like when it was last read: if none of it changed, nor did its text
-/// (the CLI writes `friday.env` by renaming a new file over it, which changes the inode).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    modified: Option<std::time::SystemTime>,
-    len: u64,
-    #[cfg(unix)]
-    inode: u64,
-}
-
-impl Stamp {
-    fn of(m: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            modified: m.modified().ok(),
-            len: m.len(),
-            #[cfg(unix)]
-            inode: m.ino(),
-        }
-    }
-}
-
-type SeenEnv = Option<(PathBuf, Stamp, bool)>;
-
 fn env_file_private_cached(env_file: &Path) -> bool {
-    use std::io::Read;
-    static SEEN: std::sync::Mutex<SeenEnv> = std::sync::Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    // One open: the stamp and the text both come from the same file, so a file replaced
-    // between a look and a read can never leave one file's stamp on another's text.
-    let mut file = match std::fs::File::open(env_file) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            *seen = None;
-            return false;
-        }
-        // Present but cannot be opened: private, and nothing is remembered.
-        Err(_) => return true,
-    };
-    let Ok(meta) = file.metadata() else {
-        return true;
-    };
-    let stamp = Stamp::of(&meta);
-    // A file changed within the last couple of seconds is read every time: a timestamp has
-    // a granularity (coarse on Windows, which has no inode here), so a rewrite of the same
-    // size inside one tick would look unchanged. Once it is older than that, the stamp is
-    // trusted again.
-    let settled = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.elapsed().ok())
-        .is_some_and(|age| age >= std::time::Duration::from_secs(2));
-    if settled {
-        if let Some((path, at, private)) = seen.as_ref() {
-            if path == env_file && *at == stamp {
-                return *private;
-            }
-        }
-    }
-    let mut text = String::new();
-    match file.read_to_string(&mut text) {
-        Ok(_) => {
-            let private = text.lines().any(env_line_says_private);
-            *seen = Some((env_file.to_path_buf(), stamp, private));
-            private
-        }
-        // Unreadable (a folder, a bad mode): private, and not remembered.
-        Err(_) => true,
-    }
+    // The one reader of `friday.env` (friday_intelligence::live_env): private mode and the switches
+    // share its cache and its parser; a file that cannot be read is private.
+    friday_intelligence::live_env::private_in_file(env_file)
 }
 
 /// The daemon's state file: the one `FRIDAY_STATE_FILE` names, else
@@ -1253,7 +1187,7 @@ pub fn private_here() -> bool {
 
 fn env_file_says_private(env_file: &Path) -> bool {
     match std::fs::read_to_string(env_file) {
-        Ok(text) => text.lines().any(env_line_says_private),
+        Ok(text) => friday_intelligence::live_env::answers_of(&text).private,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
@@ -1270,26 +1204,6 @@ pub(crate) fn state_file_says_private(state_file: &Path) -> bool {
         },
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-fn env_line_says_private(line: &str) -> bool {
-    let line = line.trim();
-    let line = line
-        .strip_prefix("export ")
-        .map(str::trim_start)
-        .unwrap_or(line);
-    let Some((key, value)) = line.split_once('=') else {
-        return false;
-    };
-    if key.trim() != "FRIDAY_PRIVATE" {
-        return false;
-    }
-    let value = value.trim();
-    let value = match value.chars().next() {
-        Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or(""),
-        _ => value.split('#').next().unwrap_or("").trim(),
-    };
-    value == "1" || value.eq_ignore_ascii_case("true")
 }
 
 /// Why `launch_app` or `find_app` must not hand this app to the model while
@@ -2573,7 +2487,11 @@ mod tests {
             ("OTHER=1", false),
             ("FRIDAY_PRIVATE=", false),
         ] {
-            assert_eq!(env_line_says_private(line), on, "{line:?}");
+            assert_eq!(
+                friday_intelligence::live_env::line_says_private(line),
+                on,
+                "{line:?}"
+            );
         }
     }
 

@@ -1946,7 +1946,7 @@ internal sealed class TrayContext : ApplicationContext
         var path = _install.Paths.EnvFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, AppSettings.WithScreenText(File.Exists(path) ? File.ReadAllText(path) : "", on));
+        File.WriteAllText(tmp, EnvFile.ForWrite(AppSettings.WithScreenText(File.Exists(path) ? File.ReadAllText(path) : "", on)));
         File.Move(tmp, path, overwrite: true);
     }
 

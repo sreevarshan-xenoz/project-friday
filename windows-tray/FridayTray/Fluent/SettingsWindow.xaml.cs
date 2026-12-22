@@ -422,8 +422,9 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Caption("Proxy");
         yield return ProxyRow(EnvFile.Load(_install.Paths.EnvFile));
 
-        // Features, each with its switch (all on to start). The daemon reads
-        // its own (couldnt-check, agent-resume) when it starts, so those restart it.
+        // Features, each with its switch (all on to start). The daemon reads the list live from friday.env
+        // (live_env), so a switch counts from the next request; only the seven in the restart list below are
+        // read once at start (a daemon environment variable or a started helper), so turning those restarts it.
         yield return Caption("Features");
         foreach (var (name, what) in AppSettings.Features)
         {
@@ -2299,7 +2300,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         var path = _install.Paths.EnvFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, change(File.Exists(path) ? File.ReadAllText(path) : ""));
+        File.WriteAllText(tmp, EnvFile.ForWrite(change(File.Exists(path) ? File.ReadAllText(path) : "")));
         File.Move(tmp, path, overwrite: true);
         if (!restart)
         {

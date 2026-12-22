@@ -27,6 +27,13 @@ public static class EnvFile
         return vars;
     }
 
+    /// <summary>
+    /// The text to write to <c>friday.env</c>: never zero bytes. The daemon reads the switches live from that file
+    /// and treats an empty one as a cut-off write (it keeps the last list), so a file with nothing left in it,
+    /// as when the last switch is turned back on, gets a comment line instead.
+    /// </summary>
+    public static string ForWrite(string text) => text.Length == 0 ? "# FRIDAY settings\n" : text;
+
     public static Dictionary<string, string> Load(string path) =>
         File.Exists(path) ? Parse(File.ReadAllText(path)) : new(StringComparer.Ordinal);
 

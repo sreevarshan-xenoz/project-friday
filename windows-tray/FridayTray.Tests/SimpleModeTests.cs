@@ -7,6 +7,23 @@ public class SimpleModeTests
 {
     private static Dictionary<string, string> Env(string text) => EnvFile.Parse(text);
 
+    // The daemon reads the switches the tray writes live from friday.env (features::on on Windows), as one
+    // FRIDAY_FEATURES_OFF line of comma-separated names: the shape the Rust reader's tests use.
+    [Fact]
+    public void Simple_mode_writes_the_daemon_read_switches_as_one_comma_separated_line()
+    {
+        var applied = SimpleMode.Apply("OTHER=1\n", plainLanguageFlag: false, existingSavedText: null);
+        var lines = applied.EnvText.Split('\n').Where(l => l.StartsWith("FRIDAY_FEATURES_OFF=", StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(lines);
+        var names = line["FRIDAY_FEATURES_OFF=".Length..].Split(',');
+        Assert.Contains("ask-timings", names);
+        Assert.Contains("trace", names);
+        Assert.Contains("OTHER=1", applied.EnvText);
+        // Turned off again, the daemon-read switch comes back (the line may go entirely).
+        var restored = SimpleMode.Restore(applied.EnvText, applied.PlainLanguageFlag, applied.SavedText);
+        Assert.True(AppSettings.FeatureOn(EnvFile.Parse(restored.EnvText), "ask-timings"));
+    }
+
     [Fact]
     public void Off_switches_are_real_and_never_touch_safety_switches()
     {
