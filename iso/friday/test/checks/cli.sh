@@ -259,6 +259,21 @@ if [[ "\$1" == listen && "\$2" == file ]]; then
   [ -f "$W/engine-heard" ] && { cat "$W/engine-heard"; exit 0; }
   exit 3
 fi
+if [[ "\$1" == listen && "\$2" == record ]]; then
+  # The hold recorder (friday-ctl listen record WAV --max N --stop-flag FLAG [--no-gap-check]):
+  # RECORD_STUB says what it does (ok, missed: audio was lost, tap: released before a frame);
+  # unset, this is a friday-ctl from before the command existed, which exits 2 and leaves
+  # the hold to the plain recorder.
+  [ -n "\${RECORD_STUB:-}" ] || exit 2
+  printf 'friday-ctl-record %s\n' "\$*" >> "$LOG"
+  wav="\$3"; flag=""
+  for ((i = 1; i <= \$#; i++)); do [ "\${!i}" = --stop-flag ] && { j=\$((i + 1)); flag="\${!j}"; }; done
+  [ "\$RECORD_STUB" = tap ] && exit 5
+  while [ ! -e "\$flag" ]; do sleep 0.05; done
+  [ "\$RECORD_STUB" = missed ] && { : >"\$wav.missed"; exit 7; }
+  echo RIFFstub >"\$wav"
+  exit 0
+fi
 if [[ "\$1" == listen ]]; then
   printf 'friday-ctl-listen %s\n' "\$*" >> "$LOG"
   if [[ "\$2" == barge ]]; then
@@ -4707,7 +4722,7 @@ contains "voice off: a tap opens the prompt and asks" "$(cat "$LOG")" "typed aft
 contains "toggle with voice off is a plain ask" "$(cat "$LOG")" "toggled with voice off"
 # Voice on: a stand-in recorder (records until interrupted) and whisper.cpp.
 mkdir -p "$HOME/.local/share/friday/whisper"; head -c 100 /dev/zero >"$HOME/.local/share/friday/whisper/ggml-base.en.bin"
-printf '#!/bin/bash\necho "pw-record $*" >>"%s"\ntrap "exit 0" INT TERM\n: >"${@: -1}"\nwhile :; do sleep 0.05; done\n' "$LOG" >"$S/pw-record"
+printf '#!/bin/bash\necho "pw-record $*" >>"%s"\ntrap "exit 0" INT TERM\nif [ -n "$PW_EMPTY" ]; then : >"${@: -1}"; else echo RIFFstub >"${@: -1}"; fi\nwhile :; do sleep 0.05; done\n' "$LOG" >"$S/pw-record"
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 chmod +x "$S/pw-record" "$S/whisper-cli"
 contains "voice status says it's on" "$(bash "$F" voice status)" "hold Super+Y and speak"
@@ -4757,6 +4772,10 @@ if grep -q "whisper-cli ran" "$LOG"; then fail "whisper ran though an engine hea
 rm -f "$W/engine-heard"
 : >"$LOG"; bash "$F" hold start; sleep 0.9; bash "$F" hold end; sleep 0.3
 contains "hold: with no engine installed whisper.cpp hears it" "$(cat "$LOG")" "whisper-cli ran"
+# A plain recorder that ran for a real hold and left an empty file: the hold caught nothing (said so), it is not a tap (no ask box).
+: >"$LOG"; PW_EMPTY=1 PICK="must not open" bash "$F" hold start; sleep 0.9; PW_EMPTY=1 PICK="must not open" bash "$F" hold end; sleep 0.3
+contains "hold: an empty recording from a real hold says it caught nothing" "$(cat "$LOG")" "I didn't catch that"
+if grep -q "must not open" "$LOG"; then fail "an empty recording from a real hold opened the ask box"; else pass "hold: and it is not taken for a tap"; fi
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 # (The tap just above is followed at once by more key presses: its half-second timer must not start a recording for them.)
 # Voice typing (hold Super+Shift+Y): the same recording, but the words are typed where you are, not asked.
@@ -4818,6 +4837,21 @@ if grep -q "friday-ctl" "$LOG"; then fail "the first toggle press asked"; else p
 bash "$F" hold toggle; sleep 0.3
 contains "toggle: the second press asks the spoken words" "$(cat "$LOG")" "what time is it in Tokyo"
 if pgrep -f "$S/pw-record" >/dev/null; then fail "the recorder kept running after the second press"; else pass "the recorder stops on the second press"; fi
+# The hold is recorded by friday-ctl listen record (which judges lost audio; the checks above ran
+# with a friday-ctl that does not have the command, so they cover the plain-recorder fallback).
+: >"$LOG"; RECORD_STUB=ok bash "$F" hold start; sleep 0.9; RECORD_STUB=ok bash "$F" hold end; sleep 0.5
+contains "hold: friday-ctl records, with a stop flag" "$(cat "$LOG")" "friday-ctl-record "
+contains "hold: and gives the recording a file of its own" "$(cat "$LOG")" "--stop-flag"
+contains "hold: its recording is heard and asked" "$(cat "$LOG")" "what time is it in Tokyo"
+if grep -q "^pw-record" "$LOG"; then fail "the plain recorder ran though friday-ctl recorded"; else pass "hold: the plain recorder stays out when friday-ctl records"; fi
+: >"$LOG"; RECORD_STUB=missed bash "$F" hold start; sleep 0.9; RECORD_STUB=missed bash "$F" hold end; sleep 0.5
+contains "hold: audio lost while it listened says so" "$(cat "$LOG")" "I missed part of that"
+if grep -qE "^friday-ctl |wtype" "$LOG"; then fail "a hold with lost audio was asked"; else pass "hold: and asks nothing"; fi
+: >"$LOG"; RECORD_STUB=tap PICK="released at once" bash "$F" hold start; sleep 0.9; RECORD_STUB=tap PICK="released at once" bash "$F" hold end; sleep 0.5
+contains "hold: released before a frame is a tap that opens the prompt" "$(cat "$LOG")" "released at once"
+: >"$LOG"; RECORD_STUB=ok bash "$F" hold start --type; sleep 0.9; RECORD_STUB=ok bash "$F" hold end --type; sleep 0.5
+contains "voice typing: friday-ctl records it too, unchecked" "$(cat "$LOG")" "--no-gap-check"
+contains "voice typing: and the words are typed" "$(cat "$LOG")" "wtype -- what time is it in Tokyo"
 # Live captions and the wake word need that same voice setup.
 RUNQ="$W/runq"; mkdir -p "$RUNQ"; chmod 700 "$RUNQ"
 contains "captions start off" "$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions status)" "Captions: off"

@@ -6145,15 +6145,64 @@ friday_voice_speak() {
   esac
 }
 
+# Takes a press folder away; a second pass for the file a cancel may have made in it
+# while the first was going.
+friday_hold_rm() { rm -rf "$1"; [ ! -d "$1" ] || rm -rf "$1"; }
+
+# Takes away the folder of a cancelled press once its recorder is done: it is
+# told again (TERM), given a second to write its last marks, then killed.
+friday_hold_reap() {
+  local q="$1" pid="" i
+  if [ -e "$q/recording" ] && [ ! -e "$q/ended" ]; then
+    read -r pid <"$q/rec.pid" 2>/dev/null || true
+    [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
+    for i in $(seq 20); do [ -e "$q/ended" ] || [ ! -d "$q" ] && break; sleep 0.05; done
+    if [ -d "$q" ] && [ ! -e "$q/ended" ]; then
+      [ -z "$pid" ] || { pkill -KILL -P "$pid" 2>/dev/null || true; kill -KILL "$pid" 2>/dev/null || true; }
+    fi
+  fi
+  friday_hold_rm "$q"
+}
+
+# Cancels one press (`friday panic`, a cancel, Super+Y on a latched voice typing
+# recording): the cancel mark and the stop flag first, which the recorder looks
+# at on every frame, then the signal, which only makes it quicker. The folder
+# is taken away by whoever ends last: the release (which then says nothing),
+# or, for a press nobody will release ("orphan": a latched recording), the
+# press's own subshell once its recorder is done; else the ten-minute sweep.
+# Never before the recorder is done.
+friday_hold_cancel_press() {
+  local q="$1" pid=""
+  [ -d "$q" ] || return 0
+  [ "${2:-}" != orphan ] || : >"$q/orphan" 2>/dev/null || true
+  : >"$q/cancel" 2>/dev/null || true
+  : >"$q/stop" 2>/dev/null || true
+  read -r pid <"$q/rec.pid" 2>/dev/null || true
+  [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
+}
+
+# Hold to talk. Everything of one press lives in its own private folder,
+# $d/press-<token>/ (the recording and its .part and .missed, the recorder's
+# pid, the stop flag, the "unchecked", "recording", "cancel", "ended" and "rc"
+# marks, the latch, where voice typing started). $d/pressed only names the
+# latest press; `end` reads it once and then touches nothing outside that
+# press's folder, so a second quick press can never stop or delete the first
+# one's files, nor the other way round. The release is a flag file in the
+# folder and then SIGUSR1 to the recorder, which is started with that signal
+# ignored and looks for the flag once its handler is in place: a release at
+# any moment is seen exactly once, and never kills it.
 friday_hold() {
   local d="$(friday_run)/friday-hold-$(id -u)"
   mkdir -p "$d" && chmod 700 "$d"
   pill() { command -v quickshell >/dev/null 2>&1 && timeout 3 bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }
   case "${1:-}" in
     start)
+      local prev="" pp
+      read -r prev <"$d/pressed" 2>/dev/null || true
+      pp="$d/press-$prev"
       # Voice typing latched by a double tap: this press stops it and types.
-      if [ "${2:-}" = "--type" ] && [ -e "$d/latched" ]; then
-        rm -f "$d/latched" "$d/lasttap"
+      if [ "${2:-}" = "--type" ] && [ -n "$prev" ] && [ -e "$pp/latched" ]; then
+        rm -f "$pp/latched" "$d/lasttap"
         : >"$d/stopping"
         friday_hold end --type now
         return $?
@@ -6165,113 +6214,248 @@ friday_hold() {
           && (( $(date +%s%3N) - $(cat "$d/lasttap" 2>/dev/null || echo 0) < ${FRIDAY_DOUBLE_TAP_MS:-600} )); then
         latch=true
       fi
-      rm -f "$d/lasttap" "$d/stopping"
+      rm -f "$d/lasttap" "$d/stopping" "$d/cancelled"
       # Another press while voice typing is latched (Super+Y): that
-      # recording stops; nothing of it is kept.
-      if [ -e "$d/latched" ]; then
-        kill -TERM "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || true
-        rm -f "$d/latched"
+      # recording stops at once; nothing of it is kept.
+      if [ -n "$prev" ] && [ -e "$pp/latched" ]; then
+        friday_hold_cancel_press "$pp" orphan
+        pill dismiss || true
       fi
-      rm -f "$d/rec.pid" "$d/recording" "$d/rec.wav"
+      # Folders of holds that were killed (a crash): any older than ten minutes
+      # goes now, the log too when it has grown. Earlier presses that are still
+      # being heard are younger, so they stay. A process only when there is a
+      # folder at all.
+      if compgen -G "$d/press-*" >/dev/null; then
+        find "$d" -maxdepth 1 \( -name 'press-*' -mmin +10 -exec rm -rf {} + \) -o \( -name hold.log -size +16k -delete \) 2>/dev/null || true
+      fi
       # The key stops FRIDAY talking at once, tap or hold, and ends a wait
       # for a spoken follow-up or run/cancel (the key is the answer now).
       [ ! -s "$(friday_run)/friday-say.pid" ] || friday-ctl say --stop >/dev/null 2>&1 || true
       pkill -u "$(id -u)" -f "friday-ctl listen answer" 2>/dev/null || true
-      # Each press has its own token, so the timer of an earlier tap can't
-      # start a recording for a later press that recreated the marker.
+      # Each press has its own token and folder, so the timer of an earlier tap
+      # can't start a recording for a later press.
       local token="$$-$RANDOM-$RANDOM"
-      printf '%s' "$token" >"$d/pressed"
+      local p="$d/press-$token"
+      mkdir -m 700 "$p" 2>/dev/null || return 0
+      printf '%s\n' "$token" >"$d/pressed"
       if ! friday_voice_ready; then
+        rmdir "$p" 2>/dev/null || true
         [ "${2:-}" = "--type" ] && notify-send -a FRIDAY "FRIDAY" "Voice typing needs voice first: friday voice setup" 2>/dev/null
         return 0
       fi
       # Held past the delay: record until the release (or 30 s at most).
       # Latched: at once, until the next press (or 2 minutes).
-      # SIGTERM stops the recorder: background jobs here start with SIGINT ignored.
       local mode="${2:-}" delay="${FRIDAY_HOLD_DELAY:-0.4}" most=30
-      if $latch; then date +%s%3N >"$d/latched"; delay=0; most=120; fi
+      if $latch; then date +%s%3N >"$p/latched"; delay=0; most=120; fi
       (
+        # The recorder inherits this: a release signal that comes before it
+        # has its handler is ignored (the flag says it), never fatal.
+        trap '' USR1
         sleep "$delay"
-        [ "$(cat "$d/pressed" 2>/dev/null)" = "$token" ] || exit 0
-        : >"$d/recording"
+        # Released (or cancelled) before the delay was over: nothing to record.
+        if [ -e "$p/stop" ]; then rm -rf "$p"; exit 0; fi
+        umask 077
+        : >"$p/recording" || exit 0
         # Where voice typing started: a private window there keeps nothing.
-        if [ "${2:-}" = "--type" ]; then timeout 2 hyprctl activewindow -j >"$d/typewin" 2>/dev/null || : >"$d/typewin"; fi
-        if [ "$mode" = "--type" ] && [ -e "$d/latched" ]; then pill dictatingLatched || true
-        elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
+        if [ "$mode" = "--type" ]; then timeout 2 hyprctl activewindow -j >"$p/typewin" 2>/dev/null || : >"$p/typewin"; fi
+        # The card is only a sign: it does not hold the recorder back, and it
+        # never stays: once shown, if the key is no longer held, it goes.
+        # Shown only while this press is held, and taken away only when it is
+        # not and no newer press has come (that one's card is its own).
+        (
+          held() { [ -d "$p" ] && [ ! -e "$p/stop" ]; }
+          if ! held; then :
+          elif [ "$mode" = "--type" ] && [ -e "$p/latched" ]; then pill dictatingLatched || true
+          elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
+          cur=""; read -r cur <"$d/pressed" 2>/dev/null || true
+          if ! held && [ "$cur" = "$token" ]; then pill dismiss || true; fi
+        ) &
         friday_cue listening
-        timeout "$most" pw-record --rate 16000 --channels 1 --format s16 "$d/rec.wav" &
-        echo $! >"$d/rec.pid"
-        [ "$(cat "$d/pressed" 2>/dev/null)" = "$token" ] || kill -TERM $! 2>/dev/null
-        wait
+        # The recorder is friday-ctl, reading the microphone's frames with the
+        # lost-audio check on them: that starts at the first frame it gets, so
+        # a slow start-up needs no allowance. Voice typing is typed in front
+        # of you and nothing is run from it, so it is not checked.
+        local nocheck="" cpid rc=0
+        [ "$mode" != "--type" ] || nocheck="--no-gap-check"
+        friday-ctl listen record "$p/rec.wav" --max "$most" --stop-flag "$p/stop" $nocheck &
+        cpid=$!
+        echo $cpid >"$p/rec.pid" 2>/dev/null || true
+        wait $cpid || rc=$?
+        # friday-ctl could not run (missing, or too old to record): today's
+        # way, a plain recorder, which is not checked; the log says so. A
+        # release that came meanwhile is seen before it is started.
+        if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 2 ]; then
+          printf 'hold: not checked for lost audio (friday-ctl could not record, exit %s)\n' "$rc" >>"$d/hold.log" 2>/dev/null || true
+          : >"$p/unchecked"
+          rc=fallback
+          if [ ! -e "$p/stop" ] && [ ! -e "$p/cancel" ] && [ -d "$p" ]; then
+            : >"$p/fallback-started" 2>/dev/null || true
+            timeout "$most" pw-record --rate 16000 --channels 1 --format s16 "$p/rec.wav" &
+            fpid=$!
+            echo $fpid >"$p/rec.pid" 2>/dev/null || true
+            # The plain recorder has no loop of its own: whatever came while it
+            # was being started (a release, a cancel, the folder gone) is seen here.
+            if [ -e "$p/stop" ] || [ -e "$p/cancel" ] || [ ! -d "$p" ]; then kill -TERM $fpid 2>/dev/null || true; fi
+            wait $fpid || true
+          fi
+        fi
+        # What the recorder said, then that it is done: the release waits for this.
+        echo "$rc" >"$p/rc" 2>/dev/null || true
+        : >"$p/ended" 2>/dev/null || true
+        # A press nobody will release (a latched recording that Super+Y cancelled)
+        # has its folder taken now that its recorder is done; any other is taken by
+        # its release, after the cancel mark has been seen.
+        [ ! -e "$p/orphan" ] || friday_hold_rm "$p"
       ) </dev/null >/dev/null 2>&1 &
       disown 2>/dev/null || true
       ;;
     end)
+      local tok="" p
+      read -r tok <"$d/pressed" 2>/dev/null || true
+      p="$d/press-$tok"
       # The release of the press that stopped a latched recording, or of the
       # press that latched one: nothing more to do.
       if [ "${2:-}" = "--type" ] && [ "${3:-}" != now ] && [ -e "$d/stopping" ]; then rm -f "$d/stopping"; return 0; fi
       # The release of the press that latched: a quick one keeps recording;
       # one held past the hold delay was a normal hold, typed now.
-      if [ "${2:-}" = "--type" ] && [ -s "$d/latched" ]; then
-        local held=$(( $(date +%s%3N) - $(cat "$d/latched" 2>/dev/null || echo 0) ))
+      if [ "${2:-}" = "--type" ] && [ -s "$p/latched" ]; then
+        local held=$(( $(date +%s%3N) - $(cat "$p/latched" 2>/dev/null || echo 0) ))
         if (( held < ${FRIDAY_HOLD_MS:-400} )); then return 0; fi
-        rm -f "$d/latched"
+        rm -f "$p/latched"
       fi
-      # A tap of the voice typing key (released before it recorded): a
-      # second one right after latches.
-      if [ "${2:-}" = "--type" ] && [ ! -e "$d/recording" ]; then date +%s%3N >"$d/lasttap"; fi
-      rm -f "$d/pressed"
-      if [ -e "$d/recording" ]; then
-        local i text rc
-        for i in $(seq 10); do [ -s "$d/rec.pid" ] && break; sleep 0.05; done
-        kill -TERM "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || true
-        for i in $(seq 20); do kill -0 "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || break; sleep 0.05; done
-        rm -f "$d/recording" "$d/rec.pid"
-        text=""
-        friday_voice_silent "$d/rec.wav" || {
-          # What friday voice hear picked (Moonshine by default once it is set up) hears it first;
-          # 0 text, 1 nothing caught. Any other exit (no engine installed yet, an older friday-ctl) leaves it to whisper.cpp.
-          text=$(friday-ctl listen file "$d/rec.wav" 2>/dev/null </dev/null) && rc=0 || rc=$?
-          [ "$rc" -le 1 ] || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$d/rec.wav" -nt -np 2>/dev/null \
-            | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
-        }
-        rm -f "$d/rec.wav"
-        if [ -z "${text//[[:space:]]/}" ]; then
-          pill dismiss || true
-          if [ "${2:-}" = "--type" ]; then
-            notify-send -a FRIDAY "FRIDAY" "I didn't catch that. Hold Super+Shift+Y and speak." 2>/dev/null || true
-          else
-            notify-send -a FRIDAY "FRIDAY" "I didn't catch that. Hold Super+Y and speak, or tap it to type." 2>/dev/null || true
-          fi
-          return 0
-        fi
-        # What was heard, to edit or drop before it's used (friday voice preview on).
-        if [ -e "$(friday_voice_preview_flag)" ] && friday_feature_on voice-preview && command -v fuzzel >/dev/null 2>&1; then
-          pill dismiss || true
-          text=$(fuzzel --dmenu --prompt-only="Heard › " --search="$text" --width=60 \
-            --placeholder="Edit what was heard, Enter to use it, Esc to drop it" </dev/null) || return 0
-          [ -n "${text//[[:space:]]/}" ] || return 0
-        fi
+      # Cancelled (`friday panic`, `friday hold cancel`) while it was held: the
+      # release says nothing and asks nothing, whether or not the folder is
+      # still there (the cancel names the press in `cancelled`).
+      local ctok=""
+      read -r ctok <"$d/cancelled" 2>/dev/null || true
+      if [ -n "$tok" ] && { [ -e "$p/cancel" ] || [ "$ctok" = "$tok" ]; }; then
+        friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0
+      fi
+      # This press ends once: the flag is made first (the recorder looks for it
+      # whenever it starts), then it is told. A second release of the same press
+      # finds the flag already there.
+      if [ -z "$tok" ] || [ ! -d "$p" ] || ! ( set -C; : >"$p/stop" ) 2>/dev/null; then
+        # (A cancel may have come between the look above and the claim.)
+        if [ -e "$p/cancel" ]; then friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0; fi
+        [ "${2:-}" = "--type" ] && return 0
+        exec bash "$0" ask
+      fi
+      local i text rc=0 rpid="" why="" crc="" rec="$p/rec.wav" typewin=""
+      if [ ! -e "$p/recording" ]; then
+        # A tap, released before it recorded: a second one right after latches.
+        if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
+        exec bash "$0" ask
+      fi
+      read -r rpid <"$p/rec.pid" 2>/dev/null || true
+      # Told: friday-ctl judges what it heard and writes the recording (USR1); a
+      # plain recorder, the fallback, is told to finish its file (TERM). Not
+      # told if it is already done (its pid may be someone else's by now).
+      if [ -n "$rpid" ] && [ ! -e "$p/ended" ]; then
+        if [ -e "$p/unchecked" ]; then kill -TERM "$rpid" 2>/dev/null || true; else kill -USR1 "$rpid" 2>/dev/null || true; fi
+      fi
+      # Until it is done, which is after the file is written and closed.
+      for i in $(seq 100); do [ -e "$p/ended" ] || [ ! -d "$p" ] && break; sleep 0.05; done
+      # The folder went while this waited: the press was cancelled (the only
+      # thing that takes a folder away before its release has finished), so
+      # nothing of it is used and nothing is said.
+      if [ ! -d "$p" ]; then pill dismiss || true; return 0; fi
+      if [ ! -e "$p/ended" ]; then
+        # Not judged: nothing of it is used, and nothing is left running.
+        [ -z "$rpid" ] || { pkill -KILL -P "$rpid" 2>/dev/null || true; kill -KILL "$rpid" 2>/dev/null || true; }
+        why="the recorder did not stop"
+        rc=7
+      fi
+      read -r crc <"$p/rc" 2>/dev/null || true
+      if [ "${2:-}" = "--type" ]; then read -r typewin <"$p/typewin" 2>/dev/null || true; fi
+      text=""
+      # (Cancelled: the mark, or the recorder's own word: 6 it saw the cancel, 143 it was
+      # sent TERM; the subshell may already have taken the folder with the mark.)
+      if [ -e "$p/cancel" ] || [ "$crc" = 6 ] || [ "$crc" = 143 ]; then
+        # `friday panic` or a cancel: nothing of it is used, nothing is said.
+        friday_hold_rm "$p"; pill dismiss || true; return 0
+      elif [ "$rc" -eq 7 ]; then
+        :
+      elif [ "$crc" = 5 ] || { [ "$crc" = fallback ] && [ ! -e "$p/fallback-started" ]; }; then
+        # The key came up before a single frame (or before the plain recorder
+        # was started): a tap. A plain recorder that ran and left nothing is not
+        # a tap: it is a hold that caught nothing, and says so below.
+        friday_hold_rm "$p"; pill dismiss || true
+        if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
+        exec bash "$0" ask
+      elif [ -e "$rec.missed" ]; then
+        rc=7
+      elif [ ! -s "$rec" ]; then
+        why="no recording was written (the recorder said ${crc:-nothing})"
+      elif friday_voice_silent "$rec"; then
+        :
+      else
+        # What friday voice hear picked (Moonshine by default once it is set up) hears it first;
+        # 0 text, 1 nothing caught. Any other exit (no engine installed yet, an older
+        # friday-ctl) leaves it to whisper.cpp.
+        text=$(friday-ctl listen file "$rec" 2>/dev/null </dev/null) && rc=0 || rc=$?
+        [ "$rc" -le 1 ] || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$rec" -nt -np 2>/dev/null \
+          | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
+        rc=0
+      fi
+      friday_hold_rm "$p"
+      # No words are ever logged: only why a hold was not used or not judged.
+      if [ -n "$why" ]; then printf 'hold: %s\n' "$why" >>"$d/hold.log" 2>/dev/null || true; fi
+      # Part of it was lost: what was heard is not what was said, so nothing is asked.
+      if [ "$rc" -eq 7 ]; then
+        pill dismiss || true
         if [ "${2:-}" = "--type" ]; then
-          # Voice typing: the words go into the field you were in, not to the AI.
-          friday_dictation_keep "$text" "$(cat "$d/typewin" 2>/dev/null)" || true
-          pill dismiss || true
-          if command -v wtype >/dev/null 2>&1; then
-            sleep 0.2
-            exec wtype -- "$text"
-          fi
-          notify-send -a FRIDAY "FRIDAY" "Voice typing needs wtype (sudo pacman -S wtype)." 2>/dev/null || true
-          return 1
+          notify-send -a FRIDAY "FRIDAY" "I missed part of that. Hold Super+Shift+Y and speak again." 2>/dev/null || true
+        else
+          notify-send -a FRIDAY "FRIDAY" "I missed part of that. Hold Super+Y and speak again." 2>/dev/null || true
         fi
-        FRIDAY_SPOKEN=1 exec bash "$0" ask "$text"
+        return 0
       fi
-      [ "${2:-}" = "--type" ] && return 0
-      exec bash "$0" ask
+      if [ -z "${text//[[:space:]]/}" ]; then
+        pill dismiss || true
+        if [ "${2:-}" = "--type" ]; then
+          notify-send -a FRIDAY "FRIDAY" "I didn't catch that. Hold Super+Shift+Y and speak." 2>/dev/null || true
+        else
+          notify-send -a FRIDAY "FRIDAY" "I didn't catch that. Hold Super+Y and speak, or tap it to type." 2>/dev/null || true
+        fi
+        return 0
+      fi
+      # What was heard, to edit or drop before it's used (friday voice preview on).
+      if [ -e "$(friday_voice_preview_flag)" ] && friday_feature_on voice-preview && command -v fuzzel >/dev/null 2>&1; then
+        pill dismiss || true
+        text=$(fuzzel --dmenu --prompt-only="Heard › " --search="$text" --width=60 \
+          --placeholder="Edit what was heard, Enter to use it, Esc to drop it" </dev/null) || return 0
+        [ -n "${text//[[:space:]]/}" ] || return 0
+      fi
+      if [ "${2:-}" = "--type" ]; then
+        # Voice typing: the words go into the field you were in, not to the AI.
+        friday_dictation_keep "$text" "$typewin" || true
+        pill dismiss || true
+        if command -v wtype >/dev/null 2>&1; then
+          sleep 0.2
+          exec wtype -- "$text"
+        fi
+        notify-send -a FRIDAY "FRIDAY" "Voice typing needs wtype (sudo pacman -S wtype)." 2>/dev/null || true
+        return 1
+      fi
+      FRIDAY_SPOKEN=1 exec bash "$0" ask "$text"
+      ;;
+    cancel)
+      # `friday panic` and the like: every hold in flight stops at once and
+      # keeps nothing (the recorder, plain or friday-ctl, and the card).
+      local q ctok=""
+      # The press that is being held, by name, so its release stays silent
+      # even after its folder is gone.
+      read -r ctok <"$d/pressed" 2>/dev/null || true
+      [ ! -d "$d/press-$ctok" ] || printf '%s\n' "$ctok" >"$d/cancelled"
+      for q in "$d"/press-*; do friday_hold_cancel_press "$q"; done
+      pill dismiss || true
       ;;
     toggle)
       # For desktops whose binds can't see a key release (niri): press to
       # start listening, press again to ask. Without voice it is a plain ask.
-      if [ -e "$d/recording" ]; then
+      local ttok=""
+      read -r ttok <"$d/pressed" 2>/dev/null || true
+      if [ -n "$ttok" ] && [ -e "$d/press-$ttok/recording" ] && [ ! -e "$d/press-$ttok/stop" ]; then
         friday_hold end "${2:-}"
       elif friday_voice_ready; then
         FRIDAY_HOLD_DELAY=0 friday_hold start "${2:-}"
@@ -6281,7 +6465,7 @@ friday_hold() {
         exec bash "$0" ask
       fi
       ;;
-    *) echo "Usage: friday hold start|end|toggle [--type] (start and end are Super+Y's press and release, with --type Super+Shift+Y's: the words are typed where you are instead of asked; toggle is for desktops without release binds)" >&2; return 1 ;;
+    *) echo "Usage: friday hold start|end|toggle|cancel [--type] (start and end are Super+Y's press and release, with --type Super+Shift+Y's: the words are typed where you are instead of asked; toggle is for desktops without release binds; cancel stops every hold in flight and keeps nothing)" >&2; return 1 ;;
   esac
 }
 
@@ -6452,9 +6636,11 @@ friday_panic_targets() {
           listen_active=1
         fi
       fi
-      local hold_dir="$run_dir/friday-hold-$(id -u)" rec_pid=""
-      [ -s "$hold_dir/rec.pid" ] && rec_pid=$(tr -dc '0-9' <"$hold_dir/rec.pid" 2>/dev/null || true)
-      if [ "$listen_active" -eq 0 ] && { [ -e "$hold_dir/recording" ] || [ -e "$hold_dir/latched" ] || { [ -n "$rec_pid" ] && [ -d "/proc/$rec_pid" ]; }; }; then
+      local hold_dir="$run_dir/friday-hold-$(id -u)" rec_pid="" hold_tok="" hold_p
+      read -r hold_tok <"$hold_dir/pressed" 2>/dev/null || true
+      hold_p="$hold_dir/press-$hold_tok"
+      [ -s "$hold_p/rec.pid" ] && rec_pid=$(tr -dc '0-9' <"$hold_p/rec.pid" 2>/dev/null || true)
+      if [ "$listen_active" -eq 0 ] && { [ -e "$hold_p/recording" ] || [ -e "$hold_p/latched" ] || { [ -n "$rec_pid" ] && [ -d "/proc/$rec_pid" ]; }; }; then
         listen_active=1
       fi
     fi
@@ -6586,6 +6772,8 @@ friday_panic() {
       for arg in "${pkills[@]}"; do
         pkill -u "$(id -u)" -f "$arg" 2>/dev/null || true
       done
+      # A hold in flight too (its recorder, plain or not, and the listening card).
+      friday_hold cancel || true
       friday_panic_notice -u critical -- "FRIDAY is stopped" \
         "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped: agents, standing tasks, voice, screen recall, clips and captions, until: friday panic off"

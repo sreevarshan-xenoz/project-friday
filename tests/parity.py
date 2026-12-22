@@ -104,6 +104,16 @@ surfaces = [
         "yes, through `friday-ctl`; the daemon-level tests are Linux only",
     ),
     (
+        'Audio-gap safety (audio lost mid-sentence: nothing asked, "I missed part of that.")',
+        "wake, spoken answer, talk-over, call notes and hold to talk (`friday-ctl listen record` "
+        "reads the microphone's frames with the same detector); `tests/e2e/audio-gap.sh` (a fake "
+        "microphone that stalls 3 s and 0.4 s), gating in CI",
+        "wake and spoken answer (same detector; exit code 7, the tray shows the notice), hold "
+        "(the whole recording against the time it ran) and the daemon's mic sensor (timing "
+        "against the sample count; unit tests only); never run on "
+        "a real WASAPI device or through the real tray: the hardware pass",
+    ),
+    (
         "Terminal command reports its exit status",
         "yes",
         "yes (the cmd error level, read after a reset; the cases run on the Windows job)",

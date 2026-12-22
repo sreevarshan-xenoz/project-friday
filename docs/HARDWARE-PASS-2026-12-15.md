@@ -89,6 +89,26 @@ radio, second monitor, sleep, Bluetooth, GPU.
       nosuch.txt in my downloads"), FRIDAY stops, chimes and listens once:
       say "cancel": it cancels. (A delete can be cancelled by voice but never
       run by voice.)
+- [ ] Audio-gap safety (I6; no audio recorded or kept): in a terminal run
+      `friday-ctl listen captions --mic` (call notes use the same detector), and while it runs
+      lose audio for about 3 s partway through a sentence: suspend and resume the machine, or
+      stop and restart PipeWire. (A busy machine mostly only delays the reader: the audio waits in the
+      pipe and comes back, which must NOT mark; but a reader away for more than the pipe holds,
+      about 2 s, does lose audio and does mark. Note which you got.) The notes file gets an
+      "[audio was lost here]" line before that sentence; a normal one gets none. Then
+      `friday wake on` and say "Hey Friday, what time is it" with the same loss in the middle:
+      nothing is asked and a notice says "I missed part of that."; once without it: it answers.
+      Also say "Hey Friday", then the question after a pause, with the loss in the question.
+- [ ] Hold-to-talk (I6, Linux): the recorder is `friday-ctl listen record` reading `pw-record`'s
+      pipe, judged from its own first frame, so start-up needs no allowance. Hold Super+Y and
+      speak right away, twenty times, some with a Bluetooth headset microphone (it switches
+      profile, 1 to 2 s): the number of times "I missed part of that." appears is the false-note
+      count (it must be 0). Note how late the first word is clipped, if at all (the recorder
+      no longer waits for the voice card's sign, so it should start earlier than before). Then
+      lose audio for 0.3 to 0.5 s inside a short hold ("do not" in "do not delete the backup"): it
+      must say it missed part of that and ask nothing. After a hold that did not work look in
+      the hold log (`friday-hold-*/hold.log` in the runtime folder): it names the reason, never
+      words. Check that `friday panic` during a hold stops it with nothing kept, leaves no `pw-record` running and takes the listening card away; that releasing the key at the very start (a tap) says nothing and opens the prompt as before; and that voice typing (Super+Shift+Y) still types what was heard.
 
 ### A4. The shell, the pets and what they notice
 
@@ -388,6 +408,21 @@ from the release page.
       laptop's, a USB one or a headset) by kind only.
 - [ ] A quiet room, hold for three seconds without speaking: nothing is
       asked.
+- [ ] Audio-gap safety (I6, WASAPI; no audio kept): hold Win+Y, speak, and
+      lose the microphone for about 3 s while you speak (suspend and resume a VM, or disable
+      and re-enable the input device; a busy machine that holds the reader up for much longer than WASAPI's buffer (about a second)
+      loses audio for real and may trigger; a short stall must not); on release the tray says "I missed part of that. Hold Win+Y and speak again." and
+      nothing is asked. Ten normal holds say it 0 times, including right after the microphone
+      was switched (a driver slow to deliver its first packet: the time is counted from the
+      first sound). Also: a spoken Run/Cancel and a follow-up with the same loss (the tray shows
+      "I missed part of that." once, the answer is not taken as a yes); and `friday wake on`
+      with the same loss: a "note" line shows "I missed part of that." and nothing is asked. The
+      Windows hold checks the whole recording against the time it ran (0.3 s allowed), not each
+      utterance. Open on real drivers: WASAPI's discontinuity flag is not read; whether the
+      QueryPerformanceCounter clock keeps counting through a sleep is unverified, so note
+      whether a suspended VM triggers the note at all; the 48 kHz resampler keeps the remainder
+      between reads (no sample dropped per packet): with a 48 kHz microphone, a 30 s hold must
+      not mark by itself.
 - [ ] Speak in Hindi, Tamil or Indian English: note what you get.
 - [ ] Spoken answers (Settings, Voice): Linnet speaks an answer; Stop cuts it
       off.
