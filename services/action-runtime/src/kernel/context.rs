@@ -95,19 +95,28 @@ impl CancellationToken {
         Self::following(&[self])
     }
 
-    /// Cancel this token and every descendant.
+    /// Cancel this token and every descendant. Each token's list is taken once
+    /// and its lock released before anything is woken, so a waker may use the
+    /// tokens, and below a token reached by several paths is walked only once.
+    /// A token added later sees the flag (`following`).
     pub fn cancel(&self) {
-        self.inner.cancelled.store(true, Ordering::SeqCst);
-        self.inner.notify.notify_waiters();
-        for child in self
-            .inner
-            .children
-            .lock()
-            .expect("token children poisoned")
-            .iter()
-            .filter_map(Weak::upgrade)
-        {
-            CancellationToken { inner: child }.cancel();
+        let mut pending = vec![self.clone()];
+        while let Some(token) = pending.pop() {
+            token.inner.cancelled.store(true, Ordering::SeqCst);
+            token.inner.notify.notify_waiters();
+            let children = std::mem::take(
+                &mut *token
+                    .inner
+                    .children
+                    .lock()
+                    .expect("token children poisoned"),
+            );
+            pending.extend(
+                children
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .map(|inner| CancellationToken { inner }),
+            );
         }
     }
 
@@ -404,6 +413,38 @@ mod tests {
         let merged = ExecutionContext::merge(&parent, &[branch]);
         other.cancellation_token.cancel();
         assert!(merged.cancellation_token.is_cancelled());
+    }
+
+    /// Waking a waiter must not happen under a token's lock: a waker may use
+    /// the same tokens at once.
+    #[test]
+    fn a_waker_may_use_the_tokens_while_they_are_cancelled() {
+        struct Reenter(CancellationToken, std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Reenter {
+            fn wake(self: Arc<Self>) {
+                let born_cancelled = self.0.child().is_cancelled();
+                self.1.store(born_cancelled, Ordering::SeqCst);
+            }
+        }
+        let root = CancellationToken::new();
+        let leaf = root.child();
+        let seen = Arc::new(Reenter(root.clone(), false.into()));
+        let waker = Waker::from(seen.clone());
+        let mut fut = std::pin::pin!(leaf.cancelled());
+        assert!(fut
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        // On another thread, so a deadlock fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            root.cancel();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("cancel deadlocked in a waker");
+        assert!(seen.1.load(Ordering::SeqCst));
+        assert!(leaf.is_cancelled());
     }
 
     /// Dropping the leaf frees the whole chain above it.
