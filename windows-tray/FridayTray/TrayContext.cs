@@ -1049,7 +1049,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (LocalCommands.Parse(question) is not { } local)
             return false;
-        var env = EnvFile.Load(_install.Paths.EnvFile);
+        var env = LocalCommands.SafeEnv(_install.Paths);
         switch (LocalCommands.Gate(local, PanicSwitch.On(_install.Paths), name => AppSettings.FeatureOn(env, name)))
         {
             case LocalGate.Model:

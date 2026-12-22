@@ -48,7 +48,7 @@ public static partial class LocalCommands
     [GeneratedRegex(@"^(what is|what's|calculate|calc|compute|convert|how much is) ")]
     private static partial Regex MathLeadRx();
 
-    [GeneratedRegex(@"[0-9][0-9.,]*")]
+    [GeneratedRegex(@"\.?[0-9][0-9.,]*")]
     private static partial Regex NumberRunRx();
 
     [GeneratedRegex(@"^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$")]
@@ -57,11 +57,8 @@ public static partial class LocalCommands
     [GeneratedRegex(@"^[0-9]{1,2}(,[0-9]{2})*,[0-9]{3}(\.[0-9]+)?$")]
     private static partial Regex IndianGroupsRx();
 
-    [GeneratedRegex(@"^[0-9]+(\.[0-9]+)?$")]
+    [GeneratedRegex(@"^([0-9]+(\.[0-9]+)?|\.[0-9]+)$")]
     private static partial Regex PlainDecimalRx();
-
-    [GeneratedRegex(@"\.[0-9]{3}$")]
-    private static partial Regex ThreeDecimalsRx();
 
     [GeneratedRegex(@"^([0-9.]+) ?% of ([0-9.]+)$")]
     private static partial Regex PercentRx();
@@ -95,7 +92,8 @@ public static partial class LocalCommands
         : Switch(cmd) is { } name && !featureOn(name) ? LocalGate.Model
         : LocalGate.Run;
 
-    public static LocalCommand? Parse(string? question)
+    /// <param name="decimalMark">The computer's decimal mark ("." or ","); null: this PC's own.</param>
+    public static LocalCommand? Parse(string? question, string? decimalMark = null)
     {
         var q = (question ?? "").Trim().ToLowerInvariant().TrimEnd(' ', '\t', '?', '.', '!');
         if (q.Length == 0 || q.Length > 80)
@@ -109,7 +107,8 @@ public static partial class LocalCommands
             return new LocalCommand(LocalKind.Clock, Label: "time");
         if (DateRx().IsMatch(straight))
             return new LocalCommand(LocalKind.Clock, Label: "date");
-        if (MathExpression(q) is { } expr && Evaluate(expr) is { } value && Format(value) is not null)
+        if (MathExpression(straight, decimalMark ?? CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator) is { } expr
+            && Evaluate(expr) is { } value && Format(value) is not null)
             return new LocalCommand(LocalKind.Calc, Expr: expr);
         if (TimerRx().Match(q) is { Success: true } t)
         {
@@ -143,19 +142,19 @@ public static partial class LocalCommands
     /// The arithmetic or percentage in a question, as the Linux CLI reads it ("15% of 80" is
     /// 15/100*80); null for anything else, unit conversions included (they need a units library).
     /// </summary>
-    public static string? MathExpression(string q)
+    public static string? MathExpression(string q, string decimalMark)
     {
         q = MathLeadRx().Replace(q, "");
-        // A comma or dot that could be read two ways is not guessed at: "1,5" is a decimal comma in some
-        // languages and "1.000" a thousand in others, so both go to the model. A comma is taken only as
-        // a clear thousands group (1,000 or 1,00,000) and a dot only as a decimal mark that is not
-        // followed by exactly three digits.
+        // One rule, from the computer's own decimal mark, never a guess from the shape of the number.
+        // A dot is the mark: a dot is a decimal point (0.125, 1.000, .5) and a comma is accepted only in
+        // valid groups (1,500 or 1,00,000); anything else ("1,5") goes to the model. Not a dot: any
+        // number with a dot or a comma goes to the model.
         foreach (Match run in NumberRunRx().Matches(q))
         {
             var r = run.Value;
             if (r.IndexOfAny(['.', ',']) < 0)
                 continue;
-            if (!(WesternGroupsRx().IsMatch(r) || IndianGroupsRx().IsMatch(r) || PlainDecimalRx().IsMatch(r)) || ThreeDecimalsRx().IsMatch(r))
+            if (decimalMark != "." || !(WesternGroupsRx().IsMatch(r) || IndianGroupsRx().IsMatch(r) || PlainDecimalRx().IsMatch(r)))
                 return null;
         }
         q = q.Replace(",", "");
@@ -171,6 +170,8 @@ public static partial class LocalCommands
     {
         var s = expr.Replace(" ", "");
         var i = 0;
+        var depth = 0;
+        const int MaxDepth = 64;
         double? Sum()
         {
             var v = Term();
@@ -208,7 +209,10 @@ public static partial class LocalCommands
             if (i < s.Length && s[i] is '-' or '+')
             {
                 var minus = s[i++] == '-';
+                if (++depth > MaxDepth)
+                    return null;
                 var v = Unary();
+                depth--;
                 return minus ? -v : v;
             }
             return Power();
@@ -218,7 +222,10 @@ public static partial class LocalCommands
             if (i < s.Length && s[i] == '(')
             {
                 i++;
+                if (++depth > MaxDepth)
+                    return null;
                 var v = Sum();
+                depth--;
                 if (i >= s.Length || s[i] != ')')
                     return null;
                 i++;
@@ -234,22 +241,25 @@ public static partial class LocalCommands
     }
 
     /// <summary>A result as digits, ten significant at most; null when it would not read honestly (too big, too small, an exponent).</summary>
-    public static string? Format(double d)
+    public static string? Format(double d, CultureInfo? culture = null)
     {
         if (d == 0)
             return "0";
         var a = Math.Abs(d);
-        if (a >= 1e15 || a < 1e-9)
+        if (a >= 1e15 || a < 1e-4)
             return null;
         if (d == Math.Floor(d))
             return d.ToString("F0", CultureInfo.InvariantCulture);
         var text = d.ToString("G10", CultureInfo.InvariantCulture);
-        return text.Contains('E') ? null : text;
+        if (text.Contains('E'))
+            return null;
+        // The computer's own decimal mark, and no grouping.
+        return text.Replace(".", (culture ?? CultureInfo.CurrentCulture).NumberFormat.NumberDecimalSeparator);
     }
 
     /// <summary>"2+2 = 4": the expression as asked and its value.</summary>
-    public static string CalcAnswer(LocalCommand c) =>
-        $"{c.Expr} = {(Evaluate(c.Expr) is { } v ? Format(v) : null) ?? "?"}";
+    public static string CalcAnswer(LocalCommand c, CultureInfo? culture = null) =>
+        $"{c.Expr} = {(Evaluate(c.Expr) is { } v ? Format(v, culture) : null) ?? "?"}";
 
     /// <summary>"It's 14:05." or "It's 2:05 PM." in the PC's own time and date formats, "Today is ...".</summary>
     public static string ClockAnswer(LocalCommand c, DateTime now, CultureInfo culture) =>
@@ -273,7 +283,7 @@ public static partial class LocalCommands
     /// </summary>
     public static (int Exit, string Text) Try(string? question, bool panicOn, Func<string, bool> featureOn, DateTime now, CultureInfo culture)
     {
-        if (Parse(question) is not { } cmd)
+        if (Parse(question, culture.NumberFormat.NumberDecimalSeparator) is not { } cmd)
             return (1, "not a local question");
         switch (Gate(cmd, panicOn, featureOn))
         {
@@ -283,15 +293,22 @@ public static partial class LocalCommands
         return cmd.Kind switch
         {
             LocalKind.Clock => (0, ClockAnswer(cmd, now, culture)),
-            LocalKind.Calc => (0, CalcAnswer(cmd)),
+            LocalKind.Calc => (0, CalcAnswer(cmd, culture)),
             _ => (3, "a local command this mode does not run"),
         };
+    }
+
+    /// <summary>friday.env, or nothing when it cannot be read (an unreadable file must not stop a local answer).</summary>
+    public static IReadOnlyDictionary<string, string> SafeEnv(Paths paths)
+    {
+        try { return EnvFile.Load(paths.EnvFile); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new Dictionary<string, string>(); }
     }
 
     /// <summary><see cref="Try"/> with the panic marker and the switches read from this user's FRIDAY folders (the ones the tray reads).</summary>
     public static (int Exit, string Text) TryFor(Paths paths, string? question, DateTime now, CultureInfo culture)
     {
-        var env = EnvFile.Load(paths.EnvFile);
+        var env = SafeEnv(paths);
         return Try(question, PanicSwitch.On(paths), name => AppSettings.FeatureOn(env, name), now, culture);
     }
 

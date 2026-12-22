@@ -28,6 +28,9 @@ public class InstantAnswerFixtureTests
         _ => throw new InvalidOperationException("no fixture shape for " + c.Kind),
     };
 
+    /// <summary>The decimal mark the case is for: a dot unless the fixture says the computer uses a comma.</summary>
+    private static string Mark(JsonNode fixture) => fixture["locale"]?.GetValue<string>() == "comma" ? "," : ".";
+
     private static JsonNode Expected(JsonNode fixture) =>
         fixture["except"]?["windows"]?["expect"] ?? fixture["expect"]!;
 
@@ -37,7 +40,7 @@ public class InstantAnswerFixtureTests
     {
         var fixture = Cases[i]!;
         var phrase = fixture["phrase"]!.GetValue<string>();
-        var got = Shape(LocalCommands.Parse(phrase));
+        var got = Shape(LocalCommands.Parse(phrase, Mark(fixture)));
         Assert.True(JsonNode.DeepEquals(Expected(fixture), got), $"'{phrase}': got {got.ToJsonString()}, wanted {Expected(fixture).ToJsonString()}");
     }
 
@@ -59,7 +62,7 @@ public class InstantAnswerFixtureTests
             var sw = fixture!["switch"]?.GetValue<string>();
             if (sw is null || Expected(fixture)["action"]!.GetValue<string>() == "none")
                 continue;
-            var cmd = LocalCommands.Parse(fixture["phrase"]!.GetValue<string>())!;
+            var cmd = LocalCommands.Parse(fixture["phrase"]!.GetValue<string>(), Mark(fixture))!;
             Assert.Equal(sw, LocalCommands.Switch(cmd));
             Assert.Equal(LocalGate.Model, LocalCommands.Gate(cmd, false, name => name != sw));
             Assert.Equal(LocalGate.Run, LocalCommands.Gate(cmd, false, _ => true));
@@ -85,13 +88,13 @@ public class InstantAnswerFixtureTests
     [InlineData("10 / 4", "10 / 4 = 2.5")]
     [InlineData("1 / 3", "1 / 3 = 0.3333333333")]
     public void Sums_are_worked_out_here(string q, string answer) =>
-        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q)!));
+        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q, ".")!, CultureInfo.InvariantCulture));
 
     [Theory]
     [InlineData("1 / 0")]
     [InlineData("(2 + 3")]
     [InlineData("2 + + ")]
-    public void A_sum_with_no_value_goes_to_the_model(string q) => Assert.Null(LocalCommands.Parse(q));
+    public void A_sum_with_no_value_goes_to_the_model(string q) => Assert.Null(LocalCommands.Parse(q, "."));
 
     [Fact]
     public void The_time_and_date_follow_the_pcs_own_formats()
@@ -119,19 +122,18 @@ public class InstantAnswerFixtureTests
     [InlineData("1,000 + 5", "1000 + 5 = 1005")]
     [InlineData("1,00,000 + 50,000", "100000 + 50000 = 150000")]
     public void Arithmetic_reads_signs_powers_and_big_numbers_like_qalc(string q, string answer) =>
-        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q)!));
+        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q, ".")!, CultureInfo.InvariantCulture));
 
     [Theory]
     [InlineData("1,5 + 2,5")]
-    [InlineData("1.000 + 500")]
     [InlineData("10,5% of 200")]
     [InlineData("12,34 + 1")]
-    [InlineData("0.500 + 1")]
     [InlineData("1,00 + 2")]
+    [InlineData("(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) + 1")]
     [InlineData("99999999999999999999 + 1")]
     [InlineData("1 / 3000000000000")]
-    public void A_number_that_could_be_read_two_ways_or_not_shown_honestly_goes_to_the_model(string q) =>
-        Assert.Null(LocalCommands.Parse(q));
+    public void With_a_dot_mark_a_comma_outside_valid_groups_or_a_result_not_shown_honestly_goes_to_the_model(string q) =>
+        Assert.Null(LocalCommands.Parse(q, "."));
 
     [Fact]
     public void Only_a_plain_ask_with_nothing_attached_is_answered_locally()
@@ -188,5 +190,52 @@ public class InstantAnswerFixtureTests
         // Effects are never run from here.
         Assert.Equal(3, LocalCommands.Try("timer 5 min", false, _ => true, at, gb).Exit);
         Assert.Equal(3, LocalCommands.Try("wifi settings", false, _ => true, at, gb).Exit);
+    }
+
+    [Theory]
+    [InlineData("1,5 + 2,5")]
+    [InlineData("1.000 + 500")]
+    [InlineData("1,000 + 5")]
+    [InlineData("1.5 + 2.25")]
+    [InlineData("0.125 * 8")]
+    [InlineData(".5 + 1")]
+    public void With_a_comma_mark_any_number_with_a_dot_or_comma_goes_to_the_model(string q) =>
+        Assert.Null(LocalCommands.Parse(q, ","));
+
+    [Theory]
+    [InlineData("1.000 + 500", "1.000 + 500 = 501")]
+    [InlineData("0.125 * 8", "0.125 * 8 = 1")]
+    [InlineData(".500 + 1", ".500 + 1 = 1.5")]
+    [InlineData("1,500 + 1", "1500 + 1 = 1501")]
+    public void With_a_dot_mark_a_dot_is_a_decimal_point(string q, string answer) =>
+        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q, ".")!, CultureInfo.InvariantCulture));
+
+    [Fact]
+    public void A_result_uses_the_computers_decimal_mark_and_no_grouping()
+    {
+        var cmd = LocalCommands.Parse("10 / 4", ",")!;
+        Assert.Equal("10 / 4 = 2,5", LocalCommands.CalcAnswer(cmd, CultureInfo.GetCultureInfo("de-DE")));
+        Assert.Equal("1234567 + 1 = 1234568", LocalCommands.CalcAnswer(LocalCommands.Parse("1234567 + 1", ".")!, CultureInfo.GetCultureInfo("en-US")));
+    }
+
+    [Fact]
+    public void The_curly_apostrophe_works_in_sums_too() =>
+        Assert.Equal("20/100*50", LocalCommands.Parse("what\u2019s 20% of 50?", ".")?.Expr);
+
+    [Fact]
+    public void An_unreadable_friday_env_does_not_stop_a_local_answer()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "friday-local-" + Guid.NewGuid().ToString("N"));
+        var paths = new Paths(Path.Combine(root, "local"), Path.Combine(root, "roaming"));
+        try
+        {
+            Directory.CreateDirectory(paths.EnvFile); // a directory where the file should be: reading it throws
+            Assert.Empty(LocalCommands.SafeEnv(paths));
+            Assert.Equal(0, LocalCommands.TryFor(paths, "what time is it", new DateTime(2026, 12, 22, 14, 5, 0), CultureInfo.GetCultureInfo("en-GB")).Exit);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 }
