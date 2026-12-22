@@ -40,6 +40,10 @@ use crate::request::{ActionRequest, ActionResult};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+/// Windows: how long the shell gets to print a call's begin markers. It prints them before it
+/// runs anything, so a shell that does not has not taken the command (it is stuck in an
+/// earlier block, say): that ends the call at once, not after the command's own timeout.
+const BEGIN_WAIT: Duration = Duration::from_secs(5);
 
 fn kill_process_tree(child: &mut Child) {
     let pid = child.id();
@@ -62,7 +66,8 @@ fn kill_process_tree(child: &mut Child) {
 struct TerminalSession {
     child: StdMutex<Option<Child>>,
     stdin: AsyncMutex<Option<ChildStdin>>,
-    rx: AsyncMutex<mpsc::Receiver<String>>,
+    /// Output lines, each with whether it came from stderr (`true`).
+    rx: AsyncMutex<mpsc::Receiver<(bool, String)>>,
     /// Windows: a random word in this shell's own command line (`cmd.exe ... /k rem <word>`),
     /// which the sentinel line prints back as `%cmdcmdline%`. A nested `cmd` that took the
     /// sentinel line from the shared stdin has another command line, so its line is not
@@ -184,16 +189,33 @@ impl TerminalSession {
                 }
             }
 
-            let Some((lines, exit_code, again)) =
-                read_status(&mut rx, &sentinel, &self.session, begin.as_deref()).await
-            else {
-                self.kill();
-                // `exit` (or a crash) ended the shell before the status: the command was
-                // written and may have run, so this is never a success.
-                return ActionResult::error(
-                    "terminal session closed before the command finished; it may have run",
-                )
-                .with_metadata("dispatch", json!("dispatched"));
+            let read = read_status(
+                &mut rx,
+                &sentinel,
+                &self.session,
+                begin.as_deref(),
+                BEGIN_WAIT,
+            )
+            .await;
+            let (lines, exit_code, again) = match read {
+                Ok(done) => done,
+                Err(ReadEnd::NoBegin) => {
+                    self.kill();
+                    return ActionResult::error(format!(
+                        "the shell did not start the command within {} s and was stopped",
+                        BEGIN_WAIT.as_secs()
+                    ))
+                    .with_metadata("dispatch", json!("uncertain"));
+                }
+                Err(ReadEnd::Closed) => {
+                    self.kill();
+                    // `exit` (or a crash) ended the shell before the status: the command was
+                    // written and may have run, so this is never a success.
+                    return ActionResult::error(
+                        "terminal session closed before the command finished; it may have run",
+                    )
+                    .with_metadata("dispatch", json!("dispatched"));
+                }
             };
             // A second sentinel line for this call means the status was read more than once
             // (the command's own loop ran it again): which one is the command's is unknown.
@@ -252,37 +274,68 @@ impl TerminalSession {
     }
 }
 
+/// Why a call's output ended with no status.
+#[derive(Debug, PartialEq)]
+enum ReadEnd {
+    /// The shell's output ended (it exited) before a sentinel line.
+    Closed,
+    /// The begin markers did not arrive within the wait: the shell did not take the command.
+    NoBegin,
+}
+
 /// Read the shell's output up to this call's sentinel line: the lines before it, the status
-/// it carried, and whether another sentinel line was already waiting behind it. `None` when
-/// the shell's output ended without one: a success needs a sentinel line that carries a
-/// number (and, on Windows, the session word), nothing else ends a call. The check for a
-/// second sentinel line is a backstop and a race (it sees only lines already waiting): the
-/// real guard is that the status read runs once, which `shell_script` arranges.
+/// it carried, and whether another sentinel line was already waiting behind it. A success
+/// needs a sentinel line that carries a number (and, on Windows, the session word), nothing
+/// else ends a call. The check for a second sentinel line is a backstop and a race (it sees
+/// only lines already waiting): the real guard is that the status read runs once, which
+/// `shell_script` arranges.
+///
+/// With a begin marker (Windows) the script prints it to stdout and to stderr, and each
+/// stream's lines before its own marker are dropped: a prompt or half line an earlier call
+/// left (cmd's `More? ` prompts and the prompt after a block have no newline and stick to the
+/// next line) is never this command's output, and a stderr line of this command that the
+/// reader sees before the stdout marker is kept. Both markers must arrive within
+/// `begin_wait`.
 async fn read_status(
-    rx: &mut mpsc::Receiver<String>,
+    rx: &mut mpsc::Receiver<(bool, String)>,
     sentinel: &str,
     session: &str,
     begin: Option<&str>,
-) -> Option<(Vec<String>, i32, bool)> {
-    // With a begin marker, everything before the line that ends with it is dropped: a
-    // prompt or a half line left by an earlier call (cmd's `More? ` prompts and the prompt
-    // after a block have no newline and stick to the next line), never this command's.
-    if let Some(begin) = begin {
-        while !rx.recv().await?.ends_with(begin) {}
-    }
+    begin_wait: Duration,
+) -> Result<(Vec<String>, i32, bool), ReadEnd> {
     let mut lines = Vec::new();
-    let code = loop {
-        let line = rx.recv().await?;
-        if let Some(code) = sentinel_status(&line, sentinel, session) {
-            break code;
+    // (stdout, stderr): whether that stream's marker has been seen (no marker: both are).
+    let mut started = (begin.is_none(), begin.is_none());
+    let mut status = None;
+    let deadline = tokio::time::Instant::now() + begin_wait;
+    while !(started.0 && started.1 && status.is_some()) {
+        let next = if started.0 && started.1 {
+            rx.recv().await
+        } else {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(next) => next,
+                Err(_) => return Err(ReadEnd::NoBegin),
+            }
+        };
+        let (err, line) = next.ok_or(ReadEnd::Closed)?;
+        let seen = if err { &mut started.1 } else { &mut started.0 };
+        if !*seen {
+            // Before this stream's marker: not this command's.
+            if begin.is_some_and(|b| line.trim_end().ends_with(b)) {
+                *seen = true;
+            }
+        } else if let Some(code) = sentinel_status(&line, sentinel, session) {
+            status = Some(code);
+        } else {
+            lines.push(line);
         }
-        lines.push(line);
-    };
+    }
+    let code = status.unwrap_or_default();
     let mut again = false;
-    while let Ok(line) = rx.try_recv() {
+    while let Ok((_, line)) = rx.try_recv() {
         again |= sentinel_status(&line, sentinel, session).is_some();
     }
-    Some((lines, code, again))
+    Ok((lines, code, again))
 }
 
 /// The marker line a Windows script prints first: the output of the call starts after it.
@@ -328,7 +381,7 @@ fn shell_script(command: &str, sentinel: &str) -> String {
         };
         let begin = begin_marker(sentinel);
         format!(
-            "@echo off\r\necho {begin}\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo(& set ERRORLEVEL=& \
+            "@echo off\r\necho {begin}\r\n(echo {begin})>&2\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo(& set ERRORLEVEL=& \
              set CMDCMDLINE=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
@@ -410,18 +463,18 @@ impl Drop for TerminalSession {
 
 /// Forward both output streams into one ordered channel. Ordering between the
 /// two pipes is best-effort; for ordinary command output this is sufficient.
-async fn merge_streams(stdout: ChildStdout, stderr: ChildStderr, tx: mpsc::Sender<String>) {
+async fn merge_streams(stdout: ChildStdout, stderr: ChildStderr, tx: mpsc::Sender<(bool, String)>) {
     let mut out = BufReader::new(stdout).lines();
     let mut err = BufReader::new(stderr).lines();
     loop {
         tokio::select! {
             line = out.next_line() => match line {
-                Ok(Some(l)) => { if tx.send(l).await.is_err() { break; } }
+                Ok(Some(l)) => { if tx.send((false, l)).await.is_err() { break; } }
                 Ok(None) => break,
                 Err(_) => break,
             },
             line = err.next_line() => match line {
-                Ok(Some(l)) => { if tx.send(l).await.is_err() { break; } }
+                Ok(Some(l)) => { if tx.send((true, l)).await.is_err() { break; } }
                 Ok(None) => break,
                 Err(_) => break,
             },
@@ -529,22 +582,21 @@ mod reader_tests {
         }
     }
 
-    async fn feed_after(lines: Vec<String>, begin: &str) -> Option<(Vec<String>, i32, bool)> {
-        let (tx, mut rx) = mpsc::channel(32);
-        for l in lines {
-            tx.send(l).await.unwrap();
-        }
-        drop(tx);
-        read_status(&mut rx, S, SESSION, Some(begin)).await
+    type Read = Result<(Vec<String>, i32, bool), ReadEnd>;
+
+    /// stdout lines, then the shell's output ends.
+    async fn feed(lines: Vec<String>, begin: Option<&str>) -> Read {
+        feed_tagged(lines.into_iter().map(|l| (false, l)).collect(), begin).await
     }
 
-    async fn feed(lines: Vec<String>) -> Option<(Vec<String>, i32, bool)> {
+    /// (is stderr, line) pairs, then the shell's output ends.
+    async fn feed_tagged(items: Vec<(bool, String)>, begin: Option<&str>) -> Read {
         let (tx, mut rx) = mpsc::channel(32);
-        for l in lines {
-            tx.send(l).await.unwrap();
+        for i in items {
+            tx.send(i).await.unwrap();
         }
         drop(tx);
-        read_status(&mut rx, S, SESSION, None).await
+        read_status(&mut rx, S, SESSION, begin, Duration::from_secs(5)).await
     }
 
     #[tokio::test]
@@ -563,12 +615,12 @@ mod reader_tests {
             // A status line from another shell (no session word): a nested cmd's.
             quiet.push(format!("{S} 0 cmd"));
         }
-        assert_eq!(feed(quiet).await, None);
-        assert_eq!(feed(Vec::new()).await, None);
+        assert_eq!(feed(quiet, None).await, Err(ReadEnd::Closed));
+        assert_eq!(feed(Vec::new(), None).await, Err(ReadEnd::Closed));
     }
 
     #[tokio::test]
-    async fn output_before_the_begin_marker_is_not_the_calls_output() {
+    async fn one_begin_marker_alone_is_not_a_begun_call() {
         let stale = vec![
             "C:\\work>".to_string(),
             status_line(9),
@@ -577,24 +629,79 @@ mod reader_tests {
             "new".to_string(),
             status_line(0),
         ];
-        let got = feed_after(stale, "__B__").await;
-        assert_eq!(got, Some((vec!["new".to_string()], 0, false)));
-        // No marker, no call: the shell never got to this command.
+        // Only the stdout marker: the stderr one never comes, so the call has not begun.
+        assert_eq!(feed(stale, Some("__B__")).await, Err(ReadEnd::Closed));
+    }
+
+    #[tokio::test]
+    async fn each_stream_drops_its_stale_lines_and_keeps_the_commands_own() {
+        let tagged = |err: bool, l: &str| (err, l.to_string());
+        // A stderr line of this command read BEFORE the stdout marker is kept; stale lines
+        // before each stream's own marker are not.
+        let items = vec![
+            tagged(true, "old error"),
+            tagged(false, "C:\\work>"),
+            tagged(false, "old output"),
+            tagged(true, "__B__"),
+            tagged(true, "'foo' is not recognized"),
+            tagged(false, "C:\\work>__B__"),
+            tagged(false, "new output"),
+            (false, status_line(1)),
+        ];
+        let got = feed_tagged(items, Some("__B__")).await;
         assert_eq!(
-            feed_after(vec!["x".into(), status_line(0)], "__B__").await,
-            None
+            got,
+            Ok((
+                vec![
+                    "'foo' is not recognized".to_string(),
+                    "new output".to_string()
+                ],
+                1,
+                false
+            ))
         );
+        // The status line may come before the stderr marker is read.
+        let early = vec![
+            tagged(false, "__B__"),
+            (false, status_line(0)),
+            tagged(true, "__B__"),
+        ];
+        assert_eq!(
+            feed_tagged(early, Some("__B__")).await,
+            Ok((Vec::new(), 0, false))
+        );
+    }
+
+    /// The shell never prints the markers (it is stuck in an earlier block): the call ends
+    /// after the begin wait, not after the command's own timeout.
+    #[tokio::test]
+    async fn a_missing_begin_marker_ends_the_call_after_the_begin_wait() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send((false, "C:\\work>".to_string())).await.unwrap();
+        let started = std::time::Instant::now();
+        let got = read_status(
+            &mut rx,
+            S,
+            SESSION,
+            Some("__B__"),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert_eq!(got, Err(ReadEnd::NoBegin));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(tx);
     }
 
     #[tokio::test]
     async fn a_status_line_ends_the_call_and_a_second_one_is_noticed() {
-        let one = feed(vec!["a".into(), "b".into(), status_line(3)]).await;
-        assert_eq!(
-            one,
-            Some((vec!["a".to_string(), "b".to_string()], 3, false))
-        );
-        let twice = feed(vec!["a".into(), status_line(0), "b".into(), status_line(5)]).await;
-        assert_eq!(twice.map(|(_, _, again)| again), Some(true));
+        let one = feed(vec!["a".into(), "b".into(), status_line(3)], None).await;
+        assert_eq!(one, Ok((vec!["a".to_string(), "b".to_string()], 3, false)));
+        let twice = feed(
+            vec!["a".into(), status_line(0), "b".into(), status_line(5)],
+            None,
+        )
+        .await;
+        assert_eq!(twice.map(|(_, _, again)| again), Ok(true));
     }
 }
 
@@ -912,9 +1019,10 @@ mod windows_tests {
 
     /// A program named `echo` in the shell's folder: `call` runs a file in the folder before
     /// the internal command, so the status read (`call echo <sentinel> ...`) runs it, prints
-    /// nothing, and no status line comes. That ends `uncertain`: never a success (planting a
-    /// program in the shell's folder is code execution anyway). The status read's own
-    /// `echo(` does not look for the file.
+    /// nothing, and no status line comes. The call then fails safe: it ends `uncertain` (the
+    /// short timeout), or with the true status, never as a success. (Planting a program in
+    /// the shell's folder is code execution already; this only checks the status stays
+    /// honest.) The status read's own `echo(` does not look for the file.
     #[tokio::test]
     async fn a_program_named_echo_in_the_folder_is_never_a_false_success() {
         let dir = std::env::temp_dir().join(format!("friday-echo-probe-{}", std::process::id()));
@@ -923,14 +1031,20 @@ mod windows_tests {
         std::fs::write(&planted, "@exit /b 0\r\n").unwrap();
         let adapter = TerminalAdapter::new();
         let moved = run_with(&adapter, &format!("cd /d \"{}\"", dir.display()), 4_000).await;
+        let started = std::time::Instant::now();
         let failed = run_with(&adapter, "cmd /c exit 5", 4_000).await;
+        let took = started.elapsed();
         // The shell is gone before its folder is removed.
         drop(adapter);
         let _ = std::fs::remove_file(&planted);
         let _ = std::fs::remove_dir_all(&dir);
-        let why = false_success(&failed, 5);
-        assert!(why.is_none(), "{why:?}: {failed:?} (after {moved:?})");
-        assert!(!failed.success, "{failed:?}");
+        // Not a success, and either the true status or uncertain (not vacuous: a closed
+        // shell or any other ending is a failure of this test).
+        assert!(!failed.success, "{failed:?} (after {moved:?})");
+        let true_status = failed.metadata.get("exit_code") == Some(&json!(5));
+        let uncertain = failed.metadata.get("dispatch") == Some(&json!("uncertain"));
+        assert!(true_status || uncertain, "{failed:?} (after {moved:?})");
+        assert!(took < Duration::from_secs(15), "took {took:?}");
     }
 
     /// After a call that ended with no status (here: cmd waiting for the rest of a command),
@@ -977,7 +1091,7 @@ mod windows_tests {
     fn the_script_resets_then_reads_the_error_level() {
         let tail =
             "& echo(& set ERRORLEVEL=& set CMDCMDLINE=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n";
-        let pre = "@echo off\r\necho __S__begin\r\nset ERRORLEVEL=\r\n(call )\r\n";
+        let pre = "@echo off\r\necho __S__begin\r\n(echo __S__begin)>&2\r\nset ERRORLEVEL=\r\n(call )\r\n";
         assert_eq!(
             shell_script("echo hi", "__S__"),
             format!("{pre}(echo hi) {tail}")
