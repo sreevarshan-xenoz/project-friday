@@ -19,7 +19,7 @@
 //! standard input takes the sentinel line itself.
 //!
 //! Windows (cmd): the error level is reset before each command, and read after it by
-//! `call echo ... %^errorlevel%` after the command's block (see `shell_script`), and the line carries the shell's own
+//! `call echo ... %^errorlevel%` after the command's last line (see `shell_script`), and the line carries the shell's own
 //! command line, so a nested `cmd` that took the sentinel line from the shared stdin is not
 //! believed. What each case does is in `windows_tests`, run on the Windows CI job: the
 //! rule there is that a call ends with the true status or without one, never as a success
@@ -182,18 +182,9 @@ impl TerminalSession {
                 }
             }
 
-            let mut lines: Vec<String> = Vec::new();
-            let mut seen_sentinel = false;
-            let mut exit_code = 0;
-            while let Some(line) = rx.recv().await {
-                if let Some(code) = sentinel_status(&line, &sentinel, &self.session) {
-                    seen_sentinel = true;
-                    exit_code = code;
-                    break;
-                }
-                lines.push(line);
-            }
-            if !seen_sentinel {
+            let Some((lines, exit_code, again)) =
+                read_status(&mut rx, &sentinel, &self.session).await
+            else {
                 self.kill();
                 // `exit` (or a crash) ended the shell before the status: the command was
                 // written and may have run, so this is never a success.
@@ -201,13 +192,9 @@ impl TerminalSession {
                     "terminal session closed before the command finished; it may have run",
                 )
                 .with_metadata("dispatch", json!("dispatched"));
-            }
+            };
             // A second sentinel line for this call means the status was read more than once
             // (the command's own loop ran it again): which one is the command's is unknown.
-            let mut again = false;
-            while let Ok(line) = rx.try_recv() {
-                again |= sentinel_status(&line, &sentinel, &self.session).is_some();
-            }
             if again {
                 self.kill();
                 return ActionResult::error(
@@ -263,26 +250,64 @@ impl TerminalSession {
     }
 }
 
+/// Read the shell's output up to this call's sentinel line: the lines before it, the status
+/// it carried, and whether another sentinel line was already waiting behind it. `None` when
+/// the shell's output ended without one: a success needs a sentinel line that carries a
+/// number (and, on Windows, the session word), nothing else ends a call.
+async fn read_status(
+    rx: &mut mpsc::Receiver<String>,
+    sentinel: &str,
+    session: &str,
+) -> Option<(Vec<String>, i32, bool)> {
+    let mut lines = Vec::new();
+    let code = loop {
+        let line = rx.recv().await?;
+        if let Some(code) = sentinel_status(&line, sentinel, session) {
+            break code;
+        }
+        lines.push(line);
+    };
+    let mut again = false;
+    while let Ok(line) = rx.try_recv() {
+        again |= sentinel_status(&line, sentinel, session).is_some();
+    }
+    Some((lines, code, again))
+}
+
 /// What is written to the shell for one command. On unix the status is `$?` on a line of its
-/// own (a leading newline ends output that had none). On Windows (cmd) the error level is
-/// reset first (`set ERRORLEVEL=` removes a variable of that name, which would shadow the
-/// real value, and `(call )` sets the real one to 0: cmd's own commands never reset it).
-/// The command is run as a parenthesised block, and the status is read on the line of the
-/// closing parenthesis, `) & ...`, so it runs ONCE after the whole command, also after a
-/// `for` loop or an `if`, whose body would otherwise take it, and the user's text is not
-/// followed by anything (`set A=b` would keep a trailing space). If cmd cannot parse the
-/// block (a dangling `||`, an unmatched `)`) it runs none of the rest and prints nothing,
-/// so the status of an earlier command is never read for this one, and the call ends as
-/// `uncertain`. The status is read by `call echo ... %^errorlevel%`, which cmd expands when
-/// `call` runs and not when the line is parsed, after `set ERRORLEVEL=` again (and a
-/// `set CMDCMDLINE=`), since the command may have set a variable of that name. The line
-/// also prints cmd's own command line, which carries the session word.
+/// own (a leading newline ends output that had none). On Windows (cmd): `@echo off` (no
+/// prompts or echoed lines in the output); the error level is reset (`set ERRORLEVEL=`
+/// removes a variable of that name, which would shadow the real value, and `(call )` sets
+/// the real one to 0: cmd's own commands never reset it); the command's lines run as
+/// written, except the last, which is put in parentheses on its own line, `(<last>) & ...`,
+/// so the status read runs ONCE after it, also after a `for` loop or an `if` (whose body
+/// would otherwise take it), and nothing follows the user's text (`set A=b` would keep a
+/// trailing space). A last line that starts with `)` closes a block the command opened: it
+/// is not wrapped and the read follows it. If cmd cannot parse the line (a dangling `||`, an
+/// unmatched `)`) it runs none of it and prints nothing, so the status of an earlier command
+/// is never read for this one, and the call ends as `uncertain`. The status is read by
+/// `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not when the line is
+/// parsed, after `set ERRORLEVEL=` again (and a `set CMDCMDLINE=`), since the command may
+/// have set a variable of that name. The line also prints cmd's own command line, which
+/// carries the session word. `echo.` first ends a line that has no end (cmd's `More? `
+/// prompt has none), so the sentinel line always starts a line, as on unix.
 fn shell_script(command: &str, sentinel: &str) -> String {
     if cfg!(windows) {
         let command = command.trim_end_matches(['\r', '\n']);
+        let mut lines: Vec<&str> = command
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect();
+        let last = lines.pop().unwrap_or_default();
+        let head: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
+        let body = if last.trim_start().starts_with(')') {
+            last.to_string()
+        } else {
+            format!("({last})")
+        };
         format!(
-            "set ERRORLEVEL=\r\n(call )\r\n(\r\n{command}\r\n) & set ERRORLEVEL=& set CMDCMDLINE=& \
-             call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
+            "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo.& set ERRORLEVEL=& \
+             set CMDCMDLINE=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
         format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
@@ -308,15 +333,13 @@ fn sentinel_status(line: &str, sentinel: &str, session: &str) -> Option<i32> {
     }
 }
 
-/// The command's output from the lines read before the sentinel. On unix the script's leading
-/// newline makes the last line empty when the output ended with a newline (dropped), and
-/// leaves a non-empty last line when it did not (kept, with no newline added), so the text is
-/// exactly what the command printed. On Windows every line ends with a newline, as before.
+/// The command's output from the lines read before the sentinel. The script's leading newline
+/// (`echo.` on Windows) makes the last line empty when the output ended with a newline
+/// (dropped), and leaves a non-empty last line when it did not (kept, with no newline added),
+/// so the text is exactly what the command printed.
 fn assemble_output(mut lines: Vec<String>) -> String {
     let mut out = String::new();
-    let unterminated = if cfg!(windows) {
-        None
-    } else if lines.last().is_some_and(|l| l.is_empty()) {
+    let unterminated = if lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
         None
     } else {
@@ -463,6 +486,66 @@ impl ActionAdapter for TerminalAdapter {
 /// Capability record published to the Capability Intelligence registry.
 pub fn capabilities() -> Vec<friday_capabilities::model::Capability> {
     friday_capabilities::builtins::terminal()
+}
+
+/// The reader (both platforms): only a sentinel line that carries a number (and, on Windows,
+/// the session word) ends a call; whatever else the shell prints, or if it goes quiet, the
+/// call has no status and is never a success.
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    const S: &str = "__friday_done_abc__";
+    const SESSION: &str = "feedbeef";
+
+    /// A sentinel line as the shell prints it for this platform.
+    fn status_line(code: i32) -> String {
+        if cfg!(windows) {
+            format!("{S} {code} \"cmd.exe\" /q /d /v:off /k rem {SESSION}")
+        } else {
+            format!("{S} {code}")
+        }
+    }
+
+    async fn feed(lines: Vec<String>) -> Option<(Vec<String>, i32, bool)> {
+        let (tx, mut rx) = mpsc::channel(32);
+        for l in lines {
+            tx.send(l).await.unwrap();
+        }
+        drop(tx);
+        read_status(&mut rx, S, SESSION).await
+    }
+
+    #[tokio::test]
+    async fn output_with_no_status_line_is_not_a_status() {
+        let mut quiet = vec![
+            "hi".to_string(),
+            "More? More? ".to_string(),
+            "C:\\work>".to_string(),
+            S.to_string(),
+            format!("{S} "),
+            format!("{S} x"),
+            format!("echo {}", status_line(0)),
+            format!("  {}", status_line(0)),
+        ];
+        if cfg!(windows) {
+            // A status line from another shell (no session word): a nested cmd's.
+            quiet.push(format!("{S} 0 cmd"));
+        }
+        assert_eq!(feed(quiet).await, None);
+        assert_eq!(feed(Vec::new()).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_status_line_ends_the_call_and_a_second_one_is_noticed() {
+        let one = feed(vec!["a".into(), "b".into(), status_line(3)]).await;
+        assert_eq!(
+            one,
+            Some((vec!["a".to_string(), "b".to_string()], 3, false))
+        );
+        let twice = feed(vec!["a".into(), status_line(0), "b".into(), status_line(5)]).await;
+        assert_eq!(twice.map(|(_, _, again)| again), Some(true));
+    }
 }
 
 /// The same contract on Windows (cmd): runs on the Windows CI job only. The rule for every
@@ -635,6 +718,9 @@ mod windows_tests {
             ("echo \"a", 0),
             ("echo 100%", 0),
             ("rem cmd /c exit 5", 0),
+            // An unmatched parenthesis: cmd cannot parse the line, so nothing is read.
+            ("echo a)", 0),
+            ("(echo a", 0),
             ("exit /b 3", 3),
         ] {
             // A fresh shell each, so a case that ends the shell does not touch the next.
@@ -674,6 +760,9 @@ mod windows_tests {
             ("if 1==1 cmd /c exit 7", 7),
             ("if 1==0 cmd /c exit 7", 0),
             ("if 1==1 (echo a) else (echo b)", 0),
+            // A block the command opens itself: the last line is its `)`.
+            ("if 1==1 (\r\necho a\r\n)", 0),
+            ("echo before\r\nif 1==1 (\r\ncmd /c exit 5\r\n)", 5),
         ] {
             let adapter = TerminalAdapter::new();
             let res = run_with(&adapter, command, 6_000).await;
@@ -784,11 +873,22 @@ mod windows_tests {
 
     #[test]
     fn the_script_resets_then_reads_the_error_level() {
-        let script = shell_script("echo hi", "__S__");
+        let tail =
+            "& echo.& set ERRORLEVEL=& set CMDCMDLINE=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n";
+        let pre = "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n";
         assert_eq!(
-            script,
-            "set ERRORLEVEL=\r\n(call )\r\n(\r\necho hi\r\n) & set ERRORLEVEL=& set CMDCMDLINE=& \
-             call echo __S__ %^errorlevel% %^cmdcmdline%\r\n"
+            shell_script("echo hi", "__S__"),
+            format!("{pre}(echo hi) {tail}")
+        );
+        // Only the last line is wrapped; a trailing newline is not a line.
+        assert_eq!(
+            shell_script("echo a\r\necho b\r\n", "__S__"),
+            format!("{pre}echo a\r\n(echo b) {tail}")
+        );
+        // A last line that closes the command's own block is not wrapped.
+        assert_eq!(
+            shell_script("if 1==1 (\necho a\n)", "__S__"),
+            format!("{pre}if 1==1 (\r\necho a\r\n) {tail}")
         );
     }
 

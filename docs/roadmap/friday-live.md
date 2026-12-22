@@ -447,25 +447,29 @@ success (class `dispatched`, never retried) and says the code. **Windows:** cmd 
 `%errorlevel%` for its own commands, a variable named `ERRORLEVEL` shadows it, and cmd
 expands `%var%` when it parses a line, so a naive read can blame a command for an earlier one
 or read 0 for a command that failed. Each command is therefore preceded by
-`set ERRORLEVEL=` and `(call )`, run as a parenthesised block (so a `for` or `if` cannot take
-the status read into its body and run it per iteration, and nothing is added after the user's
-text), and followed on the closing line by `) & set ERRORLEVEL=& set CMDCMDLINE=& call echo
-<sentinel> %^errorlevel% %^cmdcmdline%`: `call` expands the level when it runs, and a block
+`@echo off`, `set ERRORLEVEL=` and `(call )`; the command's lines run as written except the
+last, which is put in parentheses on its own line and followed on the same line by
+` & echo.& set ERRORLEVEL=& set CMDCMDLINE=& call echo <sentinel> %^errorlevel%
+%^cmdcmdline%`: the parentheses make a `for` or `if` end before the status read, so it runs
+once and nothing is added after the user's text; `call` expands the level when it runs; a line
 cmd cannot parse (a dangling `||`, an unmatched `)`) runs none of it, so it prints no
-sentinel and the call ends `uncertain` instead of reading an old status. The shell is started
-as `cmd.exe /q /d /v:off /k rem <session word>` (echo off, so none of these lines is output),
-and a sentinel line is believed only if it carries a number and that word (a nested `cmd`
-that took the line from the shared stdin prints another command line). A bare or non-numeric
-sentinel line is output, never a success, on both platforms. Lines left over from an earlier
-call are dropped before the next, and a second sentinel line for one call is `dispatched`
-with no status. The rule, run as `windows_tests` on the Windows CI job: every call ends with
+sentinel and the call ends `uncertain` instead of reading an old status; a last line that
+starts with `)` (the end of a block the command opened) is not wrapped. `echo.` ends a line
+that has no end (cmd's `More? ` prompt), so the sentinel line starts a line. The shell is
+started as `cmd.exe /q /d /v:off /k rem <session word>`, and a sentinel line is believed only
+if it carries a number and that word (a nested `cmd` that took the line from the shared stdin
+prints another command line). A bare or non-numeric sentinel line is output, never a
+success, on both platforms (`read_status` is tested with shell output that has no status
+line). Lines left over from an earlier call are dropped before the next, and a second sentinel
+line for one call is `dispatched` with no status. The rule, run as `windows_tests` on the Windows CI job: every call ends with
 the true status, or without one (`uncertain` after a timeout, or a closed session), never as
 a success it did not observe. Cases: failing and zero statuses, a success after a failure,
 `set ERRORLEVEL=...` in the command and inherited by the daemon, look-alike sentinel text, a
 trailing `||`, `|`, `&`, `&&` and caret, `&`, `&&` and `||` lists, a `rem` line, an
 unbalanced quote, `exit` and `exit /b`, a nested `cmd`, `for` loops and `if`/`else` (status
-read once, nothing left for the next call), the user's text run as written (`set`, a pipe,
-several lines), and no status line in the output.
+read once, nothing left for the next call), unmatched parentheses, a block the command opens
+itself, the user's text run as written (`set`, a pipe, several lines), and no status line in
+the output.
 A command list whose last command is an internal command such as `echo` can report the
 status of an earlier command (`cmd /c exit 4 || echo yes` reads 4, since `echo` does not
 reset the level): the tool errs toward failure, never toward success.
