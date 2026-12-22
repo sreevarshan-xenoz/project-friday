@@ -333,7 +333,6 @@ pub fn verified(id: &str, still_dispatched: impl FnOnce() -> bool) {
 }
 
 /// The launch of `id` is watched for a window (I7): it stays timed until [`observed`].
-#[cfg(unix)]
 pub fn watching(id: &str) {
     if live() {
         if let Some(a) = lock(&OPEN).get_mut(id) {
@@ -344,7 +343,6 @@ pub fn watching(id: &str) {
 
 /// The watch of `id` ended. `after` is how long after the launch was sent a window was seen:
 /// the `verification` stage, from real evidence. Nothing seen (or no watch to its end): no line.
-#[cfg(unix)]
 pub fn observed(id: &str, after: Option<Duration>) {
     if !tracking() {
         return;
@@ -610,12 +608,12 @@ thread_local! {
 }
 
 /// A test's way to time an ask by id, and to read the stages it was given (their names only).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn test_track(id: &str) {
     insert(id, Ask::new(Instant::now()));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn test_stages(id: &str) -> Vec<String> {
     WRITTEN.with(|w| {
         w.borrow()

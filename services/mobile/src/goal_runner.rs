@@ -4843,12 +4843,12 @@ impl GoalRunner {
         );
         let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
         tokio::spawn(async move {
+            let hushed = |dir: &std::path::Path| {
+                crate::launch_seen::hushed(crate::find_launch::private_live, dir)
+            };
+            let wait_dir = state_dir.clone();
             let seen = watch
-                .wait(
-                    crate::launch_seen::bound(),
-                    &end,
-                    crate::find_launch::private_live,
-                )
+                .wait(crate::launch_seen::bound(), &end, move || hushed(&wait_dir))
                 .await;
             // Ended from outside (a cancel, private mode): `end` has said so, nothing to add.
             if !watches.done(&id) {
@@ -4860,11 +4860,7 @@ impl GoalRunner {
                 requests.lock().place(&id, Some(generation)),
                 crate::request_table::Place::Finished(o) if o == "completed"
             );
-            let Some(after) = seen.filter(|_| {
-                still_its
-                    && !crate::find_launch::private_live()
-                    && !crate::hard_switches::panic_on(&state_dir)
-            }) else {
+            let Some(after) = seen.filter(|_| still_its && !hushed(&state_dir)) else {
                 crate::timings::observed(&id, None);
                 tracing::info!("launch watch: nothing seen, the answer stays dispatched");
                 return;

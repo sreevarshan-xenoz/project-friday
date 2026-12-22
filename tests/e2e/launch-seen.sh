@@ -186,7 +186,6 @@ l0=$(logs daemon1.log); ask E1 "open Foot"
 "${E1[@]}" "$CTL_BIN" cancel --id "$ID" >/dev/null 2>&1 || true
 wait_for 5 saw daemon1.log "$l0" "ended by a cancel" && pass "the cancel ended the watch (no wait for the bound)" || fail "no end after the cancel"
 release "openwindow>>0xf1,1,foot,zsh"
-l1=$(logs daemon1.log)
 wait_for 5 test "$(closes)" -ge "$(accepts)" && effect_is s1 "$ID" dispatched \
   && pass "the window after the cancel changed nothing" || fail "effect=$(field s1 "$ID" effect)"
 

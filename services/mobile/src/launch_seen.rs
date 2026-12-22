@@ -43,8 +43,8 @@ use tokio::sync::Notify;
 /// watched for long.
 pub const BOUND: Duration = Duration::from_secs(8);
 
-/// [`BOUND`], or `FRIDAY_LAUNCH_SEEN_SECS` (0.1 to 10: for a test or a diagnosis, never needed;
-/// a stray value cannot keep a socket open for long).
+/// [`BOUND`], or `FRIDAY_LAUNCH_SEEN_SECS` (0.1 to 10: a diagnosis or a test, never needed; a
+/// stray value cannot keep a socket open for long).
 pub fn bound() -> Duration {
     std::env::var("FRIDAY_LAUNCH_SEEN_SECS")
         .ok()
@@ -53,12 +53,20 @@ pub fn bound() -> Duration {
         .map_or(BOUND, Duration::from_secs_f64)
 }
 
+/// Whether nothing may be said about windows any more: private mode, or the panic switch in
+/// `state_dir`. Read whenever an event arrives and before the update (both are files; nothing
+/// tells the daemon when they change).
+pub fn hushed(private: impl Fn() -> bool, state_dir: &std::path::Path) -> bool {
+    private() || crate::hard_switches::panic_on(state_dir)
+}
+
 /// The sentence the person is told once a window was seen.
 pub fn said(name: &str) -> String {
     format!("{name} opened.")
 }
 
-/// How long a connection to the event socket may take before it counts as no socket.
+/// How long subscribing to the event socket may take in all (and one connection in it) before
+/// it counts as no socket.
 const CONNECT: Duration = Duration::from_millis(200);
 /// How much of what the socket already holds is dropped as the baseline; more than this is a
 /// flood, and the launch goes without a watch rather than waiting on it.
@@ -107,13 +115,20 @@ impl Watch {
         if classes.is_empty() {
             return None;
         }
-        let paths = tokio::task::spawn_blocking(socket_paths).await.ok()?;
-        for path in paths {
-            if let Some(w) = Self::begin_at(path, classes.clone()).await {
-                return Some(w);
+        // One budget for the whole subscription (the folder read and every connect), so a slow
+        // or stale socket can never hold the launch back for more than [`CONNECT`].
+        tokio::time::timeout(CONNECT, async {
+            let paths = tokio::task::spawn_blocking(socket_paths).await.ok()?;
+            for path in paths {
+                if let Some(w) = Self::begin_at(path, classes.clone()).await {
+                    return Some(w);
+                }
             }
-        }
-        None
+            None
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(crate) async fn begin_at(path: PathBuf, classes: Vec<String>) -> Option<Watch> {
@@ -541,6 +556,27 @@ mod tests {
         );
         assert_eq!(classes_of("foot.desktop", " "), ["foot"]);
         assert!(classes_of("", "").is_empty());
+    }
+
+    /// Panic beginning DURING the wait (the marker file appears): the window after it says
+    /// nothing, as with private mode.
+    #[tokio::test]
+    async fn panic_beginning_during_the_wait_says_nothing() {
+        let state = dir("panic");
+        let (fake, watch) = subscribe(&[], &["firefox"]).await;
+        let end = Notify::new();
+        let d = state.clone();
+        let w = watch.unwrap();
+        let waiting =
+            tokio::spawn(async move { w.wait(LONG, &end, move || hushed(never, &d)).await });
+        fake.release.send("activewindowv2>>0x1".into()).unwrap();
+        std::fs::write(state.join("panic"), "").unwrap();
+        fake.release
+            .send("openwindow>>0x2,1,firefox,New".into())
+            .unwrap();
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(hushed(never, &state));
+        std::fs::remove_dir_all(state).ok();
     }
 
     #[test]
