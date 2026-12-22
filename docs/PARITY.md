@@ -17,9 +17,9 @@ owed or not built has been run.
 | Hardware scripts (`tests/hardware/`) | `measure.sh`, `livebench.sh`; the run on a real machine is owed (gate G8) | `.ps1` twins written and self-tested in CI, never run on a real Windows machine |
 | Approval ids (a yes counts for its own card, once, 30 minutes) | CLI (also used by pet and voice) and phone answers pass the id | the daemon round trip (card id, bare and unknown ids refused, replay refused) runs in `ask.sh` on the installed binaries; the tray Run click is owed for the hardware pass; a terminal card is bound by its text only |
 | Private mode: marker first, a failed setup keeps the block | `friday private on` | tray toggle writes the marker, cancels the ask in flight, then restarts; a Windows run of the daemon checks is owed |
-| Results by request id (`friday-ctl goal --wait`, `result <id>`, exit 6 `unknown`) | yes | yes, through `friday-ctl`; the daemon-level tests are Linux only |
+| Results by request id (`friday-ctl goal --wait`, `result <id>`, exit 6 `unknown`) | yes | yes, through `friday-ctl`; `tests/e2e/requests.ps1` checks ids, `result <id>`, exit 6 and two clients on the Windows daemon; the Rust daemon-level tests are Linux only |
 | Cancel by id, `busy`, bounded queues | yes | yes, through `friday-ctl`; the daemon-level tests are Linux only |
-| Terminal command reports its exit status | yes | no (not built yet) |
+| Terminal command reports its exit status | yes | yes (the cmd error level, read after a reset; the cases run on the Windows job) |
 | Deterministic local commands with no provider | `friday ask` answers locally | none until I8 (declared gap, scenario 3 `unsupported`) |
 
 ## Switches

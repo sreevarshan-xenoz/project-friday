@@ -443,10 +443,45 @@ model that a dispatched action was requested and not checked. The wording that c
 open without seeing it is fixed (the browser tool: "Asked Brave to open ..."; the exact
 label click: "Clicked ..."; a package install nothing confirmed). The terminal adapter reads
 the exit status on unix (the sentinel line carries `$?`); a non-zero status is not a
-success (class `dispatched`, never retried) and says the code. **Windows:** the cmd shell
-does not reset `%errorlevel%` for its own commands, so a status read there could blame a
-command for an earlier one; the Windows terminal keeps its behaviour (no status, success
-when the shell answered) until a reliable way is verified on a Windows machine.
+success (class `dispatched`, never retried) and says the code. **Windows:** cmd does not reset
+`%errorlevel%` for its own commands, a variable named `ERRORLEVEL` shadows it, and cmd
+expands `%var%` when it parses a line, so a naive read can blame a command for an earlier one
+or read 0 for a command that failed. Each command is therefore preceded by
+`@echo off`, `set ERRORLEVEL=` and `(call )`; the command's lines run as written except the
+last, which is put in parentheses on its own line and followed on the same line by
+` & echo(& set ERRORLEVEL=& set CMDCMDLINE=& call echo <sentinel> %^errorlevel%
+%^cmdcmdline%`: the parentheses make a `for` or `if` end before the status read, so it runs
+once and nothing is added after the user's text; `call` expands the level when it runs; a line
+cmd cannot parse (a dangling `||`, an unmatched `)`) runs none of it, so it prints no
+sentinel and the call ends `uncertain` instead of reading an old status; a last line that
+is only `)` (the end of a block the command opened) is not wrapped (any other line starting
+with `)` is wrapped, so it is a syntax error and ends `uncertain`). `echo(` ends a line
+that has no end (cmd's `More? ` prompt), so the sentinel line starts a line (`echo.` would look
+for a program named `echo` first). The second-sentinel check is a backstop only (it sees lines
+already waiting); the single status read is the real guard. The shell is
+started as `cmd.exe /q /d /v:off /k rem <session word>`, and a sentinel line is believed only
+if it carries a number and that word (a nested `cmd` that took the line from the shared stdin
+prints another command line). A bare or non-numeric sentinel line is output, never a
+success, on both platforms (`read_status` is tested with shell output that has no status
+line). Each call's script prints a marker line first, to stdout and to stderr, and the reader drops
+each stream's lines before its own marker (a prompt or half line an earlier call left) and keeps
+the command's own lines of either stream; a shell that does not print the markers within 5 s
+(it is stuck in an earlier block) ends the call as `uncertain` at once; a call that ends with
+no status kills the shell and the next call gets a new one. A program named `echo` in the shell's folder is run by
+`call echo` instead of the internal command and prints no status line: the call ends
+`uncertain`, never a success. Lines left over from an earlier call are dropped before the next, and a second sentinel
+line for one call is `dispatched` with no status. The rule, run as `windows_tests` on the Windows CI job: every call ends with
+the true status, or without one (`uncertain` after a timeout, or a closed session), never as
+a success it did not observe. Cases: failing and zero statuses, a success after a failure,
+`set ERRORLEVEL=...` in the command and inherited by the daemon, look-alike sentinel text, a
+trailing `||`, `|`, `&`, `&&` and caret, `&`, `&&` and `||` lists, a `rem` line, an
+unbalanced quote, `exit` and `exit /b`, a nested `cmd`, `for` loops and `if`/`else` (status
+read once, nothing left for the next call), unmatched parentheses, a block the command opens
+itself, the user's text run as written (`set`, a pipe, several lines), and no status line in
+the output.
+A command list whose last command is an internal command such as `echo` can report the
+status of an earlier command (`cmd /c exit 4 || echo yes` reads 4, since `echo` does not
+reset the level): the tool errs toward failure, never toward success.
 
 Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
 (Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,
@@ -629,9 +664,9 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K5 cancel stops held work, three states | #1065 | merged | same |
 | K6 final dispatch check, exact `dispatched`/`prevented` | #1067 | merged | same; only desktop, terminal, music and MCP calls are marked, other tools read `unknown` |
 | K7 no retry after a call may have acted | #1068 | merged | same; `AgentKernel` is off the daemon's path (TD-14) |
-| K9 honest outcomes, terminal exit status | #1069 | merged | the Windows terminal reports no exit status yet |
+| K9 honest outcomes, terminal exit status | #1069 | merged | none; the Windows terminal cases (§9) run in the Windows job |
 | K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | the daemon-level K8 round trip runs on Windows in `ask.sh` (installed binaries); only the tray Run click is owed (hardware pass); a Windows terminal card is bound by its text only |
-| K11 results by id, only to the asker | #1071 | merged | a Windows run of the request-id and results-by-id checks: owed |
+| K11 results by id, only to the asker | #1071 | merged | `tests/e2e/requests.ps1`, a gating step in the Windows job, checks ids, `--wait`, `result <id>`, an unknown id and two clients; not checked on Windows: restart, eviction, expiry |
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
@@ -640,10 +675,10 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | I0 timing contract + I11 writer lock | #1082 | in CI: stages by request id (press, admission, context, feedback, dispatch, verification, cancel ack, termination, release), `ask-timings` (off: new asks stop being recorded within about 2 s, one already tracked finishes; private: nothing), lines written off the control lane by one writer thread, `tests/e2e/timings.sh` (Linux gate, incl. off and private cases), `baseline.sh` prints the stage numbers (the stored `baseline-linux.txt` is from before and is not regenerated here) | the press stamp is sent only for an ask with its words (a prompt's typing time is not FRIDAY's); feedback is the daemon's `goal.started`, not the pixel (the shell's own draw stamp is I3/I5); Windows host stamps (I5), `dispatch`/`verification` daemon-level on a desktop step; the F14 recall move waits for numbers from a real run |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
-targets table), the Windows twins (a Windows run of the K1-K7 and K11
-daemon-level checks; the tray Run click for K8), the Windows terminal exit
-status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
-unit tests and the tray tests run.
+targets table), the Windows twins (a Windows run of the K1-K7
+daemon-level checks beyond the request-id and results-by-id ones; the tray Run click for K8),
+and #1076. Nothing owed is counted as a pass. The Rust daemon-level tests of K1-K11 are `cfg(unix)`: on Windows the unit tests, the tray
+tests and the shell checks (`ask.sh`, `responsive.ps1`, `requests.ps1`) run.
 
 Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
 and `zero-poll.sh` unchanged or better, no microphone in CI. Race tests use barriers
@@ -917,7 +952,7 @@ terminal adapter row (exit status), the transport row (command queues), Δ marks
 | GoalRunner | Y | Y | `start()` (`ld:412-421`) | Y | `goal_runner/tests.rs`, e2e | runtime-used |
 | Executive / GoalEngine / ToolRegistry | Y | Y | `cycle()` (`gr:4429-4434`); 16 registration sites `gr:3542-3775` | Y | goal-execution tests, e2e | runtime-used; no verifiers |
 | DesktopControlTool | Y | Y | `dt:1145` | Y | unit, `find-launch.sh`, `show-me.sh`, Windows `desktop.sh` | runtime-used |
-| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal reads the exit status on unix (K9; Windows not yet) | crate tests, e2e | runtime-used |
+| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal reads the exit status on unix and Windows (K9) | crate tests, e2e | runtime-used |
 | AgentKernel (retry, egress, permission) | Y (linked) | – | tests/e2e only | in tests | crate tests | library/test-only |
 | action-runtime tokens, `child`/`merge` | Y | – | none | **defective** (F05-F07) | throwaway tests | library/test-only; I9 before wiring |
 | cognitive types / blackboard | Y | Y | `gr:3527` | Y | crate tests | runtime-used (types) |

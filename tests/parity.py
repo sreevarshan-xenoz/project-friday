@@ -82,14 +82,19 @@ surfaces = [
     (
         "Results by request id (`friday-ctl goal --wait`, `result <id>`, exit 6 `unknown`)",
         "yes",
-        "yes, through `friday-ctl`; the daemon-level tests are Linux only",
+        "yes, through `friday-ctl`; `tests/e2e/requests.ps1` checks ids, `result <id>`, "
+        "exit 6 and two clients on the Windows daemon; the Rust daemon-level tests are Linux only",
     ),
     (
         "Cancel by id, `busy`, bounded queues",
         "yes",
         "yes, through `friday-ctl`; the daemon-level tests are Linux only",
     ),
-    ("Terminal command reports its exit status", "yes", "no (not built yet)"),
+    (
+        "Terminal command reports its exit status",
+        "yes",
+        "yes (the cmd error level, read after a reset; the cases run on the Windows job)",
+    ),
     (
         "Deterministic local commands with no provider",
         "`friday ask` answers locally",
