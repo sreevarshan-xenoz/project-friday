@@ -10,15 +10,20 @@
 //! The sentinel line also carries the command's exit status (`$?` on unix, `%errorlevel%` in
 //! cmd on Windows): a non-zero
 //! status is a failed call, a zero status only means the shell took the command and it
-//! exited 0. Limits, all safe (the call times out as `uncertain` and the shell is replaced;
-//! none ever reports a success): a command that swallows the sentinel line (a trailing
+//! exited 0. A status that was not observed is never a success: a bare sentinel line, or one
+//! without a number, is ordinary output. Limits, all safe (the call times out as `uncertain`
+//! and the shell is replaced): a command that swallows the sentinel line (a trailing
 //! backslash or `&&`, an unclosed quote, an open heredoc) never finishes; `exit` ends the
 //! shell, which is reported as a closed session that may have run, with no status; a
 //! pipeline reports its last command's status (no `pipefail`); a command that reads its
-//! standard input takes the sentinel line itself. On Windows each command is preceded by
-//! `(call )`, which sets the error level to 0, because cmd's own commands (`echo`, `cd`) do
-//! not reset it: without that a command could be blamed for an earlier one's failure. A
-//! command that ends the shell (`exit`) is reported as on unix.
+//! standard input takes the sentinel line itself.
+//!
+//! Windows (cmd): the error level is reset before each command, and read after it by
+//! `call echo ... %^errorlevel%` (see `shell_script`), and the line carries the shell's own
+//! command line, so a nested `cmd` that took the sentinel line from the shared stdin is not
+//! believed. What each case does is in `windows_tests`, run on the Windows CI job: the
+//! rule there is that a call ends with the true status or without one, never as a success
+//! it did not observe.
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -58,12 +63,22 @@ struct TerminalSession {
     child: StdMutex<Option<Child>>,
     stdin: AsyncMutex<Option<ChildStdin>>,
     rx: AsyncMutex<mpsc::Receiver<String>>,
+    /// Windows: a random word in this shell's own command line (`cmd.exe ... /k rem <word>`),
+    /// which the sentinel line prints back as `%cmdcmdline%`. A nested `cmd` that took the
+    /// sentinel line from the shared stdin has another command line, so its line is not
+    /// accepted. Unused on unix.
+    session: String,
 }
 
 impl TerminalSession {
     fn spawn() -> Result<Self, String> {
         let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        let session = Uuid::new_v4().simple().to_string();
         let mut cmd = Command::new(shell);
+        // `/d`: no AutoRun commands; `/v:off`: no delayed expansion; `/k rem <word>`: stay
+        // interactive, with a command line that is ours.
+        #[cfg(windows)]
+        cmd.args(["/d", "/v:off", "/k", "rem", &session]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -91,6 +106,7 @@ impl TerminalSession {
             child: StdMutex::new(Some(child)),
             stdin: AsyncMutex::new(Some(stdin)),
             rx: AsyncMutex::new(rx),
+            session,
         })
     }
 
@@ -164,9 +180,9 @@ impl TerminalSession {
             let mut lines: Vec<String> = Vec::new();
             let mut rx = self.rx.lock().await;
             let mut seen_sentinel = false;
-            let mut exit_code: Option<i32> = None;
+            let mut exit_code = 0;
             while let Some(line) = rx.recv().await {
-                if let Some(code) = sentinel_status(&line, &sentinel) {
+                if let Some(code) = sentinel_status(&line, &sentinel, &self.session) {
                     seen_sentinel = true;
                     exit_code = code;
                     break;
@@ -183,22 +199,21 @@ impl TerminalSession {
                 .with_metadata("dispatch", json!("dispatched"));
             }
             let out = assemble_output(lines);
-            match exit_code {
+            if exit_code != 0 {
                 // The command ran and ended with a failure status: not a success (K9). The
                 // exit code is in the error, the output and the metadata, and the tail of
                 // what it printed is kept, since that is where the reason is.
-                Some(code) if code != 0 => ActionResult {
+                ActionResult {
                     success: false,
-                    output: json!({ "stdout": out, "exit_code": code }),
-                    error: Some(failed_exit_message(code, &out)),
+                    output: json!({ "stdout": out, "exit_code": exit_code }),
+                    error: Some(failed_exit_message(exit_code, &out)),
                     metadata: Default::default(),
                 }
                 .with_metadata("dispatch", json!("dispatched"))
-                .with_metadata("exit_code", json!(code)),
-                Some(code) => ActionResult::success(json!({ "stdout": out }))
-                    .with_metadata("exit_code", json!(code)),
-                // The shell reported no status (a bare sentinel line): as before.
-                None => ActionResult::success(json!({ "stdout": out })),
+                .with_metadata("exit_code", json!(exit_code))
+            } else {
+                ActionResult::success(json!({ "stdout": out }))
+                    .with_metadata("exit_code", json!(exit_code))
             }
         };
 
@@ -232,33 +247,40 @@ impl TerminalSession {
 
 /// What is written to the shell for one command. On unix the status is `$?` on a line of its
 /// own (a leading newline ends output that had none). On Windows (cmd) the error level is
-/// reset first with `(call )`, since cmd's own commands never reset it, and then read after
-/// the command with `%errorlevel%`, which cmd expands when that line runs. The echo of that
-/// line, if cmd prints one, starts with the prompt or `echo`, so it is not the sentinel line.
+/// reset first (`set ERRORLEVEL=` removes a variable of that name, which would shadow the
+/// real value, and `(call )` sets the real one to 0: cmd's own commands never reset it). It
+/// is read by `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not when
+/// the line is parsed (a line the command left open, `a &`, is joined with this one), after
+/// `set ERRORLEVEL=` again, since the command may have set a variable of that name. The
+/// line also prints cmd's own command line, which carries the session word.
 fn shell_script(command: &str, sentinel: &str) -> String {
     if cfg!(windows) {
-        format!("(call )\r\n{command}\r\necho {sentinel} %errorlevel%\r\n")
+        format!(
+            "set ERRORLEVEL=\r\n(call )\r\n{command}\r\n\
+             set ERRORLEVEL=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
+        )
     } else {
         format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
     }
 }
 
-/// The sentinel line: the sentinel alone (a shell that reports no status, `Some(None)`), or
-/// the sentinel and the exit status that followed it. On unix it must START the line (the
-/// script puts it on a line of its own); anything else, such as a line that only mentions
-/// the sentinel or carries another id, is ordinary output: `None`.
-fn sentinel_status(line: &str, sentinel: &str) -> Option<Option<i32>> {
-    let line = if cfg!(windows) {
-        line.trim()
+/// The sentinel line: the sentinel, a space and the exit status (on Windows also the shell's
+/// own command line, which must hold `session`). It must START the line (the script puts it
+/// on a line of its own). Anything else is ordinary output, never the end of the command:
+/// a line that only mentions the sentinel, carries another id, has no number (a bare
+/// sentinel included: a status that was not observed is not a success) or, on Windows,
+/// comes from another shell than ours (a nested `cmd` that read the line): `None`.
+fn sentinel_status(line: &str, sentinel: &str, session: &str) -> Option<i32> {
+    let rest = line.trim_end().strip_prefix(sentinel)?.strip_prefix(' ')?;
+    if cfg!(windows) {
+        let (code, shell) = rest.split_once(' ')?;
+        if session.is_empty() || !shell.contains(session) {
+            return None;
+        }
+        code.parse::<i32>().ok()
     } else {
-        line.trim_end()
-    };
-    let rest = line.strip_prefix(sentinel)?;
-    if rest.is_empty() {
-        return Some(None);
+        rest.trim().parse::<i32>().ok()
     }
-    let code = rest.strip_prefix(' ')?.trim();
-    code.parse::<i32>().ok().map(Some)
 }
 
 /// The command's output from the lines read before the sentinel. On unix the script's leading
@@ -418,19 +440,44 @@ pub fn capabilities() -> Vec<friday_capabilities::model::Capability> {
     friday_capabilities::builtins::terminal()
 }
 
-/// The same contract on Windows (cmd): runs on the Windows CI job only.
+/// The same contract on Windows (cmd): runs on the Windows CI job only. The rule for every
+/// case: the call never reports a success it did not observe (a timeout or a closed shell is
+/// fine, a wrong status is not).
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    use std::time::Duration;
 
-    async fn run_cmd(adapter: &TerminalAdapter, command: &str) -> ActionResult {
-        adapter
-            .execute(ActionRequest::new(
+    async fn run_with(adapter: &TerminalAdapter, command: &str, timeout_ms: u64) -> ActionResult {
+        // Bounded twice: a hung call must fail the test, not hang CI.
+        tokio::time::timeout(
+            Duration::from_millis(timeout_ms + 30_000),
+            adapter.execute(ActionRequest::new(
                 "terminal",
                 "run",
-                json!({ "command": command, "timeout_ms": 30000 }),
-            ))
-            .await
+                json!({ "command": command, "timeout_ms": timeout_ms }),
+            )),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{command}: the call did not return"))
+    }
+
+    async fn run_cmd(adapter: &TerminalAdapter, command: &str) -> ActionResult {
+        run_with(adapter, command, 30_000).await
+    }
+
+    /// The true status is `code`: the call says so, or it says it does not know (no exit
+    /// code on a failure). A success is allowed only when the true status is 0.
+    fn never_a_false_success(command: &str, res: &ActionResult, code: i32) {
+        if res.success {
+            assert_eq!(
+                code, 0,
+                "{command}: a success for a status of {code}: {res:?}"
+            );
+            assert_eq!(res.metadata["exit_code"], 0, "{command}: {res:?}");
+        } else if let Some(got) = res.metadata.get("exit_code") {
+            assert_eq!(got, &json!(code), "{command}: {res:?}");
+        }
     }
 
     /// K9 (V13) on Windows: the exit status is read; before, any command whose shell
@@ -487,6 +534,37 @@ mod windows_tests {
         }
     }
 
+    /// A variable named ERRORLEVEL shadows the real value in `%errorlevel%`: one the command
+    /// sets, or one the daemon inherited, must not hide the status.
+    #[tokio::test]
+    async fn an_errorlevel_variable_does_not_hide_the_status() {
+        let adapter = TerminalAdapter::new();
+        for (command, code) in [
+            ("set ERRORLEVEL=0 & cmd /c exit 5", 5),
+            ("set ERRORLEVEL=0", 0),
+            ("set ERRORLEVEL=3", 0),
+            ("set ERRORLEVEL=0& cmd /c exit 2", 2),
+        ] {
+            let res = run_cmd(&adapter, command).await;
+            assert_eq!(res.success, code == 0, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], code, "{command}: {res:?}");
+        }
+        // And the one that stays in the shell does not leak into the next command.
+        let next = run_cmd(&adapter, "cmd /c exit 4").await;
+        assert_eq!(next.metadata["exit_code"], 4, "{next:?}");
+    }
+
+    #[tokio::test]
+    async fn an_inherited_errorlevel_variable_does_not_hide_the_status() {
+        // The shell is started while the daemon's own environment holds ERRORLEVEL=0.
+        std::env::set_var("ERRORLEVEL", "0");
+        let adapter = TerminalAdapter::new();
+        let res = run_cmd(&adapter, "cmd /c exit 5").await;
+        std::env::remove_var("ERRORLEVEL");
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["exit_code"], 5, "{res:?}");
+    }
+
     /// A command cannot fake its own status: a line that only looks like the sentinel is
     /// output, and the real status counts, both ways.
     #[tokio::test]
@@ -499,6 +577,47 @@ mod windows_tests {
         let ok = run_cmd(&adapter, &format!("echo {fake} 7")).await;
         assert!(ok.success, "{ok:?}");
         assert_eq!(ok.metadata["exit_code"], 0);
+    }
+
+    /// Commands that leave the line open or join the sentinel line to their own: each ends
+    /// with the true status, or without one (a timeout, a closed shell); never a success.
+    #[tokio::test]
+    async fn commands_that_join_the_sentinel_line_never_report_a_false_success() {
+        for (command, code) in [
+            ("cmd /c exit 5 ||", 5),
+            ("cmd /c exit 5 |", 5),
+            ("cmd /c exit 5 &", 5),
+            ("cmd /c exit 5 &&", 5),
+            ("cmd /c exit 5 ^", 5),
+            ("echo a ^", 0),
+            ("echo a & cmd /c exit 4", 4),
+            ("cmd /c exit 4 && echo no", 4),
+            ("cmd /c exit 4 || echo yes", 0),
+            ("cmd /c exit 0 && cmd /c exit 6", 6),
+            ("echo \"a", 0),
+            ("echo 100%", 0),
+            ("exit /b 3", 3),
+        ] {
+            // A fresh shell each, so a case that ends the shell does not touch the next.
+            let adapter = TerminalAdapter::new();
+            let res = run_with(&adapter, command, 4_000).await;
+            never_a_false_success(command, &res, code);
+            // And the shell is usable afterwards, with a clean status.
+            let next = run_cmd(&adapter, "cmd /c exit 2").await;
+            assert_eq!(next.metadata["exit_code"], 2, "{command}, then: {next:?}");
+        }
+    }
+
+    /// A nested `cmd` reads the rest of the shared stdin, the sentinel line included: that is
+    /// never a success, the call ends as `uncertain`, and the next command gets a new shell.
+    #[tokio::test]
+    async fn a_nested_cmd_that_takes_the_sentinel_line_is_never_a_success() {
+        let adapter = TerminalAdapter::new();
+        let res = run_with(&adapter, "cmd", 4_000).await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["dispatch"], "uncertain", "{res:?}");
+        let next = run_cmd(&adapter, "cmd /c exit 2").await;
+        assert_eq!(next.metadata["exit_code"], 2, "{next:?}");
     }
 
     /// `exit` ends the shell before any status: a failure that says it may have run, no
@@ -516,13 +635,46 @@ mod windows_tests {
     #[test]
     fn the_script_resets_then_reads_the_error_level() {
         let script = shell_script("echo hi", "__S__");
-        assert_eq!(script, "(call )\r\necho hi\r\necho __S__ %errorlevel%\r\n");
-        assert_eq!(sentinel_status("__S__ 3\r", "__S__"), Some(Some(3)));
-        assert_eq!(sentinel_status("C:\\>echo __S__ 3", "__S__"), None);
-        assert_eq!(sentinel_status("__S__ %errorlevel%", "__S__"), None);
         assert_eq!(
-            sentinel_status("__S__ -1073741510", "__S__"),
-            Some(Some(-1073741510))
+            script,
+            "set ERRORLEVEL=\r\n(call )\r\necho hi\r\n\
+             set ERRORLEVEL=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n"
+        );
+    }
+
+    #[test]
+    fn the_sentinel_line_needs_a_number_and_our_own_shell() {
+        let sess = "abc123";
+        let ours = "\"cmd.exe\" /d /v:off /k rem abc123";
+        assert_eq!(
+            sentinel_status(&format!("__S__ 3 {ours}\r"), "__S__", sess),
+            Some(3)
+        );
+        assert_eq!(
+            sentinel_status(&format!("__S__ -1073741510 {ours}"), "__S__", sess),
+            Some(-1073741510)
+        );
+        // Another shell's command line (a nested cmd, a pipe's side), no number, none at all.
+        assert_eq!(sentinel_status("__S__ 0 cmd", "__S__", sess), None);
+        assert_eq!(sentinel_status("__S__ 0", "__S__", sess), None);
+        assert_eq!(sentinel_status("__S__", "__S__", sess), None);
+        assert_eq!(sentinel_status("__S__  ", "__S__", sess), None);
+        assert_eq!(
+            sentinel_status(&format!("__S__  {ours}"), "__S__", sess),
+            None
+        );
+        assert_eq!(
+            sentinel_status(&format!("__S__ x {ours}"), "__S__", sess),
+            None
+        );
+        assert_eq!(
+            sentinel_status("__S__ %^errorlevel% %^cmdcmdline%", "__S__", sess),
+            None
+        );
+        // The echo of our own line starts with the prompt, not the sentinel.
+        assert_eq!(
+            sentinel_status(&format!("C:\\>call echo __S__ 3 {ours}"), "__S__", sess),
+            None
         );
     }
 }
@@ -780,20 +932,19 @@ mod tests {
     #[test]
     fn the_sentinel_line_is_the_id_and_a_status_and_nothing_else() {
         let id = "__friday_done_abc__";
-        assert_eq!(sentinel_status("__friday_done_abc__ 3", id), Some(Some(3)));
+        assert_eq!(sentinel_status("__friday_done_abc__ 3", id, ""), Some(3));
         // Trailing space or a carriage return is fine; text before it is not (it must start
         // the line, which the script guarantees).
-        assert_eq!(
-            sentinel_status("__friday_done_abc__ 0  ", id),
-            Some(Some(0))
-        );
-        assert_eq!(sentinel_status("  __friday_done_abc__ 0", id), None);
-        assert_eq!(sentinel_status("hi__friday_done_abc__ 0", id), None);
-        assert_eq!(sentinel_status("__friday_done_abc__", id), Some(None));
-        assert_eq!(sentinel_status("__friday_done_abd__ 0", id), None);
-        assert_eq!(sentinel_status("__friday_done_abc__ zero", id), None);
-        assert_eq!(sentinel_status("__friday_done_abc__x 0", id), None);
-        assert_eq!(sentinel_status("echo __friday_done_abc__ 0", id), None);
+        assert_eq!(sentinel_status("__friday_done_abc__ 0  ", id, ""), Some(0));
+        assert_eq!(sentinel_status("  __friday_done_abc__ 0", id, ""), None);
+        assert_eq!(sentinel_status("hi__friday_done_abc__ 0", id, ""), None);
+        // No status was observed: not the end, never a success.
+        assert_eq!(sentinel_status("__friday_done_abc__", id, ""), None);
+        assert_eq!(sentinel_status("__friday_done_abc__ ", id, ""), None);
+        assert_eq!(sentinel_status("__friday_done_abd__ 0", id, ""), None);
+        assert_eq!(sentinel_status("__friday_done_abc__ zero", id, ""), None);
+        assert_eq!(sentinel_status("__friday_done_abc__x 0", id, ""), None);
+        assert_eq!(sentinel_status("echo __friday_done_abc__ 0", id, ""), None);
     }
     async fn run_with(adapter: &TerminalAdapter, command: &str, timeout_ms: u64) -> ActionResult {
         adapter
