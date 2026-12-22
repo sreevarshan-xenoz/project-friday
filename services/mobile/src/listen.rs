@@ -1145,6 +1145,9 @@ extern "C" fn on_stop(_: libc::c_int) {
 /// The exit code of `listen record` when the key came up before a single
 /// frame came in: a tap, nothing is written (the same as `listen hold`'s).
 pub const EXIT_TAP: u8 = 5;
+/// `listen record`: its press was cancelled (a cancel mark, or its folder gone):
+/// nothing is kept.
+pub const EXIT_CANCEL: u8 = 6;
 
 /// Hold to talk on Linux: records the microphone (`pw-record` through a pipe,
 /// the same frames and the same lost-audio check as the wake and answer
@@ -1162,8 +1165,12 @@ pub const EXIT_TAP: u8 = 5;
 /// half a second to tell a late read from a loss. `check` off (voice typing,
 /// which types what was heard in front of you, even when the recorder dies
 /// part way) skips it. Exit 0 with the file, 7 missed, 5 when no frame came
-/// before the release (a tap), 4 when `pw-record` could not be started or gave
-/// nothing.
+/// before the release (a tap), 6 when the press was cancelled, 4 when
+/// `pw-record` could not be started or gave nothing. The press is the folder
+/// of `stop_flag`: it is looked at on every frame (and every 200 ms when none
+/// comes), so a release or a cancel is seen whether or not the signal came:
+/// the stop flag is a release, a `cancel` mark in the folder, or the folder
+/// gone, is a cancel (nothing kept, `pw-record` ended).
 #[cfg(unix)]
 pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&str>) -> u8 {
     let mut fds = [0 as libc::c_int; 2];
@@ -1176,17 +1183,24 @@ pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&s
     unsafe {
         libc::signal(libc::SIGUSR1, on_stop as *const () as libc::sighandler_t);
     }
+    // The press is looked at on every frame, not only when the signal comes:
+    // the signal only makes the stop quicker, so one that was never sent, or
+    // came too early, costs at most a frame.
+    let watch = stop_flag.map(PressWatch::new);
     // A release before the handler was in place was ignored (the caller starts
     // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
-    if stop_flag.is_some_and(|f| Path::new(f).exists()) {
-        return EXIT_TAP;
+    match watch.as_ref().map(PressWatch::state) {
+        Some(PressState::Cancelled) => return EXIT_CANCEL,
+        Some(PressState::Stopped) => return EXIT_TAP,
+        _ => {}
     }
     let mut cmd = recorder();
     cmd.arg("-");
-    let Ok(feed) = PipeFeed::spawn(cmd, Some(fds[0])) else {
+    let Ok(mut feed) = PipeFeed::spawn(cmd, Some(fds[0])) else {
         eprintln!("friday-ctl: couldn't start pw-record");
         return 4;
     };
+    feed.watch = watch;
     let feed = std::rc::Rc::new(std::cell::RefCell::new(feed));
     let (frames, gaps) = watched_at(pipe_source(&feed));
     let max = max_secs * RATE;
@@ -1196,6 +1210,9 @@ pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&s
         if samples.len() >= max {
             break;
         }
+    }
+    if feed.borrow().cancelled {
+        return EXIT_CANCEL;
     }
     let stopped = feed.borrow().stopped;
     if !stopped && samples.len() < max {
@@ -1670,6 +1687,52 @@ fn recorder() -> std::process::Command {
 /// how long a read may wait (see [`Source`]): `poll` on the pipe, so the wait
 /// is the kernel's, with no thread or timer of its own.
 #[cfg(unix)]
+enum PressState {
+    Held,
+    Stopped,
+    Cancelled,
+}
+
+/// A hold's press folder, looked at while the microphone is open: its stop
+/// flag (the key came up), its cancel mark or its absence (cancelled).
+#[cfg(unix)]
+struct PressWatch {
+    dir: std::path::PathBuf,
+    stop: std::path::PathBuf,
+    cancel: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl PressWatch {
+    fn new(stop_flag: &str) -> Self {
+        let stop = std::path::PathBuf::from(stop_flag);
+        let dir = match stop.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => std::path::PathBuf::from("."),
+        };
+        PressWatch {
+            cancel: dir.join("cancel"),
+            dir,
+            stop,
+        }
+    }
+
+    fn state(&self) -> PressState {
+        if !self.dir.is_dir() || self.cancel.exists() {
+            PressState::Cancelled
+        } else if self.stop.exists() {
+            PressState::Stopped
+        } else {
+            PressState::Held
+        }
+    }
+}
+
+/// How long a wait on the pipe may last while a press is watched.
+#[cfg(unix)]
+const WATCH_MS: libc::c_int = 200;
+
+#[cfg(unix)]
 struct PipeFeed {
     child: std::process::Child,
     out: std::process::ChildStdout,
@@ -1679,6 +1742,10 @@ struct PipeFeed {
     stop: Option<std::os::fd::RawFd>,
     stopped: bool,
     ended: bool,
+    /// The press this recording belongs to, if any (a hold).
+    watch: Option<PressWatch>,
+    /// The press was cancelled: nothing of this is kept.
+    cancelled: bool,
 }
 
 #[cfg(unix)]
@@ -1708,6 +1775,8 @@ impl PipeFeed {
             stop,
             stopped: false,
             ended: false,
+            watch: None,
+            cancelled: false,
         })
     }
 
@@ -1716,6 +1785,23 @@ impl PipeFeed {
     fn pull(&mut self, deadline: Option<f64>) -> Pull {
         use std::os::fd::AsRawFd;
         loop {
+            if !self.stopped && !self.cancelled {
+                match self.watch.as_ref().map(PressWatch::state) {
+                    Some(PressState::Cancelled) => {
+                        self.cancelled = true;
+                        self.ended = true;
+                        self.buf.clear();
+                        return Pull::Nothing;
+                    }
+                    // What the pipe holds is still read (and counted) by the caller.
+                    Some(PressState::Stopped) => {
+                        self.stopped = true;
+                        self.stop = None;
+                        return Pull::Nothing;
+                    }
+                    _ => {}
+                }
+            }
             if self.buf.len() >= FRAME * 2 {
                 let frame = self
                     .buf
@@ -1729,11 +1815,17 @@ impl PipeFeed {
             if self.ended {
                 return Pull::Nothing;
             }
-            let wait_ms = match deadline {
+            let mut wait_ms = match deadline {
                 None => -1,
                 Some(d) => ((d - friday_sensors::gap::clock_secs()).max(0.0) * 1000.0).ceil()
                     as libc::c_int,
             };
+            // A watched press is looked at again when nothing comes, so a
+            // silent stalled stream cannot keep the microphone open.
+            let watched = self.watch.is_some() && !self.stopped && !self.cancelled;
+            if watched && !(0..=WATCH_MS).contains(&wait_ms) {
+                wait_ms = WATCH_MS;
+            }
             let mut fds = [
                 libc::pollfd {
                     fd: self.out.as_raw_fd(),
@@ -1756,6 +1848,9 @@ impl PipeFeed {
                 return Pull::Nothing;
             }
             if n == 0 {
+                if watched && deadline.is_none_or(|d| friday_sensors::gap::clock_secs() < d) {
+                    continue;
+                }
                 return Pull::Nothing;
             }
             // Data first: what is in the pipe when the stop comes is read (and
@@ -3230,6 +3325,27 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             assert!(matches!(f.pull(Some(0.0)), Pull::Frame(..)), "frame {k}");
         }
         assert!(matches!(f.pull(Some(0.0)), Pull::Nothing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_press_is_held_stopped_or_cancelled_by_its_folder() {
+        let dir = std::env::temp_dir().join(format!("friday-press-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = PressWatch::new(dir.join("stop").to_str().unwrap());
+        assert!(matches!(w.state(), PressState::Held));
+        std::fs::write(dir.join("stop"), "").unwrap();
+        assert!(matches!(w.state(), PressState::Stopped));
+        std::fs::write(dir.join("cancel"), "").unwrap();
+        assert!(
+            matches!(w.state(), PressState::Cancelled),
+            "cancel beats stop"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            matches!(w.state(), PressState::Cancelled),
+            "no folder is a cancel"
+        );
     }
 
     #[cfg(unix)]
