@@ -4836,7 +4836,7 @@ impl GoalRunner {
         tokio::spawn(async move {
             let seen = watch
                 .wait(
-                    crate::launch_seen::BOUND,
+                    crate::launch_seen::bound(),
                     &end,
                     crate::find_launch::private_live,
                 )
@@ -4857,8 +4857,14 @@ impl GoalRunner {
                     && !crate::hard_switches::panic_on(&state_dir)
             }) else {
                 crate::timings::observed(&id, None);
+                tracing::info!("launch watch: nothing seen, the answer stays dispatched");
                 return;
             };
+            tracing::info!(
+                "launch watch: {} after {} ms",
+                seen.effect(),
+                after.as_millis()
+            );
             crate::timings::observed(&id, Some(after));
             let mut payload = json!({
                 "id": id,
