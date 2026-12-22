@@ -628,22 +628,24 @@ s15() {
 # 16. offline: the provider cannot be reached (and no hosted one either): the controls and the local
 # commands answer, an ask ends in an honest failure instead of hanging, and the next ask is taken.
 s16() {
-  local t status_ms n
+  local t status_ms n t0 asks=""
   DAEMON_ENV=(LLAMACPP_BASE_URL=http://127.0.0.1:1/v1); up s16
   for n in 1 2; do
     admit "What does the Rust error E0308 mean? (ask $n)"
+    t0=$(now_ms)
     [[ "$ADM" == running ]] || bad "ask $n was $ADM while offline"
     t=$(now_ms); ctl system-info >"$P/info.out" 2>&1 || bad "system-info failed offline"
     status_ms=$(($(now_ms) - t)); need_lt "offline: status" "$status_ms" "$BOUND_MS"
     local_cmd "what time is it" || bad "offline: 'what time is it' was not answered locally"
     need_lt "offline: a local command" "$LOCAL_MS" "$BOUND_MS"
     wait_until 30 ended "$RID" || bad "ask $n never ended"
+    asks+=" $(($(now_ms) - t0))"
     st_is '.last_goal.outcome' failed || bad "ask $n ended $(st '.last_goal.outcome'), not an honest failure"
     [[ -n "$(st '.last_goal.error // empty')" ]] || bad "ask $n failed without saying why"
   done
   t=$(now_ms); ctl cancel >"$P/cancel.out" 2>&1; need_lt "offline: cancel with nothing running" $(($(now_ms) - t)) "$BOUND_MS"
   grep -q 'no goal is running' "$P/cancel.out" || bad "cancel with nothing running said: $(head -c 100 "$P/cancel.out")"
-  DETAIL="status $status_ms ms, local command $LOCAL_MS ms, 2 asks failed honestly: $(st '.last_goal.error' | cut -c1-40)"
+  DETAIL="status $status_ms ms, local command $LOCAL_MS ms, 2 asks failed honestly (ms to the failure:$asks): $(st '.last_goal.error' | cut -c1-40)"
 }
 
 # ---- main ---------------------------------------------------------------------------------

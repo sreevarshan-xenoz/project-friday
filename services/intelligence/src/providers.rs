@@ -3215,7 +3215,8 @@ impl InferenceFabric {
     ) -> Vec<(ModelInfo, &'a dyn Provider)> {
         let now = self.now();
         // Index 0: hosted, 1: local.
-        let mut best: [Option<(Instant, u64, ModelInfo, &'a dyn Provider)>; 2] = [None, None];
+        type Soonest<'p> = Option<(Instant, u64, ModelInfo, &'p dyn Provider)>;
+        let mut best: [Soonest<'a>; 2] = [None, None];
         {
             let circuit_guard = self.circuits.lock().unwrap();
             for (model, prov) in eligible {
@@ -5450,9 +5451,9 @@ pub async fn with_ask_reach<F: std::future::Future>(f: F) -> F::Output {
 
 /// The candidates minus the providers this ask found unreachable, and, when
 /// that left none, the error to end with.
-fn drop_unreachable<'a>(
-    candidates: Vec<(ModelInfo, &'a dyn Provider)>,
-) -> (Vec<(ModelInfo, &'a dyn Provider)>, Option<String>) {
+fn drop_unreachable(
+    candidates: Vec<(ModelInfo, &dyn Provider)>,
+) -> (Vec<(ModelInfo, &dyn Provider)>, Option<String>) {
     let known = ASK_REACH
         .try_with(|r| {
             let r = r.lock().unwrap();
@@ -7101,6 +7102,16 @@ impl InferenceFabric {
                 continue;
             }
             if fast_fail_chain_on() && !self.allow_provider_request(provider.name()) {
+                continue;
+            }
+            // Another model of a provider that could not be connected to a moment ago
+            // is at the same address: nothing to try.
+            if fast_fail_chain_on()
+                && decision
+                    .failures
+                    .iter()
+                    .any(|f| f.provider == provider.name() && not_connected(&f.error))
+            {
                 continue;
             }
             if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl) {

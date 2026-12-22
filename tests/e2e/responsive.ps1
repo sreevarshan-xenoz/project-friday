@@ -1094,8 +1094,10 @@ function S15 {
 function S16 {
     if (-not (Up 's16' '' @{ LLAMACPP_BASE_URL = 'http://127.0.0.1:1/v1' })) { return }
     $statusMs = 0
+    $asks = @()
     foreach ($n in 1..2) {
         Admit "What does the Rust error E0308 mean? (ask $n)"
+        $askWatch = [Diagnostics.Stopwatch]::StartNew()
         if ($script:Adm -ne 'running') { Bad "ask $n was $($script:Adm) while offline" }
         $rid = $script:Rid
         $r = Ctl @('system-info')
@@ -1103,6 +1105,7 @@ function S16 {
         $statusMs = $r.Ms
         Need-Lt 'offline: status' $statusMs $BOUND_MS
         if (-not (Wait-Until 30 { Ended $rid })) { Bad "ask $n never ended" }
+        $asks += [int]$askWatch.ElapsedMilliseconds
         if ((St 'last_goal.outcome') -ne 'failed') { Bad "ask $n ended $(St 'last_goal.outcome'), not an honest failure" }
         if (-not (St 'last_goal.error')) { Bad "ask $n failed without saying why" }
     }
@@ -1110,7 +1113,7 @@ function S16 {
     Need-Lt 'offline: cancel with nothing running' $r.Ms $BOUND_MS
     if ("$($r.Out) $($r.Err)" -notmatch 'no goal is running') { Bad "cancel with nothing running said: $(("$($r.Out) $($r.Err)").Trim())" }
     $why = [string](St 'last_goal.error'); if ($why.Length -gt 40) { $why = $why.Substring(0, 40) }
-    $script:Detail = "status $statusMs ms, 2 asks failed honestly: $why; local command: not tested here (scenario 3)"
+    $script:Detail = "status $statusMs ms, 2 asks failed honestly (ms to the failure: $($asks -join ' ')): $why; local command: not tested here (scenario 3)"
 }
 
 # ---- main ---------------------------------------------------------------------------------

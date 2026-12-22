@@ -324,3 +324,41 @@ async fn open_circuits_do_not_hide_a_provider_that_is_back() {
     let got = with_ask_reach(net.step()).await;
     assert_eq!(got.as_deref(), Ok("an answer"), "{got:?}");
 }
+
+/// A second model of a provider that could not be connected to is at the same
+/// address: it is not tried; one that answered badly has its other models tried.
+#[tokio::test]
+async fn another_model_of_an_unreachable_provider_is_not_tried() {
+    let _env = features_off_for_test(None);
+    let mut net = Net::new(&["opencode", "kilo"], Answer::NoConnection);
+    for (i, provider) in ["opencode", "kilo"].into_iter().enumerate() {
+        net.fabric.register_model(ModelInfo {
+            id: format!("second{i}"),
+            family: format!("second{i}"),
+            provider: provider.to_string(),
+            latency_ms: 90 + i as u64,
+            reliability: 1.0,
+            capabilities: vec![],
+            max_context: 4096,
+            tier: None,
+        });
+    }
+    let err = net.step().await.unwrap_err();
+    assert!(err.starts_with("All candidates failed (2 tried)"), "{err}");
+    assert_eq!(net.attempts(), vec![1, 1]);
+
+    // One that answered badly: its other model is still tried.
+    let mut bad = Net::new(&["opencode"], Answer::HttpError);
+    bad.fabric.register_model(ModelInfo {
+        id: "second".to_string(),
+        family: "second".to_string(),
+        provider: "opencode".to_string(),
+        latency_ms: 90,
+        reliability: 1.0,
+        capabilities: vec![],
+        max_context: 4096,
+        tier: None,
+    });
+    let _ = bad.step().await;
+    assert_eq!(bad.attempts(), vec![2]);
+}
