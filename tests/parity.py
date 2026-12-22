@@ -98,8 +98,9 @@ surfaces = [
         'Audio-gap safety (audio lost mid-sentence: nothing asked, "I missed part of that.")',
         "wake, spoken answer, talk-over and hold to talk; `tests/e2e/audio-gap.sh` (a fake "
         "microphone that stalls 3 s), gating in CI",
-        "hold, wake, spoken answer and the daemon's mic sensor, same detector (timing against "
-        "the sample count; unit tests only); never run on a real WASAPI device: the hardware pass",
+        "hold, wake, spoken answer (exit code 7, the tray shows the notice) and the daemon's mic "
+        "sensor, same detector (timing against the sample count; unit tests only); never run on "
+        "a real WASAPI device or through the real tray: the hardware pass",
     ),
     (
         "Terminal command reports its exit status",

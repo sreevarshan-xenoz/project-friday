@@ -91,18 +91,23 @@ radio, second monitor, sleep, Bluetooth, GPU.
       run by voice.)
 - [ ] Audio-gap safety (I6; no audio recorded or kept): in a terminal run
       `friday-ctl listen captions --mic` (call notes use the same detector), and while it runs
-      freeze the machine for about 3 s partway through a sentence (a build
-      with every core busy, or suspend and resume the compositor's terminal);
-      the notes file gets an "[audio was lost here]" line before that
-      sentence, and a normal one gets none. Then `friday wake on` and say
-      "Hey Friday, what time is it" with the same stall in the middle: nothing is asked and
-      a notice says "I missed part of that."; once without the stall: it answers.
+      freeze the machine for about 3 s partway through a sentence (a build with every core busy
+      freezes the reader, not the capture: that is a late read and must NOT mark; for lost audio
+      suspend and resume the machine, or stop the PipeWire graph for 3 s); the notes file gets an
+      "[audio was lost here]" line before that sentence, and a normal one, or one only read late,
+      gets none. Then `friday wake on` and say "Hey Friday, what time is it" with the same
+      loss in the middle: nothing is asked and a notice says "I missed part of that."; once
+      without it: it answers. Also say "Hey Friday", then the question after a pause, with the loss
+      in the question.
 - [ ] Hold-to-talk start-up (I6): `pw-record` starts a little after the
-      key and stops a little after the release; the check lets 0.8 s of that
-      pass (`FILE_SLACK_SECS`). Hold Super+Y and speak right away, ten times: the
+      key and stops a little after the release; the check lets 1.5 s of that
+      pass (`FILE_SLACK_SECS`, wide on purpose; the start is stamped when the recorder is
+      launched, not when it has begun). Hold Super+Y and speak right away, ten times: the
       number of times "I missed part of that." appears is the false-note
-      count (it must be 0). Note how late the first word is clipped if it
-      appears (that is a start-up cost, not a loss, if the note stays away).
+      count (it must be 0). With a Bluetooth headset microphone too. Note how late the first
+      word is clipped (a start-up cost, not a loss, if the note stays away) and how long
+      start-up really takes, so the allowance can be cut to it; also look in the hold log for
+      "not checked for lost audio" lines (they carry no words).
 
 ### A4. The shell, the pets and what they notice
 
@@ -377,15 +382,16 @@ from the release page.
 - [ ] A quiet room, hold for three seconds without speaking: nothing is
       asked.
 - [ ] Audio-gap safety (I6, WASAPI; no audio kept): hold Win+Y, speak, and
-      freeze the machine for about 3 s while you speak (a stress tool on every
-      core, or suspend a VM); on release the tray says "I missed part of
-      that. Hold Win+Y and speak again." and nothing is asked. Ten
-      normal holds say it 0 times. Also try `friday wake on` with the same stall: a
-      "note" line shows "I missed part of that." and nothing is asked. The WASAPI buffer
-      holds about 1 s, so a stall shorter than that loses nothing and
-      must not trigger the note (the detector is built from timing
-      alone and never reads the driver's discontinuity flag: unverified on
-      real drivers).
+      freeze the machine for about 3 s while you speak (suspend and resume a VM; a stress tool
+      on every core only delays the reader and must not trigger); on release the tray says
+      "I missed part of that. Hold Win+Y and speak again." and nothing is asked. Ten
+      normal holds say it 0 times. Also: a spoken Run/Cancel and a follow-up with the same loss
+      (the tray shows "I missed part of that." once, the answer is not taken as a yes); and
+      `friday wake on` with the same loss: a "note" line shows "I missed part of that." and
+      nothing is asked. The WASAPI buffer holds about 1 s, so a loss under that is not seen; the
+      detector is built from timing alone and never reads the driver's discontinuity flag, and
+      whether the QueryPerformanceCounter clock counts a sleep is unverified: both are open
+      until this runs on a real driver.
 - [ ] Speak in Hindi, Tamil or Indian English: note what you get.
 - [ ] Spoken answers (Settings, Voice): Linnet speaks an answer; Stop cuts it
       off.
