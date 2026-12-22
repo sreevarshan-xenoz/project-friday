@@ -1231,8 +1231,11 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
     }
 }
 
+/// 100 ms frames of one microphone.
+type Frames = Box<dyn Iterator<Item = Vec<i16>>>;
+
 /// The microphone as 100 ms frames: PipeWire on Linux, WASAPI on Windows.
-fn mic_frames() -> Option<(Box<dyn Iterator<Item = Vec<i16>>>, Gaps)> {
+fn mic_frames() -> Option<(Frames, Gaps)> {
     #[cfg(windows)]
     {
         let mic = friday_sensors::audio::Mic::open()?;
@@ -1244,7 +1247,7 @@ fn mic_frames() -> Option<(Box<dyn Iterator<Item = Vec<i16>>>, Gaps)> {
             buf.extend(mic.read()?);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }));
-        Some((Box::new(frames), gaps))
+        Some((Box::new(frames) as Frames, gaps))
     }
     #[cfg(not(windows))]
     {
@@ -1252,7 +1255,7 @@ fn mic_frames() -> Option<(Box<dyn Iterator<Item = Vec<i16>>>, Gaps)> {
         // is taken out of it.
         frames_from(talk_over_on().then_some(ECHO_SOURCE))
             .ok()
-            .map(|(f, g)| (Box::new(f) as Box<dyn Iterator<Item = Vec<i16>>>, g))
+            .map(|(f, g)| (Box::new(f) as Frames, g))
     }
 }
 
