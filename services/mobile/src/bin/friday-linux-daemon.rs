@@ -142,6 +142,8 @@ async fn main() {
     friday_mobile::secrets::resolve_env();
     // A call recording left by a crash is deleted (speaker labels, opt-in).
     friday_mobile::meeting_speakers::sweep_on_start();
+    // The timings writer sleeps on its queue; no stage ever has to start it.
+    friday_mobile::timings::start_writer();
     tracing::info!("FRIDAY Linux daemon starting (R5-1-1)");
 
     // Snapshot the running executable identity to detect on-disk binary upgrades (e.g. pacman -Syu).

@@ -107,8 +107,8 @@ if num "$ack" && num "$term" && num "$rel"; then
 else fail "a cancel stage is missing: $ack $term $rel"; fi
 press=$(of press ms)
 num "$press" && ((press < 60000)) && pass "press: the hotkey stamp reached the daemon in $press ms" || fail "press: '$press'"
-bad=$(jq -r --arg id "$id" 'select(.goal_id==$id) | keys[] | select(. as $k | ["ts","goal_id","stage","ms","at","screen","selection"] | index($k) | not)' "$T" | sort -u | tr '\n' ' ')
-[[ -z "$bad" ]] && pass "the lines hold only ts, goal_id, stage, ms, at (and the two context booleans)" || fail "unexpected fields: $bad"
+bad=$(jq -r 'keys[] | select(. as $k | ["ts","goal_id","stage","ms","at","screen","selection"] | index($k) | not)' "$T" | sort -u | tr '\n' ' ')
+[[ -z "$bad" ]] && pass "every line holds only ts, goal_id, stage, ms, at (and the two context booleans)" || fail "unexpected fields: $bad"
 if grep -q "E0308" "$T"; then fail "the question's text is in timings.jsonl"; else pass "no question text in timings.jsonl"; fi
 stop
 
@@ -123,6 +123,8 @@ echo "private mode (the marker is written after the daemon started)"
 start private
 printf 'FRIDAY_PRIVATE=1\n' >"$P/config/friday/friday.env"
 held_ask || exit 1
+# The ask ended (cancelled) while the marker was there: it left no line at all.
+[[ ! -s "$T" ]] && pass "the private ask wrote no line (marker still present)" || fail "private mode left $(wc -l <"$T") lines before the marker was removed"
 rm -f "$P/config/friday/friday.env"
 # A positive barrier: the writer is in order, so once a later ask outside private mode has its
 # line, a line from the private ask would be there too.

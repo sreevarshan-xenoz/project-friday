@@ -915,9 +915,13 @@ where
             }
         }
 
-        if !self.provider.is_private() {
+        // Ended on every way out of this read (it has many), not only the one that sends.
+        let _screen_timer = if !self.provider.is_private() {
             crate::timings::start("screen");
-        }
+            Some(crate::timings::ScreenTimer)
+        } else {
+            None
+        };
         // Every host and client gets this, not only FRIDAY's own CLI: a
         // private window is neither read nor captured, nor is an area that
         // covers it (or might: its place unknown).

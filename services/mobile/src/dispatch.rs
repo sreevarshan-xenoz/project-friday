@@ -285,6 +285,10 @@ impl DispatchGate {
         let mut table = self.requests.lock();
         if !self.abort.load(Ordering::SeqCst) {
             table.unmark_dispatched(&ticket.id, ticket.generation);
+            // Nothing is counted as sent any more: `dispatch` must not show this call.
+            if !table.dispatched(&ticket.id) {
+                crate::timings::undispatched(&ticket.id);
+            }
         }
     }
 

@@ -5917,6 +5917,7 @@ impl GoalRunner {
             // The work has ended at its boundary; a call still running holds the rest.
             crate::timings::since_cancel(&id, "termination");
             if terminating {
+                crate::timings::release_pending(&id);
                 self.report_release(&id);
             } else {
                 crate::timings::since_cancel(&id, "release");

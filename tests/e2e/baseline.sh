@@ -152,8 +152,12 @@ for stage in investigation answer; do
     put "cancel_after_hold_$stage.goal_ended_ms" "$ended"
     put "cancel_after_hold_$stage.last_outcome" "$(jq -r '.last_goal.outcome // "none"' "$P/state.json" 2>/dev/null)"
     # The daemon's own stages of that cancel, from the cancel's arrival (ms).
-    sleep 0.3
-    held=$("${ctl[@]}" timeout 60 "$CTL_BIN" timings 2>&1 || true)
+    # the release line follows the goal's end by a moment: a bounded wait for it
+    for _ in $(seq 100); do
+      held=$("${ctl[@]}" timeout 60 "$CTL_BIN" timings 2>&1 || true)
+      grep -q "cancel, everything released" <<<"$held" && break
+      sleep 0.05
+    done
     for pair in "cancel acknowledged:cancel_ack" "cancel, work ended:termination" "cancel, everything released:release"; do
       read -r a _ < <(contract_ms "${pair%%:*}" "$held") || true
       put "cancel_after_hold_$stage.stage_${pair##*:}_ms" "${a:-unknown}"

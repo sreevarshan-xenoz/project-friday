@@ -17,15 +17,22 @@
 //! Only monotonic clocks make a duration (`ts` is for choosing days); no line
 //! holds any text (the provider's name is in a hedge stage's label).
 //!
-//! Cost: only an ask that began while `ask-timings` was on (and not private) is
-//! tracked, and while nothing is tracked every entry point is one atomic load.
-//! The switch is a file, looked at at most every 2 s: turning it off stops new
-//! asks being recorded within about 2 s, and an ask already tracked finishes.
-//! Nothing here does file IO on the caller's thread: lines go to one writer
-//! thread (it waits on a channel; no timer), which drops them in private mode.
+//! Cost, exactly: only an ask that began while `ask-timings` was on (and not private) is
+//! tracked, and while nothing is tracked a later stage is one atomic load. Starting to
+//! track an ask (`begin_at`, `start`, `record_context_flags`) looks at the switch, a file
+//! read at most every 2 s with no lock held across it, and at the private marker (an open and
+//! an fstat of `friday.env`, cached by `find_launch`); a stage of a tracked ask looks at the
+//! marker too. Those few microseconds are on the caller's thread (the technical-debt register,
+//! TD-19, has the figures); the append and the rotation of the file never are: lines are queued
+//! (bounded, never waiting) to one writer thread that the daemon starts at startup and that
+//! sleeps on the queue (no timer). It is best-effort: a full queue drops the line (counted,
+//! and shown by `friday-ctl timings`), and up to 256 queued lines are lost at exit.
+//! Turning the switch off stops new asks being recorded within about 2 s; an ask already
+//! tracked finishes. In private mode every entry point does nothing and a line is checked
+//! again before it is queued and before it is written.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -41,6 +48,8 @@ struct Ask {
     dispatched: Option<Instant>,
     /// A cancel for it was accepted.
     cancelled: Option<Instant>,
+    /// Its cancel ended with a call still running: a `release` line will follow.
+    release_pending: bool,
 }
 
 impl Ask {
@@ -50,6 +59,7 @@ impl Ask {
             started: at,
             dispatched: None,
             cancelled: None,
+            release_pending: false,
         }
     }
 }
@@ -67,13 +77,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn tracking() -> bool {
-    TRACKED.load(Ordering::Relaxed) > 0
+    TRACKED.load(Ordering::Acquire) > 0
+}
+
+/// The one guard of a stage of a tracked ask: something is tracked and it is not private mode
+/// (the marker `friday private on` writes counts at once). In private mode nothing is changed
+/// and nothing is queued.
+fn live() -> bool {
+    tracking() && !private()
 }
 
 fn insert(key: &str, ask: Ask) {
     let mut open = lock(&OPEN);
     admit(&mut open, key, ask);
-    TRACKED.store(open.len(), Ordering::Relaxed);
+    TRACKED.store(open.len(), Ordering::Release);
 }
 
 /// Adds `ask`, first dropping what is older than [`KEPT`] and, if the map is full, the oldest.
@@ -94,7 +111,7 @@ fn admit(open: &mut HashMap<String, Ask>, key: &str, ask: Ask) {
 fn remove(key: &str) -> Option<Ask> {
     let mut open = lock(&OPEN);
     let ask = open.remove(key);
-    TRACKED.store(open.len(), Ordering::Relaxed);
+    TRACKED.store(open.len(), Ordering::Release);
     ask
 }
 
@@ -105,14 +122,14 @@ static SWITCH: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 /// Whether `ask-timings` is on, from the last look at the switch if that was just now.
 fn enabled() -> bool {
-    let mut seen = lock(&SWITCH);
-    if let Some((at, on)) = *seen {
+    if let Some((at, on)) = *lock(&SWITCH) {
         if at.elapsed() < SWITCH_TTL {
             return on;
         }
     }
+    // The file is read with no lock held (two callers may both read it: the same answer).
     let on = crate::features::on("ask-timings");
-    *seen = Some((Instant::now(), on));
+    *lock(&SWITCH) = Some((Instant::now(), on));
     on
 }
 
@@ -136,7 +153,8 @@ pub fn start(key: &str) {
     let now = Instant::now();
     if tracking() {
         if let Some(ask) = lock(&OPEN).get_mut(key) {
-            // The ask was seen at the door already: its goal starts now.
+            // The ask was seen at the door already: its goal starts now (in private mode the
+            // runner has just forgotten it, so this stays harmless).
             ask.started = now;
             return;
         }
@@ -162,22 +180,39 @@ pub fn forget(id: &str) {
     }
 }
 
-/// `id` ended without a cancel waiting on it: it is done with.
+/// `id` ended: it is done with (unless its cancel left a call running, whose release follows).
 pub fn finish(id: &str) {
     if !tracking() {
         return;
     }
     let mut open = lock(&OPEN);
-    // A cancelled ask stays until its release is recorded.
-    if open.get(id).is_some_and(|a| a.cancelled.is_none()) {
+    // An ask with a call still running after its cancel stays until its release line.
+    if open.get(id).is_some_and(|a| !a.release_pending) {
         open.remove(id);
-        TRACKED.store(open.len(), Ordering::Relaxed);
+        TRACKED.store(open.len(), Ordering::Release);
+    }
+}
+
+/// The cancelled `id` ended with a call still running: its `release` line follows later.
+pub fn release_pending(id: &str) {
+    if tracking() {
+        if let Some(a) = lock(&OPEN).get_mut(id) {
+            a.release_pending = true;
+        }
+    }
+}
+
+/// Ends the screen capture's timer on every way out of the read that began it.
+pub struct ScreenTimer;
+impl Drop for ScreenTimer {
+    fn drop(&mut self) {
+        forget("screen");
     }
 }
 
 /// `stage` of `id` reached now, measured from when the ask was received.
 pub fn mark(id: &str, stage: &str) {
-    if !tracking() {
+    if !live() {
         return;
     }
     let at = lock(&OPEN).get(id).map(|a| a.received);
@@ -190,7 +225,7 @@ pub fn mark(id: &str, stage: &str) {
 /// How long the hotkey took to reach the daemon: the host said when it fired, in
 /// milliseconds since boot (CLOCK_BOOTTIME, which only goes forward).
 pub fn press(id: &str, press_boot_ms: u64) {
-    if !tracking() || !lock(&OPEN).contains_key(id) {
+    if !live() || !lock(&OPEN).contains_key(id) {
         return;
     }
     if let Some(ms) = press_age_ms(press_boot_ms, boot_ms_now()) {
@@ -225,7 +260,7 @@ pub fn boot_ms_now() -> Option<u64> {
 
 /// What collecting the context for `id` cost.
 pub fn context(id: &str, ms: u64) {
-    if !tracking() {
+    if !live() {
         return;
     }
     let at = lock(&OPEN).get(id).map(|a| a.received.elapsed());
@@ -238,11 +273,22 @@ pub fn context(id: &str, ms: u64) {
 /// inside the request table's lock): [`verified`] says at the end of the cycle whether the
 /// call really was sent, and only then are the `dispatch` and `verification` lines written.
 pub fn dispatched(id: &str) {
-    if !tracking() {
+    if !live() {
         return;
     }
     if let Some(a) = lock(&OPEN).get_mut(id) {
         a.dispatched.get_or_insert_with(Instant::now);
+    }
+}
+
+/// The call that passed the check was taken back (never sent) and no other is counted as
+/// sent: forget the stamp, so a later call that does go out is the one `dispatch` shows.
+/// In memory only: it runs inside the request table's lock.
+pub fn undispatched(id: &str) {
+    if tracking() {
+        if let Some(a) = lock(&OPEN).get_mut(id) {
+            a.dispatched = None;
+        }
     }
 }
 
@@ -252,7 +298,7 @@ pub fn dispatched(id: &str) {
 /// after that dispatch, which is the call's running time and its checking together, not a
 /// check apart. A cycle that ended without a dispatch writes neither.
 pub fn verified(id: &str, still_dispatched: impl FnOnce() -> bool) {
-    if !tracking() {
+    if !live() {
         return;
     }
     let seen = lock(&OPEN).get_mut(id).and_then(|a| {
@@ -273,7 +319,7 @@ pub fn verified(id: &str, still_dispatched: impl FnOnce() -> bool) {
 /// measured. True the first time only, so a repeated cancel is not acknowledged twice. A
 /// stale or unknown one is never passed here. In-memory only: safe inside the table's lock.
 pub fn cancel_received(id: &str) -> bool {
-    if !tracking() {
+    if !live() {
         return false;
     }
     match lock(&OPEN).get_mut(id) {
@@ -301,18 +347,18 @@ pub fn since_cancel(id: &str, stage: &str) {
         });
         if seen.is_some() && stage == "release" {
             open.remove(id);
-            TRACKED.store(open.len(), Ordering::Relaxed);
+            TRACKED.store(open.len(), Ordering::Release);
         }
         seen
     };
-    if let Some((ms, at)) = seen {
+    if let Some((ms, at)) = seen.filter(|_| !private()) {
         record_at(id, stage, ms, Some(at));
     }
 }
 
 /// `stage` took this long since `key` started; `key` stays open.
 pub fn lap(key: &str, stage: &str) {
-    if !tracking() {
+    if !live() {
         return;
     }
     let at = lock(&OPEN).get(key).map(|a| (a.started, a.received));
@@ -338,7 +384,8 @@ pub fn end_for(key: &str, goal_id: Option<&str>, stage: &str) {
     if !tracking() {
         return;
     }
-    if let Some(a) = remove(key) {
+    // The entry goes whatever the mode; a line only outside private mode.
+    if let Some(a) = remove(key).filter(|_| !private()) {
         record_at(
             goal_id.unwrap_or(""),
             stage,
@@ -397,42 +444,105 @@ fn record_at(goal_id: &str, stage: &str, ms: u64, at: Option<u64>) {
     emit(&obj);
 }
 
-/// Every line goes through here, and a line is never written in private mode: a private ask
-/// that began before the daemon saw the marker is dropped at this one point.
-#[cfg(not(test))]
+/// Every line goes through here: checked for private mode again at the queue (a stage's own
+/// guard looked a moment ago) and checked once more by the writer before it writes.
 fn emit(obj: &serde_json::Value) {
-    use std::sync::{mpsc, OnceLock};
-    static WRITER_TX: OnceLock<mpsc::SyncSender<String>> = OnceLock::new();
-    let tx = WRITER_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<String>(256);
-        // One writer thread, started by the first line; it sleeps on the channel. The file
-        // (and the private marker's) IO is on it, never on the caller's thread.
-        let _ = std::thread::Builder::new()
-            .name("timings".into())
-            .spawn(move || {
-                for line in rx {
-                    if !private() {
-                        write_line(&line);
-                    }
-                }
-            });
-        tx
-    });
-    // Full (a stalled disk): the line is dropped, the caller never waits.
-    let _ = tx.try_send(obj.to_string());
+    if !private() {
+        sink(obj);
+    }
 }
 
-// Tests never write to the person's own folder: they read what would have been written.
+/// How many queued lines the writer takes: when it is behind, the rest are dropped, never waited for.
+const QUEUE: usize = 256;
+/// Lines that could not be queued since the writer last said so (it writes a `dropped` line).
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+static WARNED: AtomicBool = AtomicBool::new(false);
+static WRITER_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>> =
+    std::sync::OnceLock::new();
+
+/// Starts the writer thread. The daemon calls it once at startup, so no stage ever spawns
+/// anything on a caller's thread; before that (or if the thread could not start) lines are
+/// dropped and counted.
+pub fn start_writer() {
+    WRITER_TX.get_or_init(|| {
+        spawn_writer(|line: String| {
+            // Written only outside private mode (the marker may have come since it was queued).
+            if private() {
+                return;
+            }
+            let lost = DROPPED.swap(0, Ordering::Relaxed);
+            if lost > 0 {
+                let note = serde_json::json!({
+                    "ts": chrono::Utc::now().timestamp(), "stage": "dropped", "ms": lost,
+                });
+                write_line(&note.to_string());
+            }
+            write_line(&line);
+        })
+    });
+}
+
+/// A writer thread over a bounded queue, calling `sink` for each line in order. It waits on
+/// the queue (no timer). If the thread cannot start the queue is simply closed.
+fn spawn_writer(
+    mut sink: impl FnMut(String) + Send + 'static,
+) -> std::sync::mpsc::SyncSender<String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(QUEUE);
+    let _ = std::thread::Builder::new()
+        .name("timings".into())
+        .spawn(move || {
+            for line in rx {
+                sink(line);
+            }
+        });
+    tx
+}
+
+/// Queues `line` without waiting; false (counted, and said once at debug level, no content)
+/// when the queue is full or the writer is gone.
+fn enqueue(tx: &std::sync::mpsc::SyncSender<String>, line: String) -> bool {
+    match tx.try_send(line) {
+        Ok(()) => true,
+        Err(e) => {
+            note_dropped(matches!(e, std::sync::mpsc::TrySendError::Full(_)));
+            false
+        }
+    }
+}
+
+fn note_dropped(full: bool) {
+    DROPPED.fetch_add(1, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::debug!(
+            "timings: a line was dropped ({}); timings are best-effort",
+            if full {
+                "the queue is full"
+            } else {
+                "the writer is not running"
+            }
+        );
+    }
+}
+
+#[cfg(not(test))]
+fn sink(obj: &serde_json::Value) {
+    match WRITER_TX.get() {
+        Some(tx) => {
+            enqueue(tx, obj.to_string());
+        }
+        None => note_dropped(false),
+    }
+}
+
+// Tests never write to the person's own folder: they read what would have been queued.
 #[cfg(test)]
 thread_local! {
     static WRITTEN: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
-fn emit(obj: &serde_json::Value) {
-    if !private() {
-        WRITTEN.with(|w| w.borrow_mut().push(obj.clone()));
-    }
+fn sink(obj: &serde_json::Value) {
+    WRITTEN.with(|w| w.borrow_mut().push(obj.clone()));
 }
 
 /// One writer at a time: an append never lands in the middle of a rotation, which reads the
@@ -468,8 +578,11 @@ fn write_line_in(p: &std::path::Path, line: &str, rotate_over: u64, keep_lines: 
 
 fn write_private(p: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // A leftover from a crash may have looser permissions, and a mode only applies to a file
+    // that is created here.
+    let _ = std::fs::remove_file(p);
     let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     opts.open(p)?.write_all(bytes)
@@ -508,6 +621,7 @@ const CONTRACT_ROWS: [(&str, &str); 9] = [
 pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
     let mut by: HashMap<String, Vec<u64>> = HashMap::new();
     let (mut hedge_total, mut hedge_second) = (0usize, 0usize);
+    let mut lost = 0u64;
     for line in timings.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -517,7 +631,9 @@ pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
         else {
             continue;
         };
-        if ts >= since {
+        if ts >= since && stage == "dropped" {
+            lost += ms;
+        } else if ts >= since {
             if let Some(rest) = stage.strip_prefix("hedge:") {
                 hedge_total += 1;
                 if rest.starts_with("second:") {
@@ -572,6 +688,11 @@ pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
             "  hedged answers: {hedge_total} (2nd won {hedge_second})"
         ));
     }
+    if lost > 0 {
+        out.push(format!(
+            "  timing lines lost (the queue was full or the writer was gone): {lost}"
+        ));
+    }
     if out.len() == 1 {
         return format!("No asks timed in the last {days} day(s).");
     }
@@ -619,10 +740,27 @@ mod tests {
         lock(&OPEN).contains_key(id)
     }
 
+    /// An ask that was received `ago` ago, with no waiting: the clocks are monotonic
+    /// `Instant`s, so a test moves a moment back instead of sleeping.
+    fn begin_ago(id: &str, ago_ms: u64) {
+        let at = Instant::now() - Duration::from_millis(ago_ms);
+        begin_tracked(id, at);
+    }
+
+    fn move_back(id: &str, which: &str, ms: u64) {
+        let mut open = lock(&OPEN);
+        let a = open.get_mut(id).unwrap();
+        let back = Duration::from_millis(ms);
+        match which {
+            "dispatched" => a.dispatched = a.dispatched.map(|t| t - back),
+            "cancelled" => a.cancelled = a.cancelled.map(|t| t - back),
+            _ => unreachable!(),
+        }
+    }
+
     #[test]
     fn an_ask_is_timed_from_its_start() {
-        begin_tracked("g1", Instant::now());
-        std::thread::sleep(Duration::from_millis(5));
+        begin_ago("g1", 5);
         lap("g1", "first_word");
         end("g1", "answer");
         assert!(!is_open("g1"));
@@ -646,17 +784,14 @@ mod tests {
     #[test]
     fn the_stages_of_an_ask_come_in_order_on_its_own_clock_and_hold_no_text() {
         let id = "t-order";
-        begin_tracked(id, Instant::now());
-        std::thread::sleep(Duration::from_millis(20));
+        begin_ago(id, 40);
         mark(id, "admission");
         context(id, 2);
         start(id);
         mark(id, "feedback");
-        std::thread::sleep(Duration::from_millis(20));
         dispatched(id);
         dispatched(id); // only the first action is a stage
         lap(id, "first_word");
-        std::thread::sleep(Duration::from_millis(20));
         verified(id, || true);
         end(id, "answer");
         let lines = lines_of(id);
@@ -692,12 +827,12 @@ mod tests {
         assert!(chain_at.windows(2).all(|w| w[0] <= w[1]), "{chain_at:?}");
         assert!(at("feedback") <= at("first_word") && at("first_word") <= at("answer"));
         assert!(
-            at("admission") >= 20,
+            at("admission") >= 40,
             "admission is measured from the receipt"
         );
         // From the first action to the end of the cycle: not more than the whole ask.
         let ver = lines.iter().find(|l| l["stage"] == "verification").unwrap();
-        assert!(ms(ver) >= 20 && ms(ver) <= at("answer"));
+        assert!(ms(ver) <= at("answer"));
         // Ids, stage names and milliseconds only.
         for l in &lines {
             for k in l.as_object().unwrap().keys() {
@@ -733,9 +868,9 @@ mod tests {
         start(id);
         assert!(cancel_received(id));
         since_cancel(id, "cancel_ack");
-        std::thread::sleep(Duration::from_millis(20));
+        move_back(id, "cancelled", 20);
         since_cancel(id, "termination");
-        std::thread::sleep(Duration::from_millis(20));
+        move_back(id, "cancelled", 20);
         since_cancel(id, "release");
         let lines = lines_of(id);
         let got: Vec<(&str, u64)> = lines
@@ -759,13 +894,13 @@ mod tests {
         // the table's lock, after the table said Running or Queued). A second accepted
         // cancel of the same request does not restart the clock nor acknowledge again.
         assert!(cancel_received(id), "the first accepted cancel");
-        std::thread::sleep(Duration::from_millis(20));
+        move_back(id, "cancelled", 30);
         assert!(!cancel_received(id), "a repeat is not a new cancel");
         since_cancel(id, "cancel_ack");
         let ack = lines_of(id);
         assert_eq!(ack.len(), 1);
         assert!(
-            ms(&ack[0]) >= 20,
+            ms(&ack[0]) >= 30,
             "measured from the first cancel: {:?}",
             ack[0]
         );
@@ -797,7 +932,10 @@ mod tests {
         dispatched(id);
         lap(id, "first_word");
         verified(id, || true);
-        assert!(cancel_received(id));
+        assert!(
+            !cancel_received(id),
+            "a cancel is not stamped in private mode"
+        );
         since_cancel(id, "cancel_ack");
         since_cancel(id, "termination");
         since_cancel(id, "release");
@@ -832,12 +970,135 @@ mod tests {
         let base = Instant::now();
         begin_tracked("t-fin-a", base);
         begin_tracked("t-fin-b", base);
+        begin_tracked("t-fin-c", base);
         assert!(cancel_received("t-fin-b"));
+        release_pending("t-fin-b"); // a call still running: its release follows
+        assert!(cancel_received("t-fin-c")); // cancelled after the answer: nothing follows
         finish("t-fin-a");
         finish("t-fin-b");
-        assert!(!is_open("t-fin-a") && is_open("t-fin-b"));
+        finish("t-fin-c");
+        assert!(!is_open("t-fin-a") && !is_open("t-fin-c") && is_open("t-fin-b"));
         since_cancel("t-fin-b", "release");
         assert!(!is_open("t-fin-b"));
+    }
+
+    #[test]
+    fn the_dispatch_shown_is_the_call_that_went_out() {
+        let id = "t-undispatch";
+        begin_ago(id, 50);
+        dispatched(id); // action 1 passes the check ...
+        undispatched(id); // ... and is taken back unsent
+        assert!(lock(&OPEN).get(id).unwrap().dispatched.is_none());
+        dispatched(id); // action 2 is the one that goes
+        move_back(id, "dispatched", 25);
+        verified(id, || true);
+        let d = lines_of(id)
+            .into_iter()
+            .find(|l| l["stage"] == "dispatch")
+            .unwrap();
+        assert!(ms(&d) >= 25, "{d}");
+        let v = lines_of(id)
+            .into_iter()
+            .find(|l| l["stage"] == "verification")
+            .unwrap();
+        assert!(ms(&v) >= 25, "what remained after the dispatch: {v}");
+        finish(id);
+    }
+
+    #[test]
+    fn the_writer_queue_keeps_order_drops_without_waiting_and_counts() {
+        use std::sync::{mpsc, Arc, Mutex as StdMutex};
+        // A sink that waits for the gate, so the queue fills.
+        let gate = Arc::new(StdMutex::new(()));
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        let held = gate.lock().unwrap();
+        let g2 = gate.clone();
+        let tx = spawn_writer(move |line| {
+            drop(g2.lock().unwrap());
+            let _ = out_tx.send(line);
+        });
+        let mut dropped = 0;
+        for i in 0..(QUEUE + 50) {
+            if !enqueue(&tx, format!("l{i}")) {
+                dropped += 1;
+            }
+        }
+        // One line may be in the sink's hands, QUEUE are queued: the rest were refused at once.
+        assert!((49..=50).contains(&dropped), "{dropped}");
+        drop(held);
+        let mut got = Vec::new();
+        while got.len() < QUEUE {
+            got.push(
+                out_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the writer drains"),
+            );
+        }
+        let n: Vec<usize> = got.iter().map(|l| l[1..].parse().unwrap()).collect();
+        assert!(n.windows(2).all(|w| w[0] < w[1]), "in order");
+        // A writer that is gone refuses and counts too.
+        let (dead_tx, dead_rx) = mpsc::sync_channel::<String>(1);
+        drop(dead_rx);
+        assert!(!enqueue(&dead_tx, "x".into()));
+        assert!(DROPPED.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn the_report_says_how_many_lines_were_lost() {
+        let t = "{\"ts\":100,\"stage\":\"dropped\",\"ms\":7}\n";
+        let out = report(t, "", 50, 7);
+        assert!(out.contains("lost"), "{out}");
+        assert!(out.contains(": 7"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_loose_leftover_tmp_file_does_not_loosen_the_rotated_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("friday-timings-tmp-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("timings.jsonl");
+        let tmp = p.with_extension("jsonl.tmp");
+        std::fs::write(&tmp, "old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666)).unwrap();
+        for n in 0..40 {
+            write_line_in(
+                &p,
+                &format!("{{\"n\":{n},\"pad\":\"{}\"}}", "x".repeat(60)),
+                1_000,
+                5,
+            );
+        }
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The caller-side cost the technical-debt register (TD-19) quotes: the switch look and
+    /// the private-marker look, per pair. `cargo test -p friday-mobile --lib timings::tests::cost
+    /// -- --nocapture` prints the figures; the bound is loose on purpose.
+    #[test]
+    fn cost_of_the_switch_and_marker_looks_is_microseconds() {
+        let dir =
+            std::env::temp_dir().join(format!("friday-timings-cost-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TEST_CONFIG.with(|c| *c.borrow_mut() = Some(dir.clone()));
+        let per_pair = |n: u32| {
+            let t = Instant::now();
+            for _ in 0..n {
+                std::hint::black_box((enabled(), private()));
+            }
+            t.elapsed().as_nanos() as f64 / f64::from(n) / 1000.0
+        };
+        let absent = per_pair(2000); // no marker file (the normal case)
+                                     // A marker file written just now is read every time (its stamp is too fresh to trust).
+        std::fs::write(dir.join("friday.env"), "FOO=1\n").unwrap();
+        let fresh = per_pair(2000);
+        eprintln!("enabled()+private(): {absent:.1} us with no marker file, {fresh:.1} us with a fresh one");
+        TEST_CONFIG.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(absent < 500.0 && fresh < 500.0, "{absent} {fresh}");
     }
 
     #[cfg(unix)]

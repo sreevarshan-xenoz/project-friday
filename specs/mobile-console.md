@@ -156,7 +156,7 @@ local, never sent anywhere): one line `{ts, goal_id, stage, ms}` per stage, plus
 the daemon got the ask) for the stages on the ask's own clock. Stages: `press`, `admission`,
 `context`, `feedback` (the first acknowledgement a host can show, `goal.started`), `dispatch`
 (the first action the final dispatch check let through), `verification` (from that dispatch to
-the end of the cycle), and, from the moment a cancel arrived, `cancel_ack`, `termination` and
+the end of the cycle), and, from the moment a cancel was accepted, `cancel_ack`, `termination` and
 `release`. Durations are monotonic; `ts` only picks the days. No line has any text (the two
 context booleans `screen` and `selection` aside; a `hedge:first|second:<provider>` stage label
 carries the provider's name, never text). An ask turned away as `busy` has no stages, and
