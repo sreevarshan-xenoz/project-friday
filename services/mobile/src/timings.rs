@@ -10,15 +10,23 @@
 //! id through the stages `press` (the hotkey to the daemon, when the host said
 //! when it fired), `admission`, `context` (what collecting the context cost),
 //! `feedback` (the first acknowledgement a host can show: `goal.started`),
-//! `dispatch` (the first action let through), `verification` (from that
-//! dispatch to the end of the cycle), `cancel_ack`, `termination` and `release`
+//! `dispatch` (the first action let through), `verification` (what remained of
+//! the cycle after that dispatch), `cancel_ack`, `termination` and `release`
 //! (from the cancel). A line is `{ts, goal_id, stage, ms}` and, for the stages
 //! kept on the ask's own clock, `at`: milliseconds since the daemon got the ask.
 //! Only monotonic clocks make a duration (`ts` is for choosing days); no line
-//! holds any text. With `ask-timings` off an ask is not even tracked.
+//! holds any text (the provider's name is in a hedge stage's label).
+//!
+//! Cost: only an ask that began while `ask-timings` was on (and not private) is
+//! tracked, and while nothing is tracked every entry point is one atomic load.
+//! The switch is a file, looked at at most every 2 s: turning it off stops new
+//! asks being recorded within about 2 s, and an ask already tracked finishes.
+//! Nothing here does file IO on the caller's thread: lines go to one writer
+//! thread (it waits on a channel; no timer), which drops them in private mode.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// One timed thing (an ask by its request id, a screen capture) and the moments of it that
@@ -28,9 +36,10 @@ struct Ask {
     received: Instant,
     /// The goal started running (`first_word` and `answer` are measured from here).
     started: Instant,
-    /// The first action the final dispatch check let through.
+    /// The first action the final dispatch check let through (not yet a line: it is only a
+    /// stage if the call turns out to have been sent, which the end of the cycle says).
     dispatched: Option<Instant>,
-    /// A cancel for it arrived.
+    /// A cancel for it was accepted.
     cancelled: Option<Instant>,
 }
 
@@ -46,16 +55,57 @@ impl Ask {
 }
 
 static OPEN: LazyLock<Mutex<HashMap<String, Ask>>> = LazyLock::new(Default::default);
+/// How many are in `OPEN`: zero means every later stage returns without a lock or a hash.
+static TRACKED: AtomicUsize = AtomicUsize::new(0);
+/// A bound on `OPEN`, besides the 10 minutes an ask is kept: the oldest goes first.
+const MAX_TRACKED: usize = 256;
+const KEPT: Duration = Duration::from_secs(600);
 
-/// How long the `ask-timings` answer is reused: the switch is a file, and it is read
-/// about once per ask rather than at every stage (no timer; a change shows from the next
-/// ask after this).
+/// A lock that a panic elsewhere cannot make a panic here.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn tracking() -> bool {
+    TRACKED.load(Ordering::Relaxed) > 0
+}
+
+fn insert(key: &str, ask: Ask) {
+    let mut open = lock(&OPEN);
+    admit(&mut open, key, ask);
+    TRACKED.store(open.len(), Ordering::Relaxed);
+}
+
+/// Adds `ask`, first dropping what is older than [`KEPT`] and, if the map is full, the oldest.
+fn admit(open: &mut HashMap<String, Ask>, key: &str, ask: Ask) {
+    open.retain(|_, a| a.received.elapsed() < KEPT);
+    if open.len() >= MAX_TRACKED {
+        if let Some(oldest) = open
+            .iter()
+            .min_by_key(|(_, a)| a.received)
+            .map(|(k, _)| k.clone())
+        {
+            open.remove(&oldest);
+        }
+    }
+    open.insert(key.to_string(), ask);
+}
+
+fn remove(key: &str) -> Option<Ask> {
+    let mut open = lock(&OPEN);
+    let ask = open.remove(key);
+    TRACKED.store(open.len(), Ordering::Relaxed);
+    ask
+}
+
+/// How long the `ask-timings` answer is reused: the switch is a file, and it is read at most
+/// this often (no timer; a change shows from the next ask after this).
 const SWITCH_TTL: Duration = Duration::from_secs(2);
 static SWITCH: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 /// Whether `ask-timings` is on, from the last look at the switch if that was just now.
 fn enabled() -> bool {
-    let mut seen = SWITCH.lock().unwrap();
+    let mut seen = lock(&SWITCH);
     if let Some((at, on)) = *seen {
         if at.elapsed() < SWITCH_TTL {
             return on;
@@ -66,45 +116,71 @@ fn enabled() -> bool {
     on
 }
 
-/// Something started now (an ask, by its goal id; a screen capture).
+#[cfg(test)]
+thread_local! {
+    /// A test's own config folder, for the private marker (the real one is process-wide).
+    static TEST_CONFIG: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether private mode is on now (the marker `friday private on` writes first, or the env).
+fn private() -> bool {
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG.with(|c| c.borrow().clone()) {
+        return crate::find_launch::private_live_in(&dir);
+    }
+    crate::find_launch::private_live()
+}
+
+/// Something started now (an ask, by its goal id; a screen capture). Not in private mode.
 pub fn start(key: &str) {
     let now = Instant::now();
-    let mut open = OPEN.lock().unwrap();
-    if let Some(ask) = open.get_mut(key) {
-        // The ask was seen at the door already: its goal starts now.
-        ask.started = now;
-        return;
+    if tracking() {
+        if let Some(ask) = lock(&OPEN).get_mut(key) {
+            // The ask was seen at the door already: its goal starts now.
+            ask.started = now;
+            return;
+        }
     }
-    if !enabled() {
-        return;
+    if enabled() && !private() {
+        insert(key, Ask::new(now));
     }
-    // An ask that never finished isn't kept for ever.
-    open.retain(|_, a| a.received.elapsed() < Duration::from_secs(600));
-    open.insert(key.to_string(), Ask::new(now));
 }
 
 /// The daemon got ask `id` at `received` (taken first thing, before anything else is done
 /// with it). Off, or in private mode, it is not tracked at all: later stages find nothing
-/// to record and cost a map lookup.
+/// to record.
 pub fn begin_at(id: &str, received: Instant) {
-    if !enabled() || crate::find_launch::private_live() {
-        return;
+    if enabled() && !private() {
+        insert(id, Ask::new(received));
     }
-    let mut open = OPEN.lock().unwrap();
-    open.retain(|_, a| a.received.elapsed() < Duration::from_secs(600));
-    open.insert(id.to_string(), Ask::new(received));
 }
 
-#[cfg(test)]
-fn begin_tracked(id: &str, received: Instant) {
-    OPEN.lock()
-        .unwrap()
-        .insert(id.to_string(), Ask::new(received));
+/// Private mode began after `id` was admitted: nothing more is recorded for it.
+pub fn forget(id: &str) {
+    if tracking() {
+        remove(id);
+    }
+}
+
+/// `id` ended without a cancel waiting on it: it is done with.
+pub fn finish(id: &str) {
+    if !tracking() {
+        return;
+    }
+    let mut open = lock(&OPEN);
+    // A cancelled ask stays until its release is recorded.
+    if open.get(id).is_some_and(|a| a.cancelled.is_none()) {
+        open.remove(id);
+        TRACKED.store(open.len(), Ordering::Relaxed);
+    }
 }
 
 /// `stage` of `id` reached now, measured from when the ask was received.
 pub fn mark(id: &str, stage: &str) {
-    let at = OPEN.lock().unwrap().get(id).map(|a| a.received);
+    if !tracking() {
+        return;
+    }
+    let at = lock(&OPEN).get(id).map(|a| a.received);
     if let Some(t) = at {
         let ms = t.elapsed().as_millis() as u64;
         record_at(id, stage, ms, Some(ms));
@@ -114,7 +190,7 @@ pub fn mark(id: &str, stage: &str) {
 /// How long the hotkey took to reach the daemon: the host said when it fired, in
 /// milliseconds since boot (CLOCK_BOOTTIME, which only goes forward).
 pub fn press(id: &str, press_boot_ms: u64) {
-    if !OPEN.lock().unwrap().contains_key(id) {
+    if !tracking() || !lock(&OPEN).contains_key(id) {
         return;
     }
     if let Some(ms) = press_age_ms(press_boot_ms, boot_ms_now()) {
@@ -149,78 +225,97 @@ pub fn boot_ms_now() -> Option<u64> {
 
 /// What collecting the context for `id` cost.
 pub fn context(id: &str, ms: u64) {
-    let at = OPEN.lock().unwrap().get(id).map(|a| a.received.elapsed());
+    if !tracking() {
+        return;
+    }
+    let at = lock(&OPEN).get(id).map(|a| a.received.elapsed());
     if let Some(at) = at {
         record_at(id, "context", ms, Some(at.as_millis() as u64));
     }
 }
 
-/// The first action of `id` passed the final dispatch check (later ones are not stages).
+/// The first action of `id` passed the final dispatch check. Only remembered here (this runs
+/// inside the request table's lock): [`verified`] says at the end of the cycle whether the
+/// call really was sent, and only then are the `dispatch` and `verification` lines written.
 pub fn dispatched(id: &str) {
-    let at = {
-        let mut open = OPEN.lock().unwrap();
-        match open.get_mut(id) {
-            Some(a) if a.dispatched.is_none() => {
-                a.dispatched = Some(Instant::now());
-                Some(a.received.elapsed().as_millis() as u64)
-            }
-            _ => None,
+    if !tracking() {
+        return;
+    }
+    if let Some(a) = lock(&OPEN).get_mut(id) {
+        a.dispatched.get_or_insert_with(Instant::now);
+    }
+}
+
+/// The cycle of `id` ended. If an action was dispatched and still counts as sent
+/// (`still_dispatched()`: a call that turned out never to have been sent is taken back), writes
+/// `dispatch` (when, from the ask's receipt) and `verification`: what remained of the cycle
+/// after that dispatch, which is the call's running time and its checking together, not a
+/// check apart. A cycle that ended without a dispatch writes neither.
+pub fn verified(id: &str, still_dispatched: impl FnOnce() -> bool) {
+    if !tracking() {
+        return;
+    }
+    let seen = lock(&OPEN).get_mut(id).and_then(|a| {
+        let d = a.dispatched.take()?;
+        Some((
+            d.saturating_duration_since(a.received).as_millis() as u64,
+            d.elapsed().as_millis() as u64,
+            a.received.elapsed().as_millis() as u64,
+        ))
+    });
+    if let Some((dispatch_at, after, now_at)) = seen.filter(|_| still_dispatched()) {
+        record_at(id, "dispatch", dispatch_at, Some(dispatch_at));
+        record_at(id, "verification", after, Some(now_at));
+    }
+}
+
+/// A cancel for `id` was accepted (it was running or waiting): from now the cancel stages are
+/// measured. True the first time only, so a repeated cancel is not acknowledged twice. A
+/// stale or unknown one is never passed here. In-memory only: safe inside the table's lock.
+pub fn cancel_received(id: &str) -> bool {
+    if !tracking() {
+        return false;
+    }
+    match lock(&OPEN).get_mut(id) {
+        Some(a) if a.cancelled.is_none() => {
+            a.cancelled = Some(Instant::now());
+            true
         }
-    };
-    if let Some(ms) = at {
-        record_at(id, "dispatch", ms, Some(ms));
-    }
-}
-
-/// The cycle of `id` ended after an action was dispatched: how long its checking took.
-pub fn verified(id: &str) {
-    let ms = {
-        let open = OPEN.lock().unwrap();
-        open.get(id).and_then(|a| {
-            Some((
-                a.dispatched?.elapsed().as_millis() as u64,
-                a.received.elapsed().as_millis() as u64,
-            ))
-        })
-    };
-    if let Some((ms, at)) = ms {
-        record_at(id, "verification", ms, Some(at));
-    }
-}
-
-/// A cancel for `id` arrived now.
-pub fn cancel_received(id: &str) {
-    if let Some(a) = OPEN.lock().unwrap().get_mut(id) {
-        a.cancelled.get_or_insert_with(Instant::now);
+        _ => false,
     }
 }
 
 /// `stage` (`cancel_ack`, `termination` or `release`) of the cancel of `id`, measured from
-/// when the cancel arrived. `release` is the last of an ask: it is done with after it.
+/// when it was accepted. `release` is the last of an ask: it is done with after it.
 pub fn since_cancel(id: &str, stage: &str) {
-    let (ms, at) = {
-        let mut open = OPEN.lock().unwrap();
-        let Some(a) = open.get(id) else { return };
-        let Some(c) = a.cancelled else { return };
-        let out = (
-            c.elapsed().as_millis() as u64,
-            a.received.elapsed().as_millis() as u64,
-        );
-        if stage == "release" {
+    if !tracking() {
+        return;
+    }
+    let seen = {
+        let mut open = lock(&OPEN);
+        let seen = open.get(id).and_then(|a| {
+            Some((
+                a.cancelled?.elapsed().as_millis() as u64,
+                a.received.elapsed().as_millis() as u64,
+            ))
+        });
+        if seen.is_some() && stage == "release" {
             open.remove(id);
+            TRACKED.store(open.len(), Ordering::Relaxed);
         }
-        out
+        seen
     };
-    record_at(id, stage, ms, Some(at));
+    if let Some((ms, at)) = seen {
+        record_at(id, stage, ms, Some(at));
+    }
 }
 
 /// `stage` took this long since `key` started; `key` stays open.
 pub fn lap(key: &str, stage: &str) {
-    let at = OPEN
-        .lock()
-        .unwrap()
-        .get(key)
-        .map(|a| (a.started, a.received));
+    if !tracking() {
+        return;
+    }
+    let at = lock(&OPEN).get(key).map(|a| (a.started, a.received));
     if let Some((t, r)) = at {
         record_at(
             key,
@@ -236,10 +331,14 @@ pub fn end(key: &str, stage: &str) {
     end_for(key, Some(key), stage);
 }
 
-/// Like [`end`], attributing the timing line to `goal_id` when known.
+/// Like [`end`], attributing the timing line to `goal_id` when known. (The screen capture
+/// passes the id the client gave the ask: an id a client made up gets a line like any other,
+/// and nothing else.)
 pub fn end_for(key: &str, goal_id: Option<&str>, stage: &str) {
-    let at = OPEN.lock().unwrap().remove(key);
-    if let Some(a) = at {
+    if !tracking() {
+        return;
+    }
+    if let Some(a) = remove(key) {
         record_at(
             goal_id.unwrap_or(""),
             stage,
@@ -298,9 +397,29 @@ fn record_at(goal_id: &str, stage: &str, ms: u64, at: Option<u64>) {
     emit(&obj);
 }
 
+/// Every line goes through here, and a line is never written in private mode: a private ask
+/// that began before the daemon saw the marker is dropped at this one point.
 #[cfg(not(test))]
 fn emit(obj: &serde_json::Value) {
-    write_line(&obj.to_string());
+    use std::sync::{mpsc, OnceLock};
+    static WRITER_TX: OnceLock<mpsc::SyncSender<String>> = OnceLock::new();
+    let tx = WRITER_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<String>(256);
+        // One writer thread, started by the first line; it sleeps on the channel. The file
+        // (and the private marker's) IO is on it, never on the caller's thread.
+        let _ = std::thread::Builder::new()
+            .name("timings".into())
+            .spawn(move || {
+                for line in rx {
+                    if !private() {
+                        write_line(&line);
+                    }
+                }
+            });
+        tx
+    });
+    // Full (a stalled disk): the line is dropped, the caller never waits.
+    let _ = tx.try_send(obj.to_string());
 }
 
 // Tests never write to the person's own folder: they read what would have been written.
@@ -311,7 +430,9 @@ thread_local! {
 
 #[cfg(test)]
 fn emit(obj: &serde_json::Value) {
-    WRITTEN.with(|w| w.borrow_mut().push(obj.clone()));
+    if !private() {
+        WRITTEN.with(|w| w.borrow_mut().push(obj.clone()));
+    }
 }
 
 /// One writer at a time: an append never lands in the middle of a rotation, which reads the
@@ -329,19 +450,29 @@ fn write_line(line: &str) {
 
 fn write_line_in(p: &std::path::Path, line: &str, rotate_over: u64, keep_lines: usize) {
     // A writer that panicked holds nothing half done: its lock is still good.
-    let _one = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&WRITER);
     let _ = crate::jsonl::append(p, line);
     if std::fs::metadata(p).is_ok_and(|m| m.len() > rotate_over) {
         if let Ok(text) = std::fs::read_to_string(p) {
             let lines: Vec<&str> = text.lines().collect();
             let keep = lines[lines.len().saturating_sub(keep_lines)..].join("\n") + "\n";
-            // A reader never sees it half written.
+            // A reader never sees it half written, and it stays owner-only like the file it
+            // replaces.
             let tmp = p.with_extension("jsonl.tmp");
-            if std::fs::write(&tmp, keep).is_ok() {
+            if write_private(&tmp, keep.as_bytes()).is_ok() {
                 let _ = std::fs::rename(&tmp, p);
             }
         }
     }
+}
+
+fn write_private(p: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(p)?.write_all(bytes)
 }
 
 /// The file's text, empty when there is none.
@@ -479,13 +610,22 @@ mod tests {
         assert!(report("", "", 0, 7).starts_with("No asks timed"));
     }
 
+    #[cfg(test)]
+    fn begin_tracked(id: &str, received: Instant) {
+        insert(id, Ask::new(received));
+    }
+
+    fn is_open(id: &str) -> bool {
+        lock(&OPEN).contains_key(id)
+    }
+
     #[test]
     fn an_ask_is_timed_from_its_start() {
-        start("g1");
+        begin_tracked("g1", Instant::now());
         std::thread::sleep(Duration::from_millis(5));
         lap("g1", "first_word");
         end("g1", "answer");
-        assert!(!OPEN.lock().unwrap().contains_key("g1"));
+        assert!(!is_open("g1"));
         end("never", "answer");
     }
 
@@ -507,17 +647,17 @@ mod tests {
     fn the_stages_of_an_ask_come_in_order_on_its_own_clock_and_hold_no_text() {
         let id = "t-order";
         begin_tracked(id, Instant::now());
-        std::thread::sleep(Duration::from_millis(3));
+        std::thread::sleep(Duration::from_millis(20));
         mark(id, "admission");
         context(id, 2);
         start(id);
         mark(id, "feedback");
-        std::thread::sleep(Duration::from_millis(3));
+        std::thread::sleep(Duration::from_millis(20));
         dispatched(id);
         dispatched(id); // only the first action is a stage
         lap(id, "first_word");
-        std::thread::sleep(Duration::from_millis(3));
-        verified(id);
+        std::thread::sleep(Duration::from_millis(20));
+        verified(id, || true);
         end(id, "answer");
         let lines = lines_of(id);
         let stages: Vec<&str> = lines.iter().map(|l| l["stage"].as_str().unwrap()).collect();
@@ -527,21 +667,37 @@ mod tests {
                 "admission",
                 "context",
                 "feedback",
-                "dispatch",
                 "first_word",
+                "dispatch",
                 "verification",
                 "answer"
             ]
         );
-        let ats: Vec<u64> = lines.iter().map(|l| l["at"].as_u64().unwrap()).collect();
-        assert!(ats.windows(2).all(|w| w[0] <= w[1]), "monotonic: {ats:?}");
+        // By the ask's own clock they never go back, whichever order they were written in
+        // (`dispatch` is written at the end of the cycle, with the time it happened).
+        let at = |stage: &str| {
+            lines.iter().find(|l| l["stage"] == stage).unwrap()["at"]
+                .as_u64()
+                .unwrap()
+        };
+        let chain = [
+            "admission",
+            "context",
+            "feedback",
+            "dispatch",
+            "verification",
+            "answer",
+        ];
+        let chain_at: Vec<u64> = chain.iter().map(|s| at(s)).collect();
+        assert!(chain_at.windows(2).all(|w| w[0] <= w[1]), "{chain_at:?}");
+        assert!(at("feedback") <= at("first_word") && at("first_word") <= at("answer"));
         assert!(
-            ats[0] >= 3,
-            "admission is measured from the receipt: {ats:?}"
+            at("admission") >= 20,
+            "admission is measured from the receipt"
         );
         // From the first action to the end of the cycle: not more than the whole ask.
         let ver = lines.iter().find(|l| l["stage"] == "verification").unwrap();
-        assert!(ms(ver) >= 3 && ms(ver) <= *ats.last().unwrap());
+        assert!(ms(ver) >= 20 && ms(ver) <= at("answer"));
         // Ids, stage names and milliseconds only.
         for l in &lines {
             for k in l.as_object().unwrap().keys() {
@@ -551,10 +707,23 @@ mod tests {
                 );
             }
         }
-        assert!(
-            !OPEN.lock().unwrap().contains_key(id),
-            "ended asks are forgotten"
-        );
+        assert!(!is_open(id), "ended asks are forgotten");
+    }
+
+    #[test]
+    fn a_dispatch_that_was_taken_back_or_never_made_writes_nothing() {
+        // The call passed the check but was never sent (`unmark`): neither line.
+        let id = "t-unmarked";
+        begin_tracked(id, Instant::now());
+        dispatched(id);
+        verified(id, || false);
+        // A cycle with no dispatch at all.
+        let id2 = "t-nodispatch";
+        begin_tracked(id2, Instant::now());
+        verified(id2, || true);
+        assert!(lines_of(id).is_empty() && lines_of(id2).is_empty());
+        finish(id);
+        finish(id2);
     }
 
     #[test]
@@ -562,11 +731,11 @@ mod tests {
         let id = "t-cancel";
         begin_tracked(id, Instant::now());
         start(id);
-        cancel_received(id);
+        assert!(cancel_received(id));
         since_cancel(id, "cancel_ack");
-        std::thread::sleep(Duration::from_millis(3));
+        std::thread::sleep(Duration::from_millis(20));
         since_cancel(id, "termination");
-        std::thread::sleep(Duration::from_millis(3));
+        std::thread::sleep(Duration::from_millis(20));
         since_cancel(id, "release");
         let lines = lines_of(id);
         let got: Vec<(&str, u64)> = lines
@@ -578,11 +747,122 @@ mod tests {
             ["cancel_ack", "termination", "release"]
         );
         assert!(got[0].1 <= got[1].1 && got[1].1 <= got[2].1, "{got:?}");
-        assert!(got[1].1 >= 3 && got[2].1 >= 6, "{got:?}");
+        assert!(got[1].1 >= 20 && got[2].1 >= 40, "{got:?}");
+        assert!(!is_open(id), "released: done with");
+    }
+
+    #[test]
+    fn only_an_accepted_cancel_starts_the_cancel_clock_and_only_once() {
+        let id = "t-stale";
+        begin_tracked(id, Instant::now());
+        // A stale or unknown cancel is never passed to the timings (the runner stamps inside
+        // the table's lock, after the table said Running or Queued). A second accepted
+        // cancel of the same request does not restart the clock nor acknowledge again.
+        assert!(cancel_received(id), "the first accepted cancel");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!cancel_received(id), "a repeat is not a new cancel");
+        since_cancel(id, "cancel_ack");
+        let ack = lines_of(id);
+        assert_eq!(ack.len(), 1);
         assert!(
-            !OPEN.lock().unwrap().contains_key(id),
-            "released: done with"
+            ms(&ack[0]) >= 20,
+            "measured from the first cancel: {:?}",
+            ack[0]
         );
+        // Nothing to measure from for an ask that was never cancelled.
+        let other = "t-never-cancelled";
+        begin_tracked(other, Instant::now());
+        since_cancel(other, "cancel_ack");
+        assert!(lines_of(other).is_empty());
+        assert!(!cancel_received("t-unknown"));
+        finish(other);
+        since_cancel(id, "release");
+    }
+
+    #[test]
+    fn a_private_ask_writes_nothing_at_any_entry_point() {
+        // `friday private on` wrote its marker; the daemon (and this ask) started before it.
+        let dir =
+            std::env::temp_dir().join(format!("friday-timings-priv-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "t-private";
+        begin_tracked(id, Instant::now());
+        std::fs::write(dir.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        TEST_CONFIG.with(|c| *c.borrow_mut() = Some(dir.clone()));
+        mark(id, "admission");
+        press(id, boot_ms_now().unwrap_or(0));
+        context(id, 3);
+        start(id);
+        mark(id, "feedback");
+        dispatched(id);
+        lap(id, "first_word");
+        verified(id, || true);
+        assert!(cancel_received(id));
+        since_cancel(id, "cancel_ack");
+        since_cancel(id, "termination");
+        since_cancel(id, "release");
+        record_context_flags(id, true, true);
+        end_for(id, Some(id), "answer");
+        assert!(
+            WRITTEN.with(|w| w.borrow().is_empty()),
+            "a private ask left timing lines: {:?}",
+            WRITTEN.with(|w| w.borrow().clone())
+        );
+        // And a new ask is not tracked at all while the marker is there.
+        begin_at("t-private-new", Instant::now());
+        start("t-private-new2");
+        assert!(!is_open("t-private-new") && !is_open("t-private-new2"));
+        TEST_CONFIG.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_map_is_bounded_and_ended_asks_leave_it() {
+        let mut local = HashMap::new();
+        for i in 0..(MAX_TRACKED + 40) {
+            admit(&mut local, &format!("c{i}"), Ask::new(Instant::now()));
+        }
+        assert_eq!(local.len(), MAX_TRACKED);
+        assert!(
+            local.contains_key(&format!("c{}", MAX_TRACKED + 39)),
+            "the newest is kept"
+        );
+        assert!(!local.contains_key("c0"), "the oldest went");
+        // A cancelled ask stays for its release; an ended one goes.
+        let base = Instant::now();
+        begin_tracked("t-fin-a", base);
+        begin_tracked("t-fin-b", base);
+        assert!(cancel_received("t-fin-b"));
+        finish("t-fin-a");
+        finish("t-fin-b");
+        assert!(!is_open("t-fin-a") && is_open("t-fin-b"));
+        since_cancel("t-fin-b", "release");
+        assert!(!is_open("t-fin-b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rotated_file_stays_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("friday-timings-mode-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("timings.jsonl");
+        for n in 0..40 {
+            write_line_in(
+                &p,
+                &format!("{{\"n\":{n},\"pad\":\"{}\"}}", "x".repeat(60)),
+                1_000,
+                5,
+            );
+        }
+        assert!(
+            std::fs::read_to_string(&p).unwrap().lines().count() < 40,
+            "it rotated"
+        );
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -592,12 +872,12 @@ mod tests {
         mark(id, "admission");
         context(id, 5);
         dispatched(id);
-        verified(id);
+        verified(id, || true);
         cancel_received(id);
         since_cancel(id, "cancel_ack");
         press(id, 1);
         assert!(lines_of(id).is_empty());
-        assert!(!OPEN.lock().unwrap().contains_key(id));
+        assert!(!is_open(id));
     }
 
     #[test]

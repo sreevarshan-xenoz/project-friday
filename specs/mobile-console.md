@@ -158,7 +158,13 @@ the daemon got the ask) for the stages on the ask's own clock. Stages: `press`, 
 (the first action the final dispatch check let through), `verification` (from that dispatch to
 the end of the cycle), and, from the moment a cancel arrived, `cancel_ack`, `termination` and
 `release`. Durations are monotonic; `ts` only picks the days. No line has any text (the two
-context booleans `screen` and `selection` aside). An ask turned away as `busy` has no stages.
+context booleans `screen` and `selection` aside; a `hedge:first|second:<provider>` stage label
+carries the provider's name, never text). An ask turned away as `busy` has no stages, and
+nothing is recorded in private mode (the marker `friday private on` writes counts at once).
+`verification` is what remained of the cycle after the first action was sent: the call's running
+time and its checking together, not a separate check. The screen capture's `capture` line is
+attributed to the id the client gave the ask, as it always was. `ask-timings` off stops new
+asks being recorded within about 2 seconds; an ask already being timed finishes.
 `friday-ctl timings` shows them.
 
 ### `planner.goal` confirmations: an issued approval (K8)

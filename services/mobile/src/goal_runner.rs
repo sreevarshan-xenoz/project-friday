@@ -3833,7 +3833,6 @@ impl ControlHandle {
     /// waiting, so it never starts), `finished` (it had already ended, with `outcome`)
     /// or `unknown`. Cancel is not undo: nothing here says an effect was reversed.
     pub async fn cancel(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
-        crate::timings::cancel_received(id);
         // `friday private on` writes its marker and then cancels: the cancel is the first
         // boundary the daemon sees after the transition, so the approval epoch moves here
         // (one `stat`; before any yes given earlier can be used).
@@ -3844,18 +3843,28 @@ impl ControlHandle {
         // the flag.
         // The final dispatch check (K6) takes this same lock before it marks a step sent,
         // so what is read here as dispatched is exactly what was let through.
-        let (found, admitted_as, marked) = {
+        let (found, admitted_as, marked, first) = {
             let mut table = self.requests.lock();
             let found = table.cancel(id, generation);
+            // Only an accepted cancel (a stale or unknown one is `Unknown`) starts the
+            // cancel clock, and only the first: in memory, so it is safe in this section,
+            // and before the runner is woken so its end is always measured from it.
+            let first = matches!(found, Cancel::Running | Cancel::Queued { .. })
+                && crate::timings::cancel_received(id);
             if found == Cancel::Running {
                 self.abort.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Then the wake: what the request awaits ends now (K5).
                 self.wake.notify_waiters();
             }
-            (found, table.known_generation(id), table.dispatched(id))
+            (
+                found,
+                table.known_generation(id),
+                table.dispatched(id),
+                first,
+            )
         };
         // Told to stop: that is the acknowledgement, taken before anything else is done.
-        if found == Cancel::Running {
+        if first && found == Cancel::Running {
             crate::timings::since_cancel(id, "cancel_ack");
         }
         let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
@@ -3879,9 +3888,11 @@ impl ControlHandle {
             Cancel::Queued { goal, session_id } => {
                 tracing::info!(id, "human cancelled a waiting goal");
                 // It never starts: nothing runs, so it ends and is released at once.
-                crate::timings::since_cancel(id, "cancel_ack");
-                crate::timings::since_cancel(id, "termination");
-                crate::timings::since_cancel(id, "release");
+                if first {
+                    crate::timings::since_cancel(id, "cancel_ack");
+                    crate::timings::since_cancel(id, "termination");
+                    crate::timings::since_cancel(id, "release");
+                }
                 // Its end: a `goal.cancelled` without a `goal.started` (the text is
                 // masked, as in every goal event).
                 let (goal, _) = friday_goal_execution::mask_secrets(&goal);
@@ -4999,6 +5010,9 @@ impl GoalRunner {
                         .await;
                     // The terminal event is out: now the request is over.
                     self.requests.lock().finish(&id, outcome);
+                    // Whatever way it ended: it is no longer timed (a cancelled one waits for
+                    // its release line).
+                    crate::timings::finish(&id);
                 }
             }
         });
@@ -5320,7 +5334,10 @@ impl GoalRunner {
         self.hold.set_current(&id);
         self.dispatch.request_started();
         let dispatch_mark = self.hold.dispatches();
-        if !self.private_mode {
+        if self.private_mode || hide_titles {
+            // Private (the marker may be newer than the ask's admission): no more lines.
+            crate::timings::forget(&id);
+        } else {
             crate::timings::context(&id, ctx_start.elapsed().as_millis() as u64);
             let has_selection = carries_quoted_text(&goal)
                 || goal.replace("\r\n", "\n").contains("\n\n[text to rewrite]");
@@ -5359,8 +5376,9 @@ impl GoalRunner {
             exec.add_goal(composed.clone(), 0.9);
             exec.cycle(&self.workspace).await
         };
-        // What an action cost to check, from its dispatch to the end of the cycle.
-        crate::timings::verified(&id);
+        // What remained of the cycle after the first action sent (asked of the table only
+        // for an ask that dispatched and is being timed).
+        crate::timings::verified(&id, || self.requests.lock().dispatched(&id));
         if opts.scheduled && token_limit_error.is_none() {
             token_limit_error = crate::standing::look_tokens().err();
         }

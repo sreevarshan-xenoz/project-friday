@@ -11066,10 +11066,6 @@ case "${1:-}" in
       friday_panic_notice -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped by the panic switch (friday panic off)" >&2; exit 1
     fi
-    # The moment the key fired, for the timings (ms since boot, CLOCK_BOOTTIME; bash builtins
-    # only, no process). Passed to friday-ctl below only for an ask that has its words
-    # already: the time spent at a prompt is not FRIDAY's.
-    read -r press_up _ </proc/uptime 2>/dev/null || press_up=""
     # Desktop entry point (SUPER+Y): prompt, run the goal, report the outcome
     # as a notification, and keep the full answer on disk.
     #   friday ask [text]               ask (prompts if no text)
@@ -11127,10 +11123,17 @@ case "${1:-}" in
       esac
     done
     goal="$*"
-    if [ -n "$goal" ] && [ -n "$press_up" ]; then
-      FRIDAY_PRESS_BOOT_MS=$((10#${press_up/./} * 10)); export FRIDAY_PRESS_BOOT_MS
-    else
-      unset FRIDAY_PRESS_BOOT_MS
+    # The moment the key fired, for the timings (ms since boot, CLOCK_BOOTTIME; one bash
+    # builtin read, no process), only for an ask that has its words and goes straight to the
+    # daemon: not --json, --about, a file (@file), or a prompt (the time spent at a prompt is
+    # not FRIDAY's). Anything unexpected leaves it unset.
+    unset FRIDAY_PRESS_BOOT_MS
+    if [ -n "$goal" ] && ! $use_json && [ -z "$about" ] && [[ "$goal" != *@file* ]]; then
+      press_up=""
+      read -r press_up _ </proc/uptime 2>/dev/null || true
+      if [[ "$press_up" =~ ^[0-9]+\.[0-9][0-9]$ ]]; then
+        FRIDAY_PRESS_BOOT_MS=$((10#${press_up/./} * 10)); export FRIDAY_PRESS_BOOT_MS
+      fi
     fi
     if $use_json; then
       # Words only: the screen, the selection and the pill need a person.
