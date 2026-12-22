@@ -13,6 +13,7 @@ public class ListeningTests
 
     [Theory]
     [InlineData(1, "didn't catch")]
+    [InlineData(2, "I missed part of that")]
     [InlineData(3, "isn't set up")]
     [InlineData(4, "microphone")]
     [InlineData(-1, "didn't work")]

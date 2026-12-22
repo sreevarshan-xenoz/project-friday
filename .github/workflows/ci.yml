@@ -76,6 +76,9 @@ jobs:
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
           bash tests/e2e/day-two.sh
+      - name: Audio-gap safety (the real friday-ctl listen paths, a fake microphone that stalls 3 s; no audio device)
+        timeout-minutes: 6
+        run: bash tests/e2e/audio-gap.sh
       - name: Responsiveness (provider held 30 s, then 8 loads; real daemon, fake model, no network)
         # Gating (FRIDAY Live roadmap T2, G7): all 16 scenarios pass or the job fails; a skipped one
         # (a missing tool, the voice) counts as a failure. The table is in the job summary. The voice

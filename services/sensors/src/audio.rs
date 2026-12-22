@@ -304,6 +304,10 @@ pub struct AudioSensor {
     capture: Option<WasapiCapture>,
     /// Partial frame left over between polls.
     pending: Vec<i16>,
+    /// Lost audio (see `gap`): the capture's samples against the clock.
+    gap: crate::gap::GapMeter,
+    /// A gap was seen and no turn has closed since: that turn is spoiled.
+    tainted: bool,
 }
 
 /// Build a [`TurnDetector`] from optional env overrides.
@@ -343,6 +347,8 @@ impl AudioSensor {
             asr: None,
             capture: open_default_capture(),
             pending: Vec::new(),
+            gap: crate::gap::GapMeter::new(),
+            tainted: false,
         }
     }
 
@@ -356,6 +362,8 @@ impl AudioSensor {
             asr: None,
             capture: None,
             pending: Vec::new(),
+            gap: crate::gap::GapMeter::new(),
+            tainted: false,
         }
     }
 
@@ -442,6 +450,19 @@ impl AudioSensor {
         closed
     }
 
+    /// Audio was lost while a turn was open (or just before one): its words
+    /// are not what was said ("do not delete" heard as "delete"), so the first
+    /// turn to close after a gap is dropped, not handed on. A gap in silence
+    /// costs the next turn too; that is the safe side.
+    fn without_spoiled(&mut self, lost: bool, turns: Vec<Turn>) -> Vec<Turn> {
+        self.tainted |= lost;
+        if self.tainted && !turns.is_empty() {
+            self.tainted = false;
+            return Vec::new();
+        }
+        turns
+    }
+
     /// Turn closed turns into workspace events (running the ASR seam when
     /// attached). Separate from `process_pcm` so tests can inspect both halves.
     pub async fn turns_to_events(&self, turns: Vec<Turn>) -> Vec<WorkspaceEvent> {
@@ -521,7 +542,13 @@ impl Sensor for AudioSensor {
         let Some(samples) = capture.read_available() else {
             return Vec::new();
         };
+        let lost = !samples.is_empty()
+            && self
+                .gap
+                .arrive(std::time::Instant::now(), samples.len())
+                .is_some();
         let turns = self.process_pcm(&samples);
+        let turns = self.without_spoiled(lost, turns);
         self.turns_to_events(turns).await
     }
 }
@@ -1040,6 +1067,26 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].payload["transcript"].is_null());
         assert!(events[0].payload["asr"].is_null());
+    }
+
+    #[test]
+    fn a_turn_after_lost_audio_is_dropped_and_the_next_one_is_not() {
+        let mut sensor = AudioSensor::without_capture();
+        let mut pcm = tone(10, 440.0, DEFAULT_SAMPLE_RATE);
+        pcm.extend(silence(8));
+        // Clean audio: the turn is handed on.
+        let turns = sensor.process_pcm(&pcm);
+        assert_eq!(sensor.without_spoiled(false, turns).len(), 1);
+        // A gap while it was open: it is not.
+        let turns = sensor.process_pcm(&pcm);
+        assert!(sensor.without_spoiled(true, turns).is_empty());
+        // Only that one: the next is clean again.
+        let turns = sensor.process_pcm(&pcm);
+        assert_eq!(sensor.without_spoiled(false, turns).len(), 1);
+        // A gap in silence waits for the next turn, which it spoils.
+        assert!(sensor.without_spoiled(true, Vec::new()).is_empty());
+        let turns = sensor.process_pcm(&pcm);
+        assert!(sensor.without_spoiled(false, turns).is_empty());
     }
 
     #[test]

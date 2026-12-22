@@ -2027,9 +2027,15 @@ async fn main() -> std::process::ExitCode {
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
             Some("file") => match raw.get(2) {
-                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(path)),
+                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(
+                    path,
+                    raw.iter()
+                        .position(|a| a == "--wall-ms")
+                        .and_then(|i| raw.get(i + 1))
+                        .and_then(|s| s.parse().ok()),
+                )),
                 None => {
-                    eprintln!("usage: friday-ctl listen file <recording.wav>");
+                    eprintln!("usage: friday-ctl listen file <recording.wav> [--wall-ms <ms the recorder ran>]");
                     std::process::ExitCode::from(2)
                 }
             },

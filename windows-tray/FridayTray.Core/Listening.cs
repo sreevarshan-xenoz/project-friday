@@ -116,6 +116,7 @@ public static class Listening
     {
         0 or 5 => null,
         1 => $"I didn't catch that. Hold {key} and speak, or tap it to type.",
+        2 => $"I missed part of that. Hold {key} and speak again.",
         3 => "Talking to FRIDAY isn't set up yet: Settings, Voice.",
         4 => "Couldn't open the microphone. Check that one is plugged in and that apps may use it (Windows Settings, Privacy, Microphone).",
         _ => "Listening didn't work this time. Tap the key to type instead.",

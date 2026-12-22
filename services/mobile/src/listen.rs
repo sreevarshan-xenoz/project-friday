@@ -17,6 +17,70 @@ pub const RATE: usize = 16_000;
 /// One frame is 100 ms.
 pub const FRAME: usize = RATE / 10;
 
+/// What a piece of speech must never be heard through: lost audio. The frames
+/// of a microphone are counted against the clock (`friday_sensors::gap`) as
+/// they are read, and the frame at which a loss was confirmed is kept here.
+#[derive(Clone, Default)]
+pub struct Gaps(std::rc::Rc<std::cell::Cell<(usize, Option<usize>)>>);
+
+/// A piece is spoiled by a loss inside it or in the second before it (the
+/// loss may have taken its first words).
+const GAP_GUARD_FRAMES: usize = 10;
+
+/// What a spoiled piece makes FRIDAY say, in the way each path already talks.
+pub const MISSED: &str = "I missed part of that.";
+
+impl Gaps {
+    /// A piece of `len` samples has just come out of the frames read so far:
+    /// did audio go missing in it? (The loss is confirmed two frames after it
+    /// happened, so one in the last 0.2 s of a piece is not caught here; the
+    /// piece is already followed by the pause that ended it.)
+    pub fn hit(&self, len: usize) -> bool {
+        let (now, last) = self.0.get();
+        last.is_some_and(|g| g + len / FRAME + GAP_GUARD_FRAMES >= now)
+    }
+
+    fn frame(&self, lost: bool) {
+        let (n, last) = self.0.get();
+        self.0.set((n + 1, if lost { Some(n + 1) } else { last }));
+    }
+}
+
+/// Frames that are counted as they pass.
+struct Watched<I> {
+    frames: I,
+    meter: friday_sensors::gap::GapMeter,
+    gaps: Gaps,
+}
+
+impl<I: Iterator<Item = Vec<i16>>> Iterator for Watched<I> {
+    type Item = Vec<i16>;
+
+    fn next(&mut self) -> Option<Vec<i16>> {
+        let frame = self.frames.next()?;
+        let lost = self
+            .meter
+            .arrive(std::time::Instant::now(), frame.len())
+            .is_some();
+        self.gaps.frame(lost);
+        Some(frame)
+    }
+}
+
+/// `frames`, with the loss of audio in them noted in the returned `Gaps`.
+fn watched(frames: impl Iterator<Item = Vec<i16>>) -> (impl Iterator<Item = Vec<i16>>, Gaps) {
+    let gaps = Gaps::default();
+    let meter = friday_sensors::gap::GapMeter::new();
+    (
+        Watched {
+            frames,
+            meter,
+            gaps: gaps.clone(),
+        },
+        gaps,
+    )
+}
+
 /// Cuts a stream of 100 ms frames into spoken pieces: a piece starts when a
 /// frame is clearly louder than the room, keeps a little before it, and ends
 /// after a pause or at its maximum length.
@@ -932,13 +996,24 @@ pub fn setup(dir: &std::path::Path) -> Result<(), String> {
 /// `friday-ctl listen file <wav>`: what the chosen engine hears in a recording
 /// (`friday voice hear`: Moonshine by default once it is installed), printed.
 /// Exit 0 with the text; 1 when nothing was caught; 3 when no engine is
-/// installed (the caller's own whisper.cpp hears it then); 4 when the file is
-/// not a 16 kHz mono WAV.
-pub fn run_file(path: &str) -> u8 {
+/// installed (the caller's own whisper.cpp hears it then); 2 when the recorder
+/// ran `wall_ms` but the file holds much less than that, so audio went missing
+/// (nothing is heard: the words would not be what was said); 4 when the file
+/// is not a 16 kHz mono WAV.
+pub fn run_file(path: &str, wall_ms: Option<u64>) -> u8 {
+    let samples = std::fs::read(path).ok().and_then(|b| wav_samples(&b));
+    // Before any engine is looked for: whoever hears it instead (the caller's
+    // own whisper.cpp) must not hear it either.
+    let lost = wall_ms
+        .zip(samples.as_ref())
+        .is_some_and(|(ms, s)| friday_sensors::gap::file_gap(s.len(), ms as f64 / 1000.0));
+    if lost {
+        return 2;
+    }
     let Some((program, model)) = crate::hear::pair() else {
         return 3;
     };
-    let Some(samples) = std::fs::read(path).ok().and_then(|b| wav_samples(&b)) else {
+    let Some(samples) = samples else {
         eprintln!("friday-ctl: {path} is not a 16 kHz mono WAV");
         return 4;
     };
@@ -981,8 +1056,10 @@ pub fn record_with(
 
 /// Hold-to-talk: records until stdin closes (the tray closes it when the key
 /// is let go), then prints what was said. Exit 0 with the text; 1 when
-/// nothing was caught; 3 when voice isn't set up; 4 with no microphone; 5
-/// when the key was let go almost at once (a tap: the tray opens the box).
+/// nothing was caught; 2 when audio went missing while it listened (nothing
+/// is heard: the tray says so); 3 when voice isn't set up; 4 with no
+/// microphone; 5 when the key was let go almost at once (a tap: the tray opens
+/// the box).
 pub fn run_hold() -> u8 {
     let Some((whisper, model)) = find_whisper() else {
         eprintln!("friday-ctl: voice isn't set up yet: friday-ctl listen setup");
@@ -998,14 +1075,25 @@ pub fn run_hold() -> u8 {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         stopped.store(true, std::sync::atomic::Ordering::SeqCst);
     });
+    let mut meter = friday_sensors::gap::GapMeter::new();
+    let mut lost = false;
     let samples = record_with(
-        || mic.read(),
+        || {
+            let heard = mic.read();
+            if let Some(p) = heard.as_ref().filter(|p| !p.is_empty()) {
+                lost |= meter.arrive(std::time::Instant::now(), p.len()).is_some();
+            }
+            heard
+        },
         || stop.load(std::sync::atomic::Ordering::SeqCst),
         RATE * HOLD_MAX_SECS,
     );
     // Under a quarter of a second is a tap of the key, not speech.
     if samples.len() < RATE / 4 {
         return 5;
+    }
+    if lost {
+        return 2;
     }
     match transcribe(&whisper, &model, &samples) {
         Some(text) => {
@@ -1023,13 +1111,17 @@ pub const CONTINUE_WAIT_FRAMES: usize = 20;
 /// Maximum number of pieces joined into one spoken turn.
 pub const MAX_TURN_PIECES: usize = 3;
 
+/// A spoken turn that had audio missing: nothing of it is used.
+struct Missed;
+
 fn answer_with(
     frames: impl Iterator<Item = Vec<i16>>,
     wait: usize,
     natural_turns: bool,
+    gaps: &Gaps,
     mut on_listening: impl FnMut(),
     mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
-) -> Option<String> {
+) -> Result<Option<String>, Missed> {
     let mut seg = Segmenter::new(6, 40);
     let mut frames = frames.enumerate();
     let mut joined: Option<String> = None;
@@ -1041,30 +1133,43 @@ fn answer_with(
         if n + 1 == CALIBRATE {
             on_listening();
         }
-        if let Some(text) = piece.and_then(|p| transcribe_piece(&p)) {
-            joined = Some(text);
-            break;
+        if let Some(p) = piece {
+            // A "yes" with a hole in it is not a yes.
+            if gaps.hit(p.len()) {
+                return Err(Missed);
+            }
+            if let Some(text) = transcribe_piece(&p) {
+                joined = Some(text);
+                break;
+            }
         }
     }
-    let mut text = joined?;
+    let Some(mut text) = joined else {
+        return Ok(None);
+    };
     if !natural_turns || !continues(&text) {
-        return Some(text);
+        return Ok(Some(text));
     }
     let mut pieces = 1usize;
     let (mut idle, mut total) = (0usize, 0usize);
     for (_, frame) in frames {
         total += 1;
         let piece = seg.feed(&frame);
-        if let Some(next) = piece.and_then(|p| transcribe_piece(&p)) {
-            text.push(' ');
-            text.push_str(&next);
-            pieces += 1;
-            if pieces >= MAX_TURN_PIECES || !continues(&text) {
-                break;
+        if let Some(p) = piece {
+            if gaps.hit(p.len()) {
+                return Err(Missed);
             }
-            idle = 0;
-            total = 0;
-            continue;
+            if let Some(next) = transcribe_piece(&p) {
+                text.push(' ');
+                text.push_str(&next);
+                pieces += 1;
+                if pieces >= MAX_TURN_PIECES || !continues(&text) {
+                    break;
+                }
+                idle = 0;
+                total = 0;
+                continue;
+            }
         }
         if !seg.speaking {
             idle += 1;
@@ -1073,13 +1178,22 @@ fn answer_with(
             break;
         }
     }
-    Some(text)
+    Ok(Some(text))
+}
+
+/// Tells the person, where the path can (a notice on Linux; on Windows the
+/// tray reads this process's lines as the words heard, so it says nothing
+/// there and the exit code tells it), that a turn was dropped.
+fn say_missed() {
+    #[cfg(not(windows))]
+    tell("note", MISSED);
 }
 
 /// One short spoken answer, for Run/Cancel by voice: the first second learns
 /// the room ("listening" is printed then, for the caller's chime), then the
 /// first thing said within six seconds is printed. Exit 0 with the text; 1
-/// when nothing was said; 3 when voice isn't set up; 4 with no microphone.
+/// when nothing was said; 2 when audio went missing in it (nothing printed:
+/// it is never an answer); 3 when voice isn't set up; 4 with no microphone.
 pub fn run_answer(wait_secs: Option<usize>) -> u8 {
     // Frames are 100 ms; a conversation waits longer than a Run/Cancel does.
     let wait = wait_secs
@@ -1090,7 +1204,7 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
         eprintln!("friday-ctl: voice isn't set up yet");
         return 3;
     };
-    let Some(frames) = mic_frames() else {
+    let Some((frames, gaps)) = mic_frames() else {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 4;
     };
@@ -1098,33 +1212,39 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
         frames,
         wait,
         crate::features::on("natural-turns"),
+        &gaps,
         || {
             println!("listening");
             let _ = std::io::stdout().flush();
         },
         |p| transcribe(&whisper, &model, p),
     ) {
-        Some(text) => {
+        Ok(Some(text)) => {
             println!("{text}");
             0
         }
-        None => 1,
+        Ok(None) => 1,
+        Err(Missed) => {
+            say_missed();
+            2
+        }
     }
 }
 
 /// The microphone as 100 ms frames: PipeWire on Linux, WASAPI on Windows.
-fn mic_frames() -> Option<Box<dyn Iterator<Item = Vec<i16>>>> {
+fn mic_frames() -> Option<(Box<dyn Iterator<Item = Vec<i16>>>, Gaps)> {
     #[cfg(windows)]
     {
         let mic = friday_sensors::audio::Mic::open()?;
         let mut buf: Vec<i16> = Vec::new();
-        Some(Box::new(std::iter::from_fn(move || loop {
+        let (frames, gaps) = watched(std::iter::from_fn(move || loop {
             if buf.len() >= FRAME {
                 return Some(buf.drain(..FRAME).collect());
             }
             buf.extend(mic.read()?);
             std::thread::sleep(std::time::Duration::from_millis(20));
-        })))
+        }));
+        Some((Box::new(frames), gaps))
     }
     #[cfg(not(windows))]
     {
@@ -1132,7 +1252,7 @@ fn mic_frames() -> Option<Box<dyn Iterator<Item = Vec<i16>>>> {
         // is taken out of it.
         frames_from(talk_over_on().then_some(ECHO_SOURCE))
             .ok()
-            .map(|f| Box::new(f) as Box<dyn Iterator<Item = Vec<i16>>>)
+            .map(|(f, g)| (Box::new(f) as Box<dyn Iterator<Item = Vec<i16>>>, g))
     }
 }
 
@@ -1169,10 +1289,11 @@ pub const BARGE_FRAMES: usize = 4;
 fn barge_with(
     frames: impl Iterator<Item = Vec<i16>>,
     natural_turns: bool,
+    gaps: &Gaps,
     mut speaking: impl FnMut() -> bool,
     mut stop_speech: impl FnMut(),
     mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
-) -> Option<String> {
+) -> Result<Option<String>, Missed> {
     let mut seg = Segmenter::new(8, 150);
     let (mut loud, mut started, mut stopped, mut n) = (0, false, false, 0usize);
     for frame in frames {
@@ -1182,11 +1303,11 @@ fn barge_with(
             if speaking() {
                 started = true;
             } else if started || n > 30 {
-                return None;
+                return Ok(None);
             }
         } else if n > 80 {
             // Stopped for something that never became words.
-            return None;
+            return Ok(None);
         }
         let level = rms(&frame);
         let piece = seg.feed(&frame);
@@ -1204,23 +1325,31 @@ fn barge_with(
                 if !stopped {
                     continue;
                 }
-                return transcribe_piece(&p);
+                if gaps.hit(p.len()) {
+                    return Err(Missed);
+                }
+                return Ok(transcribe_piece(&p));
             }
             if let Some(text) = transcribe_piece(&p) {
                 if !is_backchannel(&text) {
                     stop_speech();
-                    return Some(text);
+                    // Its words are not used with audio missing from them.
+                    if gaps.hit(p.len()) {
+                        return Err(Missed);
+                    }
+                    return Ok(Some(text));
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Talking over FRIDAY (talk-over on): while it speaks, listens on the
 /// echo-cancelled microphone; once the person has spoken for a moment, the
 /// speech stops and what they say is printed. Exit 0 with the text; 1 when
-/// nothing was said before the speech ended; 3 without voice or talk-over.
+/// nothing was said before the speech ended; 2 when audio went missing in
+/// it (nothing printed); 3 without voice or talk-over.
 pub fn run_barge() -> u8 {
     let Some((whisper, model)) = find_whisper() else {
         return 3;
@@ -1228,29 +1357,34 @@ pub fn run_barge() -> u8 {
     if !talk_over_on() {
         return 3;
     }
-    let Ok(frames) = frames_from(Some(ECHO_SOURCE)) else {
+    let Ok((frames, gaps)) = frames_from(Some(ECHO_SOURCE)) else {
         return 3;
     };
     match barge_with(
         frames,
         crate::features::on("natural-turns"),
+        &gaps,
         crate::speech::speaking,
         || {
             crate::speech::stop_running();
         },
         |p| transcribe(&whisper, &model, p),
     ) {
-        Some(text) => {
+        Ok(Some(text)) => {
             println!("{text}");
             0
         }
-        None => 1,
+        Ok(None) => 1,
+        Err(Missed) => {
+            say_missed();
+            2
+        }
     }
 }
 
 /// Frames of 100 ms from PipeWire: what is heard (`sink`: the sound the
 /// computer plays) or the microphone. Ends when the recorder does.
-fn frames(sink: bool) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
+fn frames(sink: bool) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
     let mut cmd = recorder();
     if sink {
         cmd.args(["-P", "stream.capture.sink=true"]);
@@ -1259,7 +1393,7 @@ fn frames(sink: bool) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
 }
 
 /// Frames of 100 ms from one PipeWire source (`None`: the default microphone).
-fn frames_from(target: Option<&str>) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
+fn frames_from(target: Option<&str>) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
     let mut cmd = recorder();
     if let Some(t) = target {
         cmd.args(["--target", t]);
@@ -1281,7 +1415,9 @@ fn recorder() -> std::process::Command {
     cmd
 }
 
-fn read_frames(mut cmd: std::process::Command) -> std::io::Result<impl Iterator<Item = Vec<i16>>> {
+fn read_frames(
+    mut cmd: std::process::Command,
+) -> std::io::Result<(impl Iterator<Item = Vec<i16>>, Gaps)> {
     use std::io::Read;
     let mut child = cmd
         .arg("-")
@@ -1289,7 +1425,7 @@ fn read_frames(mut cmd: std::process::Command) -> std::io::Result<impl Iterator<
         .stderr(std::process::Stdio::null())
         .spawn()?;
     let mut out = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
-    Ok(std::iter::from_fn(move || {
+    Ok(watched(std::iter::from_fn(move || {
         let mut buf = vec![0u8; FRAME * 2];
         if out.read_exact(&mut buf).is_err() {
             let _ = child.kill();
@@ -1300,7 +1436,7 @@ fn read_frames(mut cmd: std::process::Command) -> std::io::Result<impl Iterator<
                 .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect(),
         )
-    }))
+    })))
 }
 
 /// The `friday` command with `args`. What this module hands on was heard,
@@ -1329,7 +1465,7 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         eprintln!("friday-ctl: captions need voice first: friday voice setup");
         return 1;
     };
-    let Ok(frames) = frames(!mic) else {
+    let Ok((frames, gaps)) = frames(!mic) else {
         eprintln!("friday-ctl: couldn't start pw-record");
         return 1;
     };
@@ -1369,6 +1505,9 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         let Some(text) = transcribe_as(&whisper, &model, &piece, false) else {
             continue;
         };
+        // Notes act on nothing, so they keep what was heard; the place where
+        // audio went missing is marked in the file.
+        let lost = gaps.hit(piece.len());
         if text == last {
             continue;
         }
@@ -1379,6 +1518,9 @@ pub fn run_captions(mic: bool, record: bool) -> u8 {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         let line = format!("{} {text}", chrono::Local::now().format("%H:%M:%S"));
         if let Ok(mut f) = opts.open(&notes) {
+            if lost {
+                let _ = writeln!(f, "[audio was lost here]");
+            }
             let _ = writeln!(f, "{line}");
         }
         if let Some(r) = rec.as_mut() {
@@ -1410,7 +1552,7 @@ pub fn run_wake() -> u8 {
         eprintln!("friday-ctl: the wake word needs voice first: friday voice setup");
         return 1;
     };
-    let Some(mut frames) = mic_frames() else {
+    let Some((mut frames, gaps)) = mic_frames() else {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 1;
     };
@@ -1506,7 +1648,15 @@ pub fn run_wake() -> u8 {
         // Its own voice can still be in the piece just after it stopped speaking.
         let echo = crate::speech::speaking()
             || last_spoke.elapsed() < std::time::Duration::from_millis(1500);
-        let (rest, follow_up) = match heard(&text, conversing.is_some(), echo) {
+        let said = heard(&text, conversing.is_some(), echo);
+        // Audio went missing in what was said: not a wake word, a stop or a
+        // question, whatever it sounds like. Talk that was not for FRIDAY
+        // (an ignored piece) is passed over without a word.
+        if gaps.hit(piece.len()) && !matches!(said, Heard::Ignore) {
+            note(MISSED);
+            continue;
+        }
+        let (rest, follow_up) = match said {
             Heard::Ignore => continue,
             Heard::Start => {
                 conversing = Some(std::time::Instant::now());
@@ -1555,15 +1705,25 @@ pub fn run_wake() -> u8 {
             let mut ask = seg.continuing(12, 150);
             let mut waited = 0;
             question = String::new();
+            let mut missed = false;
             for f in frames.by_ref() {
                 waited += 1;
                 if let Some(p) = ask.feed(&f) {
-                    question = transcribe(&whisper, &model, &p).unwrap_or_default();
+                    missed = gaps.hit(p.len());
+                    if !missed {
+                        question = transcribe(&whisper, &model, &p).unwrap_or_default();
+                    }
                     break;
                 }
                 if waited > 80 + 150 {
                     break;
                 }
+            }
+            if missed {
+                note(MISSED);
+                quiet_until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                seg = Segmenter::new(8, 50);
+                continue;
             }
         }
         // "Cancel that", "no, I meant X", "resume": for a task that is running
@@ -2409,9 +2569,12 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.clone().into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| transcripts.borrow_mut().next(),
-        );
+        )
+        .ok()
+        .flatten();
         // Capped at 3 pieces.
         assert_eq!(
             got.as_deref(),
@@ -2424,12 +2587,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.clone().into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| {
                 calls.set(calls.get() + 1);
                 Some("What time is it?".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got_normal.as_deref(), Some("What time is it?"));
         assert_eq!(calls.get(), 1);
 
@@ -2439,12 +2605,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.into_iter(),
             60,
             false,
+            &Gaps::default(),
             || {},
             |_| {
                 calls_off.set(calls_off.get() + 1);
                 Some("Open the browser and".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got_off.as_deref(), Some("Open the browser and"));
         assert_eq!(calls_off.get(), 1);
     }
@@ -2461,12 +2630,15 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             frames.into_iter(),
             60,
             true,
+            &Gaps::default(),
             || {},
             |_| {
                 calls.set(calls.get() + 1);
                 Some("Check the".into())
             },
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got.as_deref(), Some("Check the"));
         assert_eq!(calls.get(), 1);
     }
@@ -2484,11 +2656,114 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         let got = barge_with(
             frames.into_iter(),
             true,
+            &Gaps::default(),
             || true,
             || stopped.set(stopped.get() + 1),
             |_| transcripts.borrow_mut().next(),
-        );
+        )
+        .ok()
+        .flatten();
         assert_eq!(got.as_deref(), Some("wait"));
         assert_eq!(stopped.get(), 1);
+    }
+
+    /// Frames as the microphone hands them out, counted by `gaps` the way
+    /// `watched` does, with audio lost at frame `lost_at`.
+    fn counted(
+        frames: Vec<Vec<i16>>,
+        gaps: &Gaps,
+        lost_at: Option<usize>,
+    ) -> impl Iterator<Item = Vec<i16>> {
+        let gaps = gaps.clone();
+        frames.into_iter().enumerate().map(move |(i, f)| {
+            gaps.frame(Some(i) == lost_at);
+            f
+        })
+    }
+
+    #[test]
+    fn a_yes_with_a_hole_in_it_is_never_a_yes() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        let said = std::cell::Cell::new(0);
+        for lost_at in [CALIBRATE + 5, CALIBRATE + 2, CALIBRATE + 8 + 6 + 1] {
+            let gaps = Gaps::default();
+            let got = answer_with(
+                counted(frames.clone(), &gaps, Some(lost_at)),
+                60,
+                true,
+                &gaps,
+                || {},
+                |_| {
+                    said.set(said.get() + 1);
+                    Some("yes".into())
+                },
+            );
+            assert!(got.is_err(), "a loss at frame {lost_at}");
+        }
+        assert_eq!(said.get(), 0, "a spoiled piece is not even transcribed");
+        // The same audio with nothing lost.
+        let gaps = Gaps::default();
+        let got = answer_with(
+            counted(frames, &gaps, None),
+            60,
+            true,
+            &gaps,
+            || {},
+            |_| Some("yes".into()),
+        );
+        assert_eq!(got.ok().flatten().as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn a_loss_in_a_later_piece_of_a_turn_spoils_the_whole_turn() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 4));
+        let second = frames.len() + 3;
+        push_piece(&mut frames, 8, 6);
+        let gaps = Gaps::default();
+        let texts = std::cell::RefCell::new(vec!["delete".to_string(), "the backup".into()]);
+        let got = answer_with(
+            counted(frames, &gaps, Some(second)),
+            60,
+            true,
+            &gaps,
+            || {},
+            |_| Some(texts.borrow_mut().remove(0)),
+        );
+        assert!(got.is_err(), "the first piece was clean, the turn is not");
+    }
+
+    #[test]
+    fn a_loss_long_before_a_piece_does_not_spoil_it() {
+        let mut frames = vec![tone(20); CALIBRATE + 2 + 3 * GAP_GUARD_FRAMES];
+        push_piece(&mut frames, 8, 6);
+        let gaps = Gaps::default();
+        let got = answer_with(
+            counted(frames, &gaps, Some(1)),
+            60,
+            true,
+            &gaps,
+            || {},
+            |_| Some("what time is it".into()),
+        );
+        assert_eq!(got.ok().flatten().as_deref(), Some("what time is it"));
+    }
+
+    #[test]
+    fn talking_over_with_a_hole_in_it_is_not_asked() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 6, 8);
+        let gaps = Gaps::default();
+        let got = barge_with(
+            counted(frames, &gaps, Some(CALIBRATE + 4)),
+            true,
+            &gaps,
+            || true,
+            || {},
+            |_| Some("do not delete it".into()),
+        );
+        assert!(got.is_err());
     }
 }
