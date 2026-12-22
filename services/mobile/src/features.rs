@@ -1,6 +1,13 @@
 //! Features the person switched off (`friday feature <name> off`, the
 //! Features page). The list is read each time, so a switch counts from the
 //! next ask without a restart.
+//!
+//! On Windows the tray's Settings and the presets (simple mode, quiet) write the list into
+//! `FRIDAY_FEATURES_OFF` in `friday.env`, not into a `features-off` file, and do not restart the
+//! daemon for most switches. So there the daemon reads that value live from `friday.env`
+//! ([`off_var`]), through the same cached reader as private mode, and a value in the file wins
+//! over the environment the daemon was started with: a switch turned back on works too.
+//! Linux is unchanged: the environment, and the `features-off` file.
 
 use std::path::PathBuf;
 
@@ -38,10 +45,51 @@ fn off_file() -> PathBuf {
     config_dir().join("features-off")
 }
 
+/// The switches that are off in `FRIDAY_FEATURES_OFF` (comma-separated): on Windows what
+/// `friday.env` in `config_dir` says now, else the environment the process started with.
+pub fn off_var(config_dir: &std::path::Path) -> String {
+    let start = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    if cfg!(windows) {
+        live_off_var(&config_dir.join("friday.env"), &start)
+    } else {
+        start
+    }
+}
+
+/// What `friday.env` says is off, read now (see the module note). `start` is the variable the
+/// process started with. No file: `start` (nothing was ever written). A file without the key: all
+/// on, whatever `start` says (the last switch was turned back on). A file that cannot be read:
+/// the last value it had, else `start`, so a switch that was off never turns on by itself.
+pub(crate) fn live_off_var(env_file: &std::path::Path, start: &str) -> String {
+    use crate::find_launch::{env_file_text_cached, env_text_value, EnvText};
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, String>>> =
+        std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match env_file_text_cached(env_file) {
+        EnvText::Text(text) => {
+            let value = env_text_value(&text, "FRIDAY_FEATURES_OFF").unwrap_or_default();
+            last.get_or_insert_with(Default::default)
+                .insert(env_file.to_path_buf(), value.clone());
+            value
+        }
+        EnvText::Missing => {
+            if let Some(known) = last.as_mut() {
+                known.remove(env_file);
+            }
+            start.to_string()
+        }
+        EnvText::Unreadable => last
+            .as_ref()
+            .and_then(|known| known.get(env_file))
+            .cloned()
+            .unwrap_or_else(|| start.to_string()),
+    }
+}
+
 /// Whether `name` is on: not a line of the file, nor in the variable.
 pub fn on(name: &str) -> bool {
     let file = std::fs::read_to_string(off_file()).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(&config_dir());
     on_in(&file, &var, name)
 }
 
@@ -51,7 +99,7 @@ pub fn on(name: &str) -> bool {
 pub fn opt_in_on(name: &str) -> bool {
     let dir = config_dir();
     let file = std::fs::read_to_string(dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(&dir);
     opt_in_on_in(&dir, &file, &var, name)
 }
 
@@ -66,7 +114,7 @@ fn on_in(file: &str, var: &str, name: &str) -> bool {
 /// Like [`opt_in_on`] for a given config folder (a test, or a caller that was handed one).
 pub(crate) fn opt_in_on_dir(config_dir: &std::path::Path, name: &str) -> bool {
     let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(config_dir);
     opt_in_on_in(config_dir, &file, &var, name)
 }
 
@@ -92,7 +140,7 @@ pub(crate) fn opt_in_on_in_dir(config_dir: &std::path::Path, name: &str) -> bool
 
 pub(crate) fn on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
     let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
-    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    let var = off_var(config_dir);
     on_in(&file, &var, name)
 }
 
@@ -165,7 +213,101 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
 
 #[cfg(test)]
 mod tests {
-    use super::{disable_in, on_in, on_in_dir, opt_in_on_in};
+    use super::{disable_in, live_off_var, on_in, on_in_dir, opt_in_on_in};
+
+    /// `friday.env` written the way the tray does (a new file renamed over the old one).
+    fn write_env(dir: &std::path::Path, text: &str) {
+        let tmp = dir.join("friday.env.tmp");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(&tmp, dir.join("friday.env")).unwrap();
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("friday-live-sw-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // Windows: Settings writes the list into friday.env under a daemon that is running.
+    #[test]
+    fn a_switch_turned_off_in_friday_env_counts_at_once_and_on_again_too() {
+        let dir = temp("offon");
+        let env = dir.join("friday.env");
+        // No file: the environment the daemon started with.
+        assert_eq!(live_off_var(&env, "ask-timings"), "ask-timings");
+        assert_eq!(live_off_var(&env, ""), "");
+        write_env(
+            &dir,
+            "OPENAI_API_KEY=x\nFRIDAY_FEATURES_OFF=ask-timings,trace\n",
+        );
+        let var = live_off_var(&env, "");
+        assert!(!on_in("", &var, "ask-timings") && !on_in("", &var, "trace"));
+        assert!(on_in("", &var, "brief"));
+        // Turned back on: the line is gone (the last switch), the others stay as they were.
+        write_env(&dir, "OPENAI_API_KEY=x\nFRIDAY_FEATURES_OFF=trace\n");
+        let var = live_off_var(&env, "");
+        assert!(on_in("", &var, "ask-timings") && !on_in("", &var, "trace"));
+        write_env(&dir, "OPENAI_API_KEY=x\n");
+        assert_eq!(live_off_var(&env, ""), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_beats_the_environment_the_daemon_started_with() {
+        let dir = temp("beats");
+        let env = dir.join("friday.env");
+        // Started with `ask-timings` off; the person has since turned everything back on.
+        write_env(&dir, "OPENAI_API_KEY=x\n");
+        assert_eq!(live_off_var(&env, "ask-timings"), "");
+        // Started with nothing off; the file turns a switch off.
+        write_env(&dir, "FRIDAY_FEATURES_OFF=\"ask-timings\"\n");
+        assert_eq!(live_off_var(&env, ""), "ask-timings");
+        // And the file wins over a different start list (not merged with it).
+        write_env(&dir, "FRIDAY_FEATURES_OFF=trace\n");
+        assert_eq!(live_off_var(&env, "ask-timings"), "trace");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simple_mode_s_long_list_is_read_whole() {
+        // What the tray's simple mode and quiet preset write: many names, one line.
+        let dir = temp("preset");
+        write_env(
+            &dir,
+            "FRIDAY_FEATURES_OFF=trace,ask-timings,usage-page,research,ledger\n",
+        );
+        let var = live_off_var(&dir.join("friday.env"), "");
+        for name in ["trace", "ask-timings", "usage-page", "research", "ledger"] {
+            assert!(!on_in("", &var, name), "{name}");
+        }
+        assert!(on_in("", &var, "brief"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A file that cannot be read keeps the last value: a switch that was off never turns on by itself.
+    #[test]
+    fn an_unreadable_friday_env_keeps_the_last_known_list() {
+        let dir = temp("unreadable");
+        let env = dir.join("friday.env");
+        write_env(&dir, "FRIDAY_FEATURES_OFF=ask-timings\n");
+        assert_eq!(live_off_var(&env, ""), "ask-timings");
+        // A folder where the file was: present, not readable.
+        std::fs::remove_file(&env).unwrap();
+        std::fs::create_dir(&env).unwrap();
+        assert_eq!(live_off_var(&env, ""), "ask-timings", "kept");
+        // Never read before (a different file): the start environment, so a switch off at start stays off.
+        let other = temp("unreadable-new");
+        std::fs::create_dir(other.join("friday.env")).unwrap();
+        assert_eq!(live_off_var(&other.join("friday.env"), "trace"), "trace");
+        // Readable again: its text.
+        std::fs::remove_dir(&env).unwrap();
+        write_env(&dir, "OPENAI_API_KEY=x\n");
+        assert_eq!(live_off_var(&env, ""), "");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
 
     #[test]
     fn a_feature_is_on_unless_listed() {

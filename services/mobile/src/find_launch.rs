@@ -1172,9 +1172,30 @@ impl Stamp {
     }
 }
 
-type SeenEnv = Option<(PathBuf, Stamp, bool)>;
+type SeenEnv = Option<(PathBuf, Stamp, std::sync::Arc<str>)>;
+
+/// What `friday.env` holds now, as [`env_file_text_cached`] saw it.
+pub(crate) enum EnvText {
+    /// There is no such file.
+    Missing,
+    /// It is there but could not be opened or read (a lock, a bad mode, a folder).
+    Unreadable,
+    Text(std::sync::Arc<str>),
+}
 
 fn env_file_private_cached(env_file: &Path) -> bool {
+    match env_file_text_cached(env_file) {
+        EnvText::Missing => false,
+        // Present but unreadable: private.
+        EnvText::Unreadable => true,
+        EnvText::Text(text) => text.lines().any(env_line_says_private),
+    }
+}
+
+/// The text of `friday.env`, read again only when its stamp changed (the one cache for
+/// everything the daemon reads live from that file: private mode, and on Windows the switches).
+/// A file that cannot be read is [`EnvText::Unreadable`] and nothing is remembered for it.
+pub(crate) fn env_file_text_cached(env_file: &Path) -> EnvText {
     use std::io::Read;
     static SEEN: std::sync::Mutex<SeenEnv> = std::sync::Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1184,13 +1205,13 @@ fn env_file_private_cached(env_file: &Path) -> bool {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             *seen = None;
-            return false;
+            return EnvText::Missing;
         }
-        // Present but cannot be opened: private, and nothing is remembered.
-        Err(_) => return true,
+        // Present but cannot be opened: nothing is remembered.
+        Err(_) => return EnvText::Unreadable,
     };
     let Ok(meta) = file.metadata() else {
-        return true;
+        return EnvText::Unreadable;
     };
     let stamp = Stamp::of(&meta);
     // A file changed within the last couple of seconds is read every time: a timestamp has
@@ -1203,21 +1224,21 @@ fn env_file_private_cached(env_file: &Path) -> bool {
         .and_then(|m| m.elapsed().ok())
         .is_some_and(|age| age >= std::time::Duration::from_secs(2));
     if settled {
-        if let Some((path, at, private)) = seen.as_ref() {
+        if let Some((path, at, text)) = seen.as_ref() {
             if path == env_file && *at == stamp {
-                return *private;
+                return EnvText::Text(text.clone());
             }
         }
     }
     let mut text = String::new();
     match file.read_to_string(&mut text) {
         Ok(_) => {
-            let private = text.lines().any(env_line_says_private);
-            *seen = Some((env_file.to_path_buf(), stamp, private));
-            private
+            let text: std::sync::Arc<str> = text.into();
+            *seen = Some((env_file.to_path_buf(), stamp, text.clone()));
+            EnvText::Text(text)
         }
-        // Unreadable (a folder, a bad mode): private, and not remembered.
-        Err(_) => true,
+        // Unreadable (a folder, a bad mode): not remembered.
+        Err(_) => EnvText::Unreadable,
     }
 }
 
@@ -1272,24 +1293,34 @@ pub(crate) fn state_file_says_private(state_file: &Path) -> bool {
     }
 }
 
-fn env_line_says_private(line: &str) -> bool {
+/// One `KEY=value` line of `friday.env`: the key, and the value without quotes or a trailing
+/// comment (an optional `export ` first).
+fn env_line(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     let line = line
         .strip_prefix("export ")
         .map(str::trim_start)
         .unwrap_or(line);
-    let Some((key, value)) = line.split_once('=') else {
-        return false;
-    };
-    if key.trim() != "FRIDAY_PRIVATE" {
-        return false;
-    }
+    let (key, value) = line.split_once('=')?;
     let value = value.trim();
     let value = match value.chars().next() {
         Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or(""),
         _ => value.split('#').next().unwrap_or("").trim(),
     };
-    value == "1" || value.eq_ignore_ascii_case("true")
+    Some((key.trim(), value))
+}
+
+/// The value of `key` in the text of `friday.env`: the last line that sets it wins.
+pub(crate) fn env_text_value(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .filter_map(env_line)
+        .rfind(|(k, _)| *k == key)
+        .map(|(_, v)| v.to_string())
+}
+
+fn env_line_says_private(line: &str) -> bool {
+    env_line(line)
+        .is_some_and(|(k, v)| k == "FRIDAY_PRIVATE" && (v == "1" || v.eq_ignore_ascii_case("true")))
 }
 
 /// Why `launch_app` or `find_app` must not hand this app to the model while
