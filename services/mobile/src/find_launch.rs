@@ -698,7 +698,7 @@ type FolderStamp = Vec<(
 
 /// How long after its newest change a folder is still read again on every call: two
 /// changes inside one timestamp tick cannot then be missed (the rule
-/// [`env_file_private_cached`] keeps for its file).
+/// friday_intelligence::live_env keeps for `friday.env`).
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn stamp_of(dirs: &[PathBuf]) -> (FolderStamp, Option<std::time::SystemTime>) {
@@ -1149,97 +1149,10 @@ pub fn private_live() -> bool {
     private_live_in(&crate::features::config_dir())
 }
 
-/// What a file looked like when it was last read: if none of it changed, nor did its text
-/// (the CLI writes `friday.env` by renaming a new file over it, which changes the inode).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    modified: Option<std::time::SystemTime>,
-    len: u64,
-    #[cfg(unix)]
-    inode: u64,
-}
-
-impl Stamp {
-    fn of(m: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            modified: m.modified().ok(),
-            len: m.len(),
-            #[cfg(unix)]
-            inode: m.ino(),
-        }
-    }
-}
-
-type SeenEnv = Option<(PathBuf, Stamp, std::sync::Arc<str>)>;
-
-/// What `friday.env` holds now, as [`env_file_text_cached`] saw it.
-pub(crate) enum EnvText {
-    /// There is no such file.
-    Missing,
-    /// It is there but could not be opened or read (a lock, a bad mode, a folder).
-    Unreadable,
-    Text(std::sync::Arc<str>),
-}
-
 fn env_file_private_cached(env_file: &Path) -> bool {
-    match env_file_text_cached(env_file) {
-        EnvText::Missing => false,
-        // Present but unreadable: private.
-        EnvText::Unreadable => true,
-        EnvText::Text(text) => text.lines().any(env_line_says_private),
-    }
-}
-
-/// The text of `friday.env`, read again only when its stamp changed (the one cache for
-/// everything the daemon reads live from that file: private mode, and on Windows the switches).
-/// A file that cannot be read is [`EnvText::Unreadable`] and nothing is remembered for it.
-pub(crate) fn env_file_text_cached(env_file: &Path) -> EnvText {
-    use std::io::Read;
-    static SEEN: std::sync::Mutex<SeenEnv> = std::sync::Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    // One open: the stamp and the text both come from the same file, so a file replaced
-    // between a look and a read can never leave one file's stamp on another's text.
-    let mut file = match std::fs::File::open(env_file) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            *seen = None;
-            return EnvText::Missing;
-        }
-        // Present but cannot be opened: nothing is remembered.
-        Err(_) => return EnvText::Unreadable,
-    };
-    let Ok(meta) = file.metadata() else {
-        return EnvText::Unreadable;
-    };
-    let stamp = Stamp::of(&meta);
-    // A file changed within the last couple of seconds is read every time: a timestamp has
-    // a granularity (coarse on Windows, which has no inode here), so a rewrite of the same
-    // size inside one tick would look unchanged. Once it is older than that, the stamp is
-    // trusted again.
-    let settled = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.elapsed().ok())
-        .is_some_and(|age| age >= std::time::Duration::from_secs(2));
-    if settled {
-        if let Some((path, at, text)) = seen.as_ref() {
-            if path == env_file && *at == stamp {
-                return EnvText::Text(text.clone());
-            }
-        }
-    }
-    let mut text = String::new();
-    match file.read_to_string(&mut text) {
-        Ok(_) => {
-            let text: std::sync::Arc<str> = text.into();
-            *seen = Some((env_file.to_path_buf(), stamp, text.clone()));
-            EnvText::Text(text)
-        }
-        // Unreadable (a folder, a bad mode): not remembered.
-        Err(_) => EnvText::Unreadable,
-    }
+    // The one reader of `friday.env` (friday_intelligence::live_env): private mode and the switches
+    // share its cache and its parser; a file that cannot be read is private.
+    friday_intelligence::live_env::private_in_file(env_file)
 }
 
 /// The daemon's state file: the one `FRIDAY_STATE_FILE` names, else
@@ -1274,7 +1187,7 @@ pub fn private_here() -> bool {
 
 fn env_file_says_private(env_file: &Path) -> bool {
     match std::fs::read_to_string(env_file) {
-        Ok(text) => text.lines().any(env_line_says_private),
+        Ok(text) => friday_intelligence::live_env::answers_of(&text).private,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
@@ -1291,36 +1204,6 @@ pub(crate) fn state_file_says_private(state_file: &Path) -> bool {
         },
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// One `KEY=value` line of `friday.env`: the key, and the value without quotes or a trailing
-/// comment (an optional `export ` first).
-fn env_line(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
-    let line = line
-        .strip_prefix("export ")
-        .map(str::trim_start)
-        .unwrap_or(line);
-    let (key, value) = line.split_once('=')?;
-    let value = value.trim();
-    let value = match value.chars().next() {
-        Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or(""),
-        _ => value.split('#').next().unwrap_or("").trim(),
-    };
-    Some((key.trim(), value))
-}
-
-/// The value of `key` in the text of `friday.env`: the last line that sets it wins.
-pub(crate) fn env_text_value(text: &str, key: &str) -> Option<String> {
-    text.lines()
-        .filter_map(env_line)
-        .rfind(|(k, _)| *k == key)
-        .map(|(_, v)| v.to_string())
-}
-
-fn env_line_says_private(line: &str) -> bool {
-    env_line(line)
-        .is_some_and(|(k, v)| k == "FRIDAY_PRIVATE" && (v == "1" || v.eq_ignore_ascii_case("true")))
 }
 
 /// Why `launch_app` or `find_app` must not hand this app to the model while
@@ -2604,7 +2487,11 @@ mod tests {
             ("OTHER=1", false),
             ("FRIDAY_PRIVATE=", false),
         ] {
-            assert_eq!(env_line_says_private(line), on, "{line:?}");
+            assert_eq!(
+                friday_intelligence::live_env::line_says_private(line),
+                on,
+                "{line:?}"
+            );
         }
     }
 

@@ -1,0 +1,149 @@
+[
+ {
+  "name": "plain",
+  "text": "FRIDAY_FEATURES_OFF=a,b\n",
+  "bom": false,
+  "features_off": "a,b",
+  "private": false
+ },
+ {
+  "name": "no-trailing-newline",
+  "text": "FRIDAY_FEATURES_OFF=a",
+  "bom": false,
+  "features_off": "a",
+  "private": false
+ },
+ {
+  "name": "bom-first-line-switches",
+  "text": "FRIDAY_FEATURES_OFF=a,b\n",
+  "bom": true,
+  "features_off": "a,b",
+  "private": false
+ },
+ {
+  "name": "bom-first-line-private",
+  "text": "FRIDAY_PRIVATE=1\n",
+  "bom": true,
+  "features_off": null,
+  "private": true
+ },
+ {
+  "name": "bom-private-then-switches",
+  "text": "FRIDAY_PRIVATE=1\nFRIDAY_FEATURES_OFF=a\n",
+  "bom": true,
+  "features_off": "a",
+  "private": true
+ },
+ {
+  "name": "crlf",
+  "text": "FRIDAY_FEATURES_OFF=a,b\r\nFRIDAY_PRIVATE=true\r\n",
+  "bom": false,
+  "features_off": "a,b",
+  "private": true
+ },
+ {
+  "name": "hash-inside-an-unquoted-value-is-part-of-it-for-switches",
+  "text": "FRIDAY_FEATURES_OFF=a,b # note\n",
+  "bom": false,
+  "features_off": "a,b # note",
+  "private": false
+ },
+ {
+  "name": "hash-after-private-is-a-comment",
+  "text": "FRIDAY_PRIVATE=1 # on\n",
+  "bom": false,
+  "features_off": null,
+  "private": true
+ },
+ {
+  "name": "double-quotes",
+  "text": "FRIDAY_FEATURES_OFF=\"a,b\"\n",
+  "bom": false,
+  "features_off": "a,b",
+  "private": false
+ },
+ {
+  "name": "single-quotes",
+  "text": "FRIDAY_FEATURES_OFF='a,b'\n",
+  "bom": false,
+  "features_off": "a,b",
+  "private": false
+ },
+ {
+  "name": "mismatched-quotes-stay",
+  "text": "FRIDAY_FEATURES_OFF=\"a,b'\n",
+  "bom": false,
+  "features_off": "\"a,b'",
+  "private": false
+ },
+ {
+  "name": "text-after-the-closing-quote-stays",
+  "text": "FRIDAY_FEATURES_OFF=\"a\" , b\n",
+  "bom": false,
+  "features_off": "\"a\" , b",
+  "private": false
+ },
+ {
+  "name": "last-line-wins",
+  "text": "FRIDAY_FEATURES_OFF=a\nFRIDAY_FEATURES_OFF=b\n",
+  "bom": false,
+  "features_off": "b",
+  "private": false
+ },
+ {
+  "name": "a-later-empty-line-clears",
+  "text": "FRIDAY_FEATURES_OFF=a\nFRIDAY_FEATURES_OFF=\n",
+  "bom": false,
+  "features_off": "",
+  "private": false
+ },
+ {
+  "name": "comment-line",
+  "text": "# FRIDAY_FEATURES_OFF=a\n# FRIDAY_PRIVATE=1\n",
+  "bom": false,
+  "features_off": null,
+  "private": false
+ },
+ {
+  "name": "export-is-private-only",
+  "text": "export FRIDAY_FEATURES_OFF=a\nexport FRIDAY_PRIVATE=1\n",
+  "bom": false,
+  "features_off": null,
+  "private": true
+ },
+ {
+  "name": "spaces-around",
+  "text": "  FRIDAY_FEATURES_OFF = a , b  \n",
+  "bom": false,
+  "features_off": "a , b",
+  "private": false
+ },
+ {
+  "name": "other-keys-and-lookalikes",
+  "text": "OTHER=1\nXFRIDAY_FEATURES_OFF=a\n=a\nFRIDAY_PRIVATE=0\n",
+  "bom": false,
+  "features_off": null,
+  "private": false
+ },
+ {
+  "name": "private-quoted",
+  "text": "FRIDAY_PRIVATE=\"1\"\n",
+  "bom": false,
+  "features_off": null,
+  "private": true
+ },
+ {
+  "name": "private-true-any-case",
+  "text": "FRIDAY_PRIVATE=TrUe\n",
+  "bom": false,
+  "features_off": null,
+  "private": true
+ },
+ {
+  "name": "a-key-in-the-file-is-not-a-switch",
+  "text": "SOME_SETTING=value\nFRIDAY_FEATURES_OFF=trace\n",
+  "bom": false,
+  "features_off": "trace",
+  "private": false
+ }
+]

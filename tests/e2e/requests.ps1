@@ -17,7 +17,7 @@
 #   6 switch-through-friday-env    a switch the daemon reads (ask-timings) is turned off by writing friday.env the
 #                                  way Settings and the presets do (FRIDAY_FEATURES_OFF, a new file renamed over
 #                                  the old one) under the RUNNING daemon: the next ask is not timed; written back
-#                                  on (the line gone), the next ask is timed again, whatever the daemon started with
+#                                  on (the line gone), the next ask is timed again, the file wins over the daemon's start environment (which this script leaves with no list)
 # Prints "Windows N/6 pass" and a table (also to $env:GITHUB_STEP_SUMMARY); exits non-zero
 # unless all 6 pass. Tab-separated results go to $env:FRIDAY_REQUESTS_OUT (default a temp file).
 #

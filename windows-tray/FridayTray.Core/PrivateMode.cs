@@ -42,7 +42,7 @@ public static class PrivateMode
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(envFile)!);
                 var tmp = envFile + ".tmp";
-                File.WriteAllText(tmp, AppSettings.WithPrivate(File.Exists(envFile) ? File.ReadAllText(envFile) : "", on));
+                File.WriteAllText(tmp, EnvFile.ForWrite(AppSettings.WithPrivate(File.Exists(envFile) ? File.ReadAllText(envFile) : "", on)));
                 File.Move(tmp, envFile, overwrite: true);
             }
             catch (Exception e)
