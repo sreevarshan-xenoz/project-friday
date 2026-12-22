@@ -314,19 +314,31 @@ fn emit(obj: &serde_json::Value) {
     WRITTEN.with(|w| w.borrow_mut().push(obj.clone()));
 }
 
+/// One writer at a time: an append never lands in the middle of a rotation, which reads the
+/// file and renames a shorter one over it (an append in between was lost or torn).
+static WRITER: Mutex<()> = Mutex::new(());
+
+/// The file is kept small: the newest 2000 lines once it grows past about 200 KB.
+const ROTATE_OVER_BYTES: u64 = 200_000;
+const KEEP_LINES: usize = 2000;
+
 #[cfg_attr(test, allow(dead_code))]
 fn write_line(line: &str) {
-    let p = path();
-    let _ = crate::jsonl::append(&p, line);
-    // Kept small: the newest 2000 lines once it grows past about 200 KB.
-    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 200_000) {
-        if let Ok(text) = std::fs::read_to_string(&p) {
+    write_line_in(&path(), line, ROTATE_OVER_BYTES, KEEP_LINES);
+}
+
+fn write_line_in(p: &std::path::Path, line: &str, rotate_over: u64, keep_lines: usize) {
+    // A writer that panicked holds nothing half done: its lock is still good.
+    let _one = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = crate::jsonl::append(p, line);
+    if std::fs::metadata(p).is_ok_and(|m| m.len() > rotate_over) {
+        if let Ok(text) = std::fs::read_to_string(p) {
             let lines: Vec<&str> = text.lines().collect();
-            let keep = lines[lines.len().saturating_sub(2000)..].join("\n") + "\n";
+            let keep = lines[lines.len().saturating_sub(keep_lines)..].join("\n") + "\n";
             // A reader never sees it half written.
             let tmp = p.with_extension("jsonl.tmp");
             if std::fs::write(&tmp, keep).is_ok() {
-                let _ = std::fs::rename(&tmp, &p);
+                let _ = std::fs::rename(&tmp, p);
             }
         }
     }
@@ -619,6 +631,61 @@ mod tests {
             out.contains("cancel acknowledged: 12 ms / 12 ms (1)"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn appends_during_rotations_never_tear_or_interleave_a_line() {
+        let dir = std::env::temp_dir().join(format!("friday-timings-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("timings.jsonl");
+        // 8 appenders, 600 lines each, a file that rotates every ~300 lines: many rotations
+        // overlap the appends.
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for n in 0..600 {
+                        let line = format!(
+                            "{{\"t\":{t},\"n\":{n},\"pad\":\"{}\"}}",
+                            "x".repeat(40 + (n % 7) * 9)
+                        );
+                        write_line_in(&p, &line, 60_000, 300);
+                    }
+                })
+            })
+            .collect();
+        for h in threads {
+            h.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.is_empty());
+        for l in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(l)
+                .unwrap_or_else(|e| panic!("a torn or interleaved line {l:?}: {e}"));
+            assert!(
+                v["t"].is_u64() && v["n"].is_u64() && v["pad"].is_string(),
+                "{l}"
+            );
+        }
+        assert!(text.ends_with('\n'));
+        // Rotation only trims the front: each appender's kept lines run on without a gap (an
+        // append that a racing rotation threw away would leave one).
+        let mut last: [Option<u64>; 8] = [None; 8];
+        for l in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let (t, n) = (v["t"].as_u64().unwrap() as usize, v["n"].as_u64().unwrap());
+            if let Some(prev) = last[t] {
+                assert_eq!(n, prev + 1, "thread {t} lost a line between {prev} and {n}");
+            }
+            last[t] = Some(n);
+        }
+        // Rotation ran: of the 4,800 lines appended, far fewer are left.
+        assert!(
+            text.lines().count() < 1500,
+            "{} lines",
+            text.lines().count()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
