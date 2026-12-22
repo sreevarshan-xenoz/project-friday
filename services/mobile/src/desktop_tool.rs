@@ -661,7 +661,13 @@ impl DesktopControlTool {
             fl::OpenAsk::Open(names) if ctx.start_menu => {
                 let guarded = Guarded { tool: self };
                 let adapter: &dyn ActionAdapter = &guarded;
-                let rows = fl::start_rows_for_ask(adapter, &ctx, goal).await;
+                let request = self
+                    .ticket
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|t| t.request().0.to_string());
+                let rows = fl::start_rows_for_ask(adapter, request.as_deref(), goal).await;
                 let hit = fl::exact_start(&rows, &names)?;
                 start = Some(json!({"name": hit.name, "key": hit.key, "target": hit.target}));
                 let row = fl::Row {
@@ -1782,6 +1788,11 @@ impl DesktopControlTool {
         // "open X" naming one installed app is the first step, with no model; else a
         // short click command naming one control is.
         let mut open = self.open_step(&goal).await;
+        // A refusal or a cancel inside the open step's own reads ends the ask as it does anywhere
+        // else; it is never read as "no rows" and handed to the model.
+        if let Some(stop) = self.take_stop() {
+            return self.stopped(stop, "windows", &steps);
+        }
         let open_said = open.as_ref().map(|o| (o.said.clone(), o.name.clone()));
         let mut fast = if open.is_some() {
             None
@@ -6107,12 +6118,30 @@ mod tests {
     #[tokio::test]
     async fn a_windows_exact_open_is_gated_like_any_step() {
         let apps = host_list(&["Notepad"]);
-        // Cancelled before it goes out.
-        let (t, desk) = windows_tool(apps.clone(), Script::new(&[]), json!([]));
+        // Cancelled before it goes out: the ask ends there. The list is not read, a refused read is
+        // not "no rows", and the model is not asked about it.
+        let model = Script::new(&[r#"{"done":"Model."}"#]);
+        let (t, desk) = windows_tool(apps.clone(), model.clone(), json!([]));
         t.abort.store(true, Ordering::SeqCst);
         let r = run(&t, "open Notepad").await;
         assert!(!r.success);
         assert!(sent(&desk, "start_open").is_empty());
+        assert!(
+            sent(&desk, "start_apps").is_empty(),
+            "nothing is read after a cancel"
+        );
+        assert!(
+            model.prompts.lock().unwrap().is_empty(),
+            "the model was asked after a cancel"
+        );
+        // The same for a switch: a cancel ends it, the model is not asked.
+        let model = Script::new(&[r#"{"done":"Model."}"#]);
+        let (t, desk) = windows_tool(apps.clone(), model.clone(), json!([]));
+        t.abort.store(true, Ordering::SeqCst);
+        let r = run(&t, "switch to Notepad").await;
+        assert!(!r.success);
+        assert!(sent(&desk, "focus_window").is_empty());
+        assert!(model.prompts.lock().unwrap().is_empty());
         // Where every step asks: it asks and starts nothing.
         let (mut t, desk) = windows_tool(apps.clone(), Script::new(&[]), json!([]));
         t.ask_all = true;

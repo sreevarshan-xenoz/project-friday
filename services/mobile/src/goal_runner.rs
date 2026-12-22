@@ -4051,7 +4051,8 @@ impl InvestigationStrategy for LocalCommandFirst {
             return InvestigationPlan::default();
         }
         // Already settled for this ask, when it came through `run_goal_inner` (no read here).
-        if (self.exact_open_on)() && crate::find_launch::resolve_exact_open(goal, false).await {
+        if (self.exact_open_on)() && crate::find_launch::resolve_exact_open(goal, false, None).await
+        {
             return InvestigationPlan::default();
         }
         self.model.investigate(goal).await
@@ -5204,7 +5205,7 @@ impl GoalRunner {
         // thread for blocking work, before the planner is asked anything about the ask: every
         // later question (raw or with context added) is answered from it.
         if crate::features::on("find-launch") {
-            crate::find_launch::resolve_exact_open(&goal, true).await;
+            crate::find_launch::resolve_exact_open(&goal, true, Some(&id)).await;
         }
         let local_music = crate::features::on(crate::music::SWITCH)
             && friday_goal_execution::planning::routes_to_music_control(&goal);

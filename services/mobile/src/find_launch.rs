@@ -945,44 +945,65 @@ pub fn start_rows_from(found: &Value) -> Vec<StartRow> {
         .collect()
 }
 
-/// The host's Start menu list, read now. A host that does not know the verb (an older one)
-/// or fails gives an empty list, so the model decides as before: nothing here ever opens by
-/// name.
+/// The longest the daemon waits, in all, for the host's Start menu list (connecting, asking and the
+/// answer). A hung or dead host is then the model's path: the ask goes on as it did before the exact
+/// open existed, and nothing waits on the host for the rest of the ask.
+pub const START_LIST_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The host's Start menu list, read now. A host that does not know the verb (an older one),
+/// fails or does not answer within [`START_LIST_LIMIT`] gives an empty list, so the model
+/// decides as before: nothing here ever opens by name. (A dispatch refusal or a cancel inside
+/// the call is left by the guarded adapter for the caller to end the ask with; see the open step.)
 pub async fn start_rows(adapter: &dyn ActionAdapter) -> Arc<Vec<StartRow>> {
-    Arc::new(
-        call(adapter, "start_apps", json!({}))
-            .await
-            .map(|found| start_rows_from(&found))
-            .unwrap_or_default(),
-    )
+    let read = tokio::time::timeout(START_LIST_LIMIT, call(adapter, "start_apps", json!({}))).await;
+    Arc::new(match read {
+        Ok(Ok(found)) => start_rows_from(&found),
+        Ok(Err(_)) => Vec::new(),
+        Err(_) => {
+            tracing::info!(
+                "the host did not answer the Start menu list within {} ms: the model decides",
+                START_LIST_LIMIT.as_millis()
+            );
+            Vec::new()
+        }
+    })
 }
 
 /// The list read at the start of an ask ([`resolve_exact_open_in`]), kept for the open step of
-/// the same ask (a few seconds, taken once), so the host is asked once per ask.
-type Kept = HashMap<MemoKey, (std::time::Instant, Arc<Vec<StartRow>>)>;
+/// THAT request (a few seconds, taken once), so the host is asked once per ask and one ask never
+/// uses another's list, whatever words they share.
+type Kept = HashMap<(String, String), (std::time::Instant, Arc<Vec<StartRow>>)>;
 static KEPT_ROWS: Mutex<Option<Kept>> = Mutex::new(None);
 
-fn keep_rows(key: MemoKey, rows: Arc<Vec<StartRow>>) {
+fn kept_key(request: &str, goal: &str) -> (String, String) {
+    (
+        request.to_string(),
+        friday_goal_execution::planning::goal_segment(goal).to_string(),
+    )
+}
+
+fn keep_rows(request: &str, goal: &str, rows: Arc<Vec<StartRow>>) {
     let mut slot = KEPT_ROWS.lock().unwrap_or_else(|e| e.into_inner());
     let kept = slot.get_or_insert_with(HashMap::new);
     kept.retain(|_, (at, _)| at.elapsed() < MEMO_LIFE);
-    kept.insert(key, (std::time::Instant::now(), rows));
+    kept.insert(kept_key(request, goal), (std::time::Instant::now(), rows));
 }
 
-/// The list for this ask: the one read at its start when there is one, else the host is asked
-/// now.
+/// The list for this request: the one read at its start when there is one, else the host is
+/// asked now (and a failure there is empty).
 pub async fn start_rows_for_ask(
     adapter: &dyn ActionAdapter,
-    ctx: &Ctx,
+    request: Option<&str>,
     goal: &str,
 ) -> Arc<Vec<StartRow>> {
-    let key = memo_key(ctx, goal);
-    let kept = KEPT_ROWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|m| m.remove(&key))
-        .filter(|(at, _)| at.elapsed() < MEMO_LIFE);
+    let kept = request.and_then(|r| {
+        KEPT_ROWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|m| m.remove(&kept_key(r, goal)))
+            .filter(|(at, _)| at.elapsed() < MEMO_LIFE)
+    });
     match kept {
         Some((_, rows)) => rows,
         None => start_rows(adapter).await,
@@ -1095,7 +1116,7 @@ pub fn exact_open_known(goal: &str) -> bool {
 /// parse as an open or switch ask). `fresh` reads again even if the same words were settled a
 /// moment ago (the start of an ask); otherwise a kept answer is used. Words that are not an
 /// open ask (the usual case) cost one parse and nothing else.
-pub async fn resolve_exact_open(goal: &str, fresh: bool) -> bool {
+pub async fn resolve_exact_open(goal: &str, fresh: bool, request: Option<&str>) -> bool {
     #[cfg(windows)]
     let host = Some(crate::desktop_windows::WindowsDesktop::for_current_session());
     #[cfg(not(windows))]
@@ -1105,6 +1126,7 @@ pub async fn resolve_exact_open(goal: &str, fresh: bool) -> bool {
         host.as_ref().map(|h| h as &dyn ActionAdapter),
         goal,
         fresh,
+        request,
     )
     .await
 }
@@ -1115,6 +1137,7 @@ pub async fn resolve_exact_open_in(
     host: Option<&dyn ActionAdapter>,
     goal: &str,
     fresh: bool,
+    request: Option<&str>,
 ) -> bool {
     let Some(ask) = parse_open(goal) else {
         return false;
@@ -1132,7 +1155,9 @@ pub async fn resolve_exact_open_in(
         let rows = start_rows(host).await;
         let (OpenAsk::Open(names) | OpenAsk::Switch(names)) = ask;
         let known = exact_start(&rows, &names).is_some();
-        keep_rows(key.clone(), rows);
+        if let Some(request) = request {
+            keep_rows(request, goal, rows);
+        }
         memo_set(key, known);
         return known;
     }
@@ -2313,23 +2338,30 @@ mod tests {
         assert_eq!(asked(), 0, "the sync question never reads");
         // Words that are no open ask never reach the host.
         for no in ["what is the weather", "tell me a joke", "open Zebra? "] {
-            assert!(!resolve_exact_open_in(&ctx, Some(&host), no, true).await);
+            assert!(!resolve_exact_open_in(&ctx, Some(&host), no, true, None).await);
         }
         assert_eq!(asked(), 0);
         // One ask: one read at its start; the same ask again (not fresh) and the sync question
-        // answer from what was settled; the open step takes the list that was read.
-        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", true).await);
+        // answer from what was settled; the open step takes the list that was read FOR ITS REQUEST.
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", true, Some("r1")).await);
         assert_eq!(asked(), 1);
-        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", false).await);
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", false, None).await);
         assert!(known_in(&ctx, "open Zebra", false));
         assert_eq!(asked(), 1, "the host is asked once per ask");
-        let rows = start_rows_for_ask(&host, &ctx, "open Zebra").await;
-        assert_eq!(asked(), 1, "the open step uses the list read at the start");
-        let _ = start_rows_for_ask(&host, &ctx, "open Zebra").await;
-        assert_eq!(asked(), 2, "taken once: a later ask reads again");
+        // Another request with the same words never takes this request's list: it reads for itself.
+        let _ = start_rows_for_ask(&host, Some("r2"), "open Zebra").await;
+        assert_eq!(asked(), 2, "a list is kept for its own request only");
+        let rows = start_rows_for_ask(&host, Some("r1"), "open Zebra").await;
+        assert_eq!(
+            asked(),
+            2,
+            "the open step uses the list read at the start of its request"
+        );
+        let _ = start_rows_for_ask(&host, Some("r1"), "open Zebra").await;
+        assert_eq!(asked(), 3, "taken once: a later read asks again");
         // A switch to a program with a row counts too; a partial name, an unknown one, a name
         // with a bad key and a name the key cannot carry do not.
-        assert!(resolve_exact_open_in(&ctx, Some(&host), "switch to Zulu", true).await);
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "switch to Zulu", true, None).await);
         for no in [
             "open Zeb",
             "open Calculator",
@@ -2337,17 +2369,59 @@ mod tests {
             "open Cafe\u{e9}",
         ] {
             assert!(
-                !resolve_exact_open_in(&ctx, Some(&host), no, true).await,
+                !resolve_exact_open_in(&ctx, Some(&host), no, true, None).await,
                 "{no}"
             );
         }
         // No host (an old one answers an error, or there is none): no.
-        assert!(!resolve_exact_open_in(&ctx, None, "open Zebra", true).await);
+        assert!(!resolve_exact_open_in(&ctx, None, "open Zebra", true, None).await);
         // The rows are the host's: one name, one row; two bad ones are left out.
         assert_eq!(rows.len(), 2);
         let hit = exact_start(&rows, &["zebra".to_string()]).unwrap();
         assert_eq!(hit.key, "00aa00aa00aa00aa");
         assert!(exact_start(&rows, &["note".to_string()]).is_none());
+    }
+
+    /// A host that never answers (hung, or dead behind a pipe that accepts and says nothing): the wait is
+    /// the named limit, then the ask is the model's, and nothing is kept as a list.
+    struct HungHost;
+
+    #[async_trait]
+    impl ActionAdapter for HungHost {
+        fn tool(&self) -> &str {
+            "desktop"
+        }
+        fn actions(&self) -> Vec<&str> {
+            vec![]
+        }
+        async fn execute(&self, _req: ActionRequest) -> ActionResult {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_costs_the_named_limit_and_then_the_model_decides() {
+        let ctx = Ctx {
+            app_dirs: None,
+            start_menu: true,
+            private: false,
+            state: None,
+        };
+        let started = tokio::time::Instant::now();
+        assert!(
+            !resolve_exact_open_in(&ctx, Some(&HungHost), "open Zebra", true, Some("r9")).await
+        );
+        assert_eq!(started.elapsed(), START_LIST_LIMIT);
+        assert!(START_LIST_LIMIT <= std::time::Duration::from_secs(1));
+        // The open step of the same request then reads nothing more from the dead host.
+        let before = tokio::time::Instant::now();
+        let rows = start_rows_for_ask(&HungHost, Some("r9"), "open Zebra").await;
+        assert!(rows.is_empty());
+        assert_eq!(
+            before.elapsed(),
+            std::time::Duration::ZERO,
+            "no second wait"
+        );
     }
 
     #[test]
@@ -3338,7 +3412,7 @@ mod tests {
         assert!(!known_in(&ctx, other, false));
         // An ask that is not an open ask costs no thread and no read.
         let before = stamps_of(&dir);
-        assert!(!resolve_exact_open("what time is it", true).await);
+        assert!(!resolve_exact_open("what time is it", true, None).await);
         assert_eq!(stamps_of(&dir), before);
     }
 
