@@ -12,7 +12,11 @@ namespace FridayTray.Core;
 /// </summary>
 public sealed partial class AskGoal : IDisposable
 {
-    /// <summary>friday-ctl says within this long whether the daemon took the ask (it gives up after 10 s).</summary>
+    /// <summary>
+    /// The longest a replaced ask keeps its friday-ctl alive to read its goal's id. The tray's own bound:
+    /// friday-ctl waits about 10 s for the daemon's reply, but its start, its stdin and its connection come
+    /// before that, so it can take longer.
+    /// </summary>
     public static readonly TimeSpan AdmissionWait = TimeSpan.FromSeconds(10);
 
     private enum Reply { NotStarted, Reading, Over }

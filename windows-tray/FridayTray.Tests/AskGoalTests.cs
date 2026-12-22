@@ -85,15 +85,18 @@ public class AskGoalTests
     }
 
     [Fact]
-    public async Task Replaced_before_the_id_and_it_never_comes_friday_ctl_is_stopped_after_a_bound_and_nothing_is_cancelled()
+    public async Task Replaced_before_the_id_and_it_never_comes_friday_ctl_is_stopped_after_the_bound_and_nothing_is_cancelled()
     {
         var cancelled = new List<string>();
-        using var goal = new AskGoal(cancelled.Add, TimeSpan.FromMilliseconds(50));
+        using var goal = new AskGoal(cancelled.Add, TimeSpan.FromMilliseconds(100));
+        var stopped = new TaskCompletionSource();
+        goal.Kill.Register(() => stopped.TrySetResult());
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         goal.Replaced();
-        var kill = goal.Kill;
-        Assert.False(kill.IsCancellationRequested);
-        await Task.Delay(1000);
-        Assert.True(kill.IsCancellationRequested);
+        Assert.False(stopped.Task.IsCompleted);
+        Assert.Same(stopped.Task, await Task.WhenAny(stopped.Task, Task.Delay(3000)));
+        // After the bound, not at once and not much later.
+        Assert.InRange(clock.ElapsedMilliseconds, 80, 1500);
         Assert.Empty(cancelled);
         Assert.True(AskGoal.AdmissionWait <= TimeSpan.FromSeconds(10));
     }
@@ -151,22 +154,32 @@ public class AskGoalTests
         var (run, cancelled) = Run();
         var a = run.Begin();
         Feed(a.Goal, Admission);
+        // friday-ctl ended by itself (the goal is over); the ask is still the current one when the next begins.
         a.Goal.Ended();
-        a.Dispose();
+        Assert.True(a.IsCurrent);
         using var b = run.Begin();
         Assert.Empty(cancelled);
+        a.Dispose();
     }
 
     [Fact]
-    public void A_goal_the_tray_did_not_start_is_never_cancelled()
+    public void Goals_from_elsewhere_are_never_cancelled_and_never_by_a_bare_cancel()
     {
-        // The tray names only an id it read from its own friday-ctl: with none read, a new ask cancels nothing,
-        // however many goals run in the daemon (friday-ctl, the phone, a standing task).
-        var (run, cancelled) = Run();
+        // The only ids the tray cancels are those friday-ctl printed for its own asks. Other goals show up
+        // in other places (state.json's current and queue, another reply); none of that is taken for an id.
+        var cancelled = new List<string>();
+        var run = new AskRun(cancelled.Add);
         using var a = run.Begin();
+        Feed(a.Goal, Admission);
+        Feed(a.Goal, "  \"request_id\": \"" + Other + "\"", "{ \"current\": { \"id\": \"" + Other + "\" } }");
+        // The next ask was turned away (busy) and gave no id; then a third replaces it.
         using var b = run.Begin();
+        Feed(b.Goal, "{", "  \"admission\": \"busy\",", "  \"error\": \"busy\"", "}");
         using var c = run.Begin();
-        Assert.Empty(cancelled);
+        using var d = run.Begin();
+        // Only the first ask's own id, once; nothing empty, nothing else.
+        Assert.Equal([Old], cancelled);
+        Assert.All(cancelled, id => Assert.StartsWith("goal-", id));
     }
 
     [Fact]
@@ -193,6 +206,72 @@ public class AskGoalTests
         Assert.True(run.CancelCurrent());
         Assert.Empty(cancelled);
         Assert.True(a.Goal.Kill.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void A_replaced_ask_is_cancelled_the_moment_it_is_replaced_before_friday_ctl_is_stopped()
+    {
+        // The card and the voice follow ask.Cancel (the tray registers on it), which fires at the replacement
+        // while the old friday-ctl may live on, waiting for the goal's id.
+        var (run, cancelled) = Run();
+        using var a = run.Begin();
+        var fired = false;
+        var kill = a.Goal.Kill;
+        var killedAtThatMoment = true;
+        using var registration = a.Cancel.Register(() =>
+        {
+            fired = true;
+            killedAtThatMoment = kill.IsCancellationRequested;
+        });
+        using var b = run.Begin();
+        Assert.True(fired);
+        Assert.False(killedAtThatMoment);
+        Assert.False(kill.IsCancellationRequested);
+        Assert.Empty(cancelled);
+    }
+
+    [Fact]
+    public void At_exit_every_replaced_ask_still_waiting_stops_and_no_cancel_starts_after()
+    {
+        var (run, cancelled) = Run();
+        using var a = run.Begin();
+        using var b = run.Begin();
+        using var c = run.Begin();
+        Assert.False(a.Goal.Kill.IsCancellationRequested);
+        Assert.False(b.Goal.Kill.IsCancellationRequested);
+        run.StopAll();
+        Assert.True(a.Goal.Kill.IsCancellationRequested);
+        Assert.True(b.Goal.Kill.IsCancellationRequested);
+        Assert.True(c.Goal.Kill.IsCancellationRequested);
+        // Their replies arrive late: nothing is cancelled now.
+        Feed(a.Goal, Admission);
+        Feed(b.Goal, "{", "  \"request_id\": \"" + Other + "\"", "}");
+        Assert.Empty(cancelled);
+    }
+
+    [Fact]
+    public void At_panic_replaced_asks_stop_and_the_current_one_is_left()
+    {
+        var (run, cancelled) = Run();
+        using var a = run.Begin();
+        using var b = run.Begin();
+        run.StopReplaced();
+        Assert.True(a.Goal.Kill.IsCancellationRequested);
+        Assert.False(b.Goal.Kill.IsCancellationRequested);
+        Feed(a.Goal, Admission);
+        Assert.Empty(cancelled);
+    }
+
+    [Fact]
+    public void An_ended_replaced_ask_is_forgotten_and_a_stop_all_after_it_is_harmless()
+    {
+        var (run, cancelled) = Run();
+        var a = run.Begin();
+        using var b = run.Begin();
+        a.Dispose();
+        run.StopAll();
+        Assert.Empty(cancelled);
+        Assert.True(b.Goal.Kill.IsCancellationRequested);
     }
 
     [Fact]

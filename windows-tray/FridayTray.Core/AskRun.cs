@@ -25,6 +25,8 @@ public sealed class AskRun(Action<string>? cancelGoal = null)
 {
     private readonly object _lock = new();
     private Token? _current;
+    // Replaced asks whose friday-ctl may still be waiting a moment for its goal's id.
+    private readonly HashSet<Token> _replaced = [];
     private bool _stage;
 
     public bool Running { get { lock (_lock) return _current is not null; } }
@@ -39,6 +41,8 @@ public sealed class AskRun(Action<string>? cancelGoal = null)
         {
             old = _current;
             _current = token;
+            if (old is not null)
+                _replaced.Add(old);
         }
         old?.Replace();
         return token;
@@ -55,6 +59,29 @@ public sealed class AskRun(Action<string>? cancelGoal = null)
             current = _current;
         current?.Stop();
         return current is not null;
+    }
+
+    /// <summary>
+    /// The tray is exiting: the current ask and every replaced one still waiting for its goal's id stop their
+    /// friday-ctl, and no goal is named after this (the daemon goes with the tray).
+    /// </summary>
+    public void StopAll()
+    {
+        Token[] all;
+        lock (_lock)
+            all = _current is null ? [.. _replaced] : [.. _replaced, _current];
+        foreach (var token in all)
+            token.Stop();
+    }
+
+    /// <summary>Panic: replaced asks still waiting for an id stop, and none starts a cancel any more. The current ask is left to end with the daemon.</summary>
+    public void StopReplaced()
+    {
+        Token[] replaced;
+        lock (_lock)
+            replaced = [.. _replaced];
+        foreach (var token in replaced)
+            token.Stop();
     }
 
     /// <summary>A step that is not a model question; cancels the running ask only if <see cref="InflightPolicy"/> says so.</summary>
@@ -135,6 +162,7 @@ public sealed class AskRun(Action<string>? cancelGoal = null)
             {
                 if (_owner._current == this)
                     _owner._current = null;
+                _owner._replaced.Remove(this);
             }
             _cts.Dispose();
             Goal.Dispose();

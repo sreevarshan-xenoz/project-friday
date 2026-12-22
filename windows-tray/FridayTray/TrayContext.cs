@@ -1314,6 +1314,14 @@ internal sealed class TrayContext : ApplicationContext
         // A plain ask reads the daemon's goal id from friday-ctl's first lines (TD-20); a screen ask is no goal.
         if (kind != AskKind.Screen)
             onLine = ask.Goal.SawLine;
+        // A replaced ask's card and voice go the moment it is replaced, not when its friday-ctl ends: that can
+        // wait a moment for the goal's id (TD-20). Removed when this ask ends.
+        using var closeOnReplace = ask.Cancel.Register(() => ui?.Post(_ =>
+        {
+            StopSpeechOf(answer, saying);
+            if (answer is { IsClosed: false })
+                answer.Close();
+        }, null));
         _pet.Asking(true);
         CtlResult run;
         try
@@ -1842,6 +1850,8 @@ internal sealed class TrayContext : ApplicationContext
         {
             case PanicSwitch.Step.StopDaemon:
                 StopAllSpeech();
+                // A replaced ask still waiting for its goal's id starts no cancel while the daemon is going.
+                _run.StopReplaced();
                 _daemon.Stop();
                 _stoppedByPanic = true;
                 Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
@@ -2180,7 +2190,7 @@ internal sealed class TrayContext : ApplicationContext
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
         _exit.Cancel();
-        _run.CancelCurrent();
+        _run.StopAll();
         _poll.Stop();
         _hotkeys.Dispose();
         _daemon.Dispose();
