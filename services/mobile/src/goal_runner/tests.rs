@@ -9549,3 +9549,92 @@ async fn only_a_cancel_that_names_the_request_ends_its_launch_watch() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// Offline fails fast: a provider the machine cannot connect to is tried once for
+/// the whole ask (the investigation step and the answer step both ask the model),
+/// not once per step; the next ask starts fresh.
+struct CountingEndpoint {
+    name: &'static str,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl friday_intelligence::Provider for CountingEndpoint {
+    fn name(&self) -> &str {
+        self.name
+    }
+    async fn complete(&self, _m: &str, _p: &str, _j: bool) -> Result<String, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("HTTP request failed: error sending request for url \
+            (http://192.0.2.1/v1/chat/completions) (could not connect)"
+            .to_string())
+    }
+    async fn check_health(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_is_tried_once_per_ask_not_once_per_step() {
+    let counts: Vec<_> = (0..3)
+        .map(|_| Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+        .collect();
+    let mut fabric = InferenceFabric::new();
+    fabric.egress_log_path =
+        std::env::temp_dir().join(format!("friday-offline-ask-{}.jsonl", uuid::Uuid::new_v4()));
+    for (name, calls) in ["opencode", "kilo", "ovh"].into_iter().zip(&counts) {
+        fabric.register_provider(Box::new(CountingEndpoint {
+            name,
+            calls: calls.clone(),
+        }));
+        fabric.register_model(friday_intelligence::ModelInfo {
+            id: "m".into(),
+            family: "m".into(),
+            provider: name.into(),
+            latency_ms: 50,
+            reliability: 1.0,
+            capabilities: vec![],
+            max_context: 4096,
+            tier: None,
+        });
+    }
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    GoalRunner::with_fabric(bus.clone(), Arc::new(fabric)).start();
+    let tried = || -> Vec<usize> {
+        counts
+            .iter()
+            .map(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+            .collect()
+    };
+    let mut seen = Vec::new();
+    for n in 1..=2 {
+        bus.publish(Event::new(
+            "plan.goal",
+            "mobile",
+            json!({ "goal": "What does the Rust error E0308 mean?" }),
+        ))
+        .await
+        .expect("publish");
+        let ended = loop {
+            let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+                .await
+                .expect("a terminal event in time")
+                .expect("bus alive");
+            if ev.kind == "goal.completed" || ev.kind == "goal.failed" {
+                break ev;
+            }
+        };
+        assert_eq!(ended.kind, "goal.failed", "{}", ended.payload);
+        let error = ended.payload["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("Couldn't reach your AI provider"),
+            "{error}"
+        );
+        seen.push((n, tried()));
+    }
+    // Ask 1: every provider once, however many model steps the ask has. Ask 2
+    // starts fresh (the network may be back): every provider again, once.
+    assert_eq!(seen[0].1, vec![1, 1, 1], "ask 1: {seen:?}");
+    assert_eq!(seen[1].1, vec![2, 2, 2], "ask 2: {seen:?}");
+}

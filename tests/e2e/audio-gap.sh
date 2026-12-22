@@ -109,7 +109,9 @@ for old, new in [
         '  holdrace) friday_hold start; [ -z "${2:-}" ] || sleep "$2"; friday_hold end ;;\n'
         '  holdtwo) friday_hold start; ( friday_hold end ) & sleep 0.03; friday_hold start;'
         ' sleep "${2:-1.2}"; friday_hold end; wait ;;\n'
-        '  holdcancel) friday_hold start; sleep "${2:-0.3}"; ( friday_hold end ) & friday_hold cancel; wait ;;\n'
+        # The recorder is up first: on a busy machine a release before it is a tap, and rightly so.
+        '  holdcancel) rm -f "$HOME/rec-started"; friday_hold start; for _ in $(seq 100); do [ -s "$HOME/rec-started" ] && break;'
+        ' sleep 0.05; done; sleep "${2:-0.3}"; ( friday_hold end ) & friday_hold cancel; wait ;;\n'
         '  holdtimed) friday_hold start; sleep 0.6; t0=$(date +%s%N); friday_hold end; echo $(( ($(date +%s%N) - t0) / 1000000 )) >>"$HOME/end-ms" ;;\n'
         '  holdcancel2) friday_hold start; sleep 0.1; friday_hold cancel; sleep "${2:-0.5}"; friday_hold end ;;\n'
         '  holdrm) friday_hold start; sleep 0.5; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*; sleep "${2:-0.5}" ;;\n'
