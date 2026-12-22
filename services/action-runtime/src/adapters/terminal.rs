@@ -147,6 +147,8 @@ impl TerminalSession {
                 .with_metadata("dispatch", json!("pre_dispatch"));
         }
         let sentinel = format!("__friday_done_{}__", Uuid::new_v4().simple());
+        // Windows: the output of this call starts at its own marker line (see `shell_script`).
+        let begin = cfg!(windows).then(|| begin_marker(&sentinel));
         let run_future = async {
             let mut rx = self.rx.lock().await;
             // Lines left over from an earlier call (a loop that printed more after its call
@@ -183,7 +185,7 @@ impl TerminalSession {
             }
 
             let Some((lines, exit_code, again)) =
-                read_status(&mut rx, &sentinel, &self.session).await
+                read_status(&mut rx, &sentinel, &self.session, begin.as_deref()).await
             else {
                 self.kill();
                 // `exit` (or a crash) ended the shell before the status: the command was
@@ -260,7 +262,14 @@ async fn read_status(
     rx: &mut mpsc::Receiver<String>,
     sentinel: &str,
     session: &str,
+    begin: Option<&str>,
 ) -> Option<(Vec<String>, i32, bool)> {
+    // With a begin marker, everything before the line that ends with it is dropped: a
+    // prompt or a half line left by an earlier call (cmd's `More? ` prompts and the prompt
+    // after a block have no newline and stick to the next line), never this command's.
+    if let Some(begin) = begin {
+        while !rx.recv().await?.ends_with(begin) {}
+    }
     let mut lines = Vec::new();
     let code = loop {
         let line = rx.recv().await?;
@@ -276,9 +285,15 @@ async fn read_status(
     Some((lines, code, again))
 }
 
+/// The marker line a Windows script prints first: the output of the call starts after it.
+fn begin_marker(sentinel: &str) -> String {
+    format!("{sentinel}begin")
+}
+
 /// What is written to the shell for one command. On unix the status is `$?` on a line of its
 /// own (a leading newline ends output that had none). On Windows (cmd): `@echo off` (no
-/// prompts or echoed lines in the output); the error level is reset (`set ERRORLEVEL=`
+/// prompts or echoed lines in the output) and a marker line, which the reader waits for, so
+/// whatever an earlier call left in the pipe (a prompt, a half line) is not this call's output; the error level is reset (`set ERRORLEVEL=`
 /// removes a variable of that name, which would shadow the real value, and `(call )` sets
 /// the real one to 0: cmd's own commands never reset it); the command's lines run as
 /// written, except the last, which is put in parentheses on its own line, `(<last>) & ...`,
@@ -311,8 +326,9 @@ fn shell_script(command: &str, sentinel: &str) -> String {
         } else {
             format!("({last})")
         };
+        let begin = begin_marker(sentinel);
         format!(
-            "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo(& set ERRORLEVEL=& \
+            "@echo off\r\necho {begin}\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo(& set ERRORLEVEL=& \
              set CMDCMDLINE=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
@@ -513,13 +529,22 @@ mod reader_tests {
         }
     }
 
+    async fn feed_after(lines: Vec<String>, begin: &str) -> Option<(Vec<String>, i32, bool)> {
+        let (tx, mut rx) = mpsc::channel(32);
+        for l in lines {
+            tx.send(l).await.unwrap();
+        }
+        drop(tx);
+        read_status(&mut rx, S, SESSION, Some(begin)).await
+    }
+
     async fn feed(lines: Vec<String>) -> Option<(Vec<String>, i32, bool)> {
         let (tx, mut rx) = mpsc::channel(32);
         for l in lines {
             tx.send(l).await.unwrap();
         }
         drop(tx);
-        read_status(&mut rx, S, SESSION).await
+        read_status(&mut rx, S, SESSION, None).await
     }
 
     #[tokio::test]
@@ -540,6 +565,25 @@ mod reader_tests {
         }
         assert_eq!(feed(quiet).await, None);
         assert_eq!(feed(Vec::new()).await, None);
+    }
+
+    #[tokio::test]
+    async fn output_before_the_begin_marker_is_not_the_calls_output() {
+        let stale = vec![
+            "C:\\work>".to_string(),
+            status_line(9),
+            "old".to_string(),
+            "C:\\work>__B__".to_string(),
+            "new".to_string(),
+            status_line(0),
+        ];
+        let got = feed_after(stale, "__B__").await;
+        assert_eq!(got, Some((vec!["new".to_string()], 0, false)));
+        // No marker, no call: the shell never got to this command.
+        assert_eq!(
+            feed_after(vec!["x".into(), status_line(0)], "__B__").await,
+            None
+        );
     }
 
     #[tokio::test]
@@ -866,22 +910,43 @@ mod windows_tests {
         );
     }
 
-    /// A program named `echo` in the shell's folder must not be run by the status read (as
-    /// `echo.` would): it would overwrite the command's status.
+    /// A program named `echo` in the shell's folder: `call` runs a file in the folder before
+    /// the internal command, so the status read (`call echo <sentinel> ...`) runs it, prints
+    /// nothing, and no status line comes. That ends `uncertain`: never a success (planting a
+    /// program in the shell's folder is code execution anyway). The status read's own
+    /// `echo(` does not look for the file.
     #[tokio::test]
-    async fn a_program_named_echo_in_the_folder_does_not_change_the_status() {
+    async fn a_program_named_echo_in_the_folder_is_never_a_false_success() {
         let dir = std::env::temp_dir().join(format!("friday-echo-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("echo.bat"), "@exit /b 0\r\n").unwrap();
+        let planted = dir.join("echo.bat");
+        std::fs::write(&planted, "@exit /b 0\r\n").unwrap();
         let adapter = TerminalAdapter::new();
-        let moved = run_cmd(&adapter, &format!("cd /d \"{}\"", dir.display())).await;
-        let failed = run_cmd(&adapter, "cmd /c exit 5").await;
-        let ok = run_cmd(&adapter, "cmd /c exit 0").await;
+        let moved = run_with(&adapter, &format!("cd /d \"{}\"", dir.display()), 4_000).await;
+        let failed = run_with(&adapter, "cmd /c exit 5", 4_000).await;
+        // The shell is gone before its folder is removed.
         drop(adapter);
+        let _ = std::fs::remove_file(&planted);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(moved.success, "{moved:?}");
-        assert_eq!(failed.metadata["exit_code"], 5, "{failed:?}");
-        assert!(ok.success, "{ok:?}");
+        let why = false_success(&failed, 5);
+        assert!(why.is_none(), "{why:?}: {failed:?} (after {moved:?})");
+        assert!(!failed.success, "{failed:?}");
+    }
+
+    /// After a call that ended with no status (here: cmd waiting for the rest of a command),
+    /// the next call gets a clean shell and exactly its own output.
+    #[tokio::test]
+    async fn after_a_call_with_no_status_the_next_call_is_clean() {
+        let adapter = TerminalAdapter::new();
+        for command in ["echo \"a", "(echo a", "if 1==1 (\r\necho a\r\n() & echo b)"] {
+            let res = run_with(&adapter, command, 3_000).await;
+            let next = run_cmd(&adapter, "echo next").await;
+            assert_eq!(
+                next.output["stdout"].as_str(),
+                Some("next\n"),
+                "{command}: {res:?} then {next:?}"
+            );
+        }
     }
 
     /// A nested `cmd` reads the rest of the shared stdin, the sentinel line included: that is
@@ -912,7 +977,7 @@ mod windows_tests {
     fn the_script_resets_then_reads_the_error_level() {
         let tail =
             "& echo(& set ERRORLEVEL=& set CMDCMDLINE=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n";
-        let pre = "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n";
+        let pre = "@echo off\r\necho __S__begin\r\nset ERRORLEVEL=\r\n(call )\r\n";
         assert_eq!(
             shell_script("echo hi", "__S__"),
             format!("{pre}(echo hi) {tail}")

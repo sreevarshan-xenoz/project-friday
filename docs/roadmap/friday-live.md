@@ -463,7 +463,11 @@ started as `cmd.exe /q /d /v:off /k rem <session word>`, and a sentinel line is 
 if it carries a number and that word (a nested `cmd` that took the line from the shared stdin
 prints another command line). A bare or non-numeric sentinel line is output, never a
 success, on both platforms (`read_status` is tested with shell output that has no status
-line). Lines left over from an earlier call are dropped before the next, and a second sentinel
+line). Each call's script prints a marker line first and the reader drops everything before it
+(a prompt or half line an earlier call left); a call that ends with no status kills the shell
+and the next call gets a new one. A program named `echo` in the shell's folder is run by
+`call echo` instead of the internal command and prints no status line: the call ends
+`uncertain`, never a success. Lines left over from an earlier call are dropped before the next, and a second sentinel
 line for one call is `dispatched` with no status. The rule, run as `windows_tests` on the Windows CI job: every call ends with
 the true status, or without one (`uncertain` after a timeout, or a closed session), never as
 a success it did not observe. Cases: failing and zero statuses, a success after a failure,
