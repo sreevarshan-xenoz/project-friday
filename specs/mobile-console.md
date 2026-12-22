@@ -145,15 +145,16 @@ unknown ("FRIDAY restarted; I don't know whether it finished"), and nothing is r
 
 ### `planner.goal` timings: the press stamp (I0)
 
-One more optional param, for the timing contract (`ask-timings`, `timings.jsonl`):
+Two more optional params, for the timing contract (`ask-timings`, `timings.jsonl`):
 
 | Param | Meaning |
 |---|---|
-| `press_boot_ms` | when the host's hotkey fired, in milliseconds since boot on a clock that never goes back (Linux CLOCK_BOOTTIME; `friday-ctl` passes `FRIDAY_PRESS_BOOT_MS`). The daemon records `press` (the age of that stamp when the ask arrived) and ignores a stamp from the future or older than a minute. Hosts without a stamp, and old hosts, send nothing: the `press` stage is then absent, never invented |
+| `press_boot_ms` | when the host had the ask's words and began its own work (the hotkey, or the talk key's words ready), in milliseconds since boot on a clock that never goes back and that the daemon reads too: Linux CLOCK_BOOTTIME (`friday-ctl` passes `FRIDAY_PRESS_BOOT_MS`; the shell reads `/proc/uptime`), Windows `GetTickCount64` (the tray reads `Environment.TickCount64`, the same call, to the system timer's 10 to 16 ms). The daemon records `press` (the age of that stamp when the ask arrived) and ignores a stamp from the future or older than a minute. Hosts without a stamp, and old hosts, send nothing: the `press` stage is then absent, never invented. Typing time in an ask box is not FRIDAY's, so a box ask carries none |
+| `shown_boot_ms` | when the host first drew a card or word for the ask (the tray's "Thinking" card; the call that shows it has returned, which is not the pixel), on the same clock (`FRIDAY_SHOWN_BOOT_MS`). Only with a `press_boot_ms`: the daemon records `react`, the milliseconds from the press to this stamp, when both are of now and the card is not before the press; otherwise nothing. A Linux host could send the same from the shell's first draw (`/proc/uptime` when the pill appears, passed to `friday ask`); not built |
 
 The daemon times an admitted ask by its `request_id` in `timings.jsonl` (beside `state.json`;
 local, never sent anywhere): one line `{ts, goal_id, stage, ms}` per stage, plus `at` (ms since
-the daemon got the ask) for the stages on the ask's own clock. Stages: `press`, `admission`,
+the daemon got the ask) for the stages on the ask's own clock. Stages: `press`, `react` (a host's press to its first card, when it sent both stamps), `admission`,
 `context`, `feedback` (the first acknowledgement a host can show, `goal.started`), `dispatch`
 (the first action the final dispatch check let through), `verification` (from that dispatch to
 the end of the cycle), and, from the moment a cancel was accepted, `cancel_ack`, `termination` and

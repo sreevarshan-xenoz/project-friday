@@ -90,6 +90,15 @@ surfaces = [
         "exit 6 and two clients on the Windows daemon; the Rust daemon-level tests are Linux only",
     ),
     (
+        "Timing stamps from the host (I5: `press`, and `react` from a first-card stamp)",
+        "`press` from `friday ask` words in hand (`/proc/uptime`); no first-card stamp yet",
+        "the tray stamps the talk key's words and a question typed into the pet's box with "
+        "`GetTickCount64` (`press` and `react`); `tests/e2e/timings.ps1` sends the same stamp "
+        "with `friday-ctl` and checks the ordered stages, bad stamps, the switch and private "
+        "mode; the tray itself is not driven in CI (unit tests: PressStampTests), the real "
+        "key-to-card run is owed to the hardware pass",
+    ),
+    (
         "Cancel by id, `busy`, bounded queues",
         "yes",
         "yes, through `friday-ctl`; the daemon-level tests are Linux only",

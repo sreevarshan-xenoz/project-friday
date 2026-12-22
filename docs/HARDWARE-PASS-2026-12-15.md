@@ -293,6 +293,19 @@ from the release page.
       PowerShell (`friday-ctl goal "..."`) is NOT cancelled by a tray ask.
       Closing the first card with Esc does not cancel it: its answer opens
       again when it is ready.
+- [ ] Timing stamps (I5; the tray itself is not driven in CI, only its stamp
+      logic and the daemon's side are). Ask by voice (hold Win+Y, say
+      "what is a haiku", let go, **(audio)**) and also type a question into
+      the pet's box, then run `friday-ctl timings`: the `press` and `react`
+      rows are there (`react` is the press to the "Thinking" card, normally
+      a few tens of milliseconds) and the daemon's own stages
+      (admission, context, first acknowledgement) follow. A question typed
+      into the Win+Y box adds no press or react row (the typing is yours).
+      Then turn `ask-timings` off in Settings, ask by voice again and check
+      no new row appears; the same in private mode and while panic is on.
+      Note whether `press` looks sane (under about a second) after the PC
+      has slept and woken. No window title or text may be in
+      `%LOCALAPPDATA%\friday\timings.jsonl`.
 - [ ] Type with an input method on (Japanese, Hindi or Tamil, whichever
       you have) into the ask box: the composed text arrives and is asked.
 - [ ] Sleep and resume (**real hardware**): sleep the PC for a minute, wake
