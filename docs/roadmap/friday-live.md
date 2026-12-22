@@ -444,9 +444,12 @@ open without seeing it is fixed (the browser tool: "Asked Brave to open ..."; th
 label click: "Clicked ..."; a package install nothing confirmed). The terminal adapter reads
 the exit status on unix (the sentinel line carries `$?`); a non-zero status is not a
 success (class `dispatched`, never retried) and says the code. **Windows:** the cmd shell
-does not reset `%errorlevel%` for its own commands, so a status read there could blame a
-command for an earlier one; the Windows terminal keeps its behaviour (no status, success
-when the shell answered) until a reliable way is verified on a Windows machine.
+does not reset `%errorlevel%` for its own commands, so each command is preceded by
+`(call )` (which sets it to 0) and the sentinel line carries `%errorlevel%` after it; the
+Windows CI job's unit tests (`windows_tests` in `terminal.rs`) cover failing and zero
+statuses, a success after a failure, look-alike sentinel output and `exit`. Not tested:
+a trailing caret (the sentinel line is joined to it, so the call times out as `uncertain`,
+as a trailing backslash does on unix), `&&` and `||` lists, and `exit /b`.
 
 Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
 (Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,
@@ -628,9 +631,9 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K5 cancel stops held work, three states | #1065 | merged | same |
 | K6 final dispatch check, exact `dispatched`/`prevented` | #1067 | merged | same; only desktop, terminal, music and MCP calls are marked, other tools read `unknown` |
 | K7 no retry after a call may have acted | #1068 | merged | same; `AgentKernel` is off the daemon's path (TD-14) |
-| K9 honest outcomes, terminal exit status | #1069 | merged | the Windows terminal reports no exit status yet |
+| K9 honest outcomes, terminal exit status | #1069 | merged | none (the Windows terminal reads the exit status; see §9) |
 | K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | the daemon-level K8 round trip runs on Windows in `ask.sh` (installed binaries); only the tray Run click is owed (hardware pass); a Windows terminal card is bound by its text only |
-| K11 results by id, only to the asker | #1071 | merged | a Windows run of the request-id and results-by-id checks: owed |
+| K11 results by id, only to the asker | #1071 | merged | the Windows run of the request-id and results-by-id checks is `tests/e2e/requests.ps1` (5/5, a gating step in the Windows job) |
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
@@ -638,9 +641,9 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | R1 documents and checks | this branch | docs only | none |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
-targets table), the Windows twins (a Windows run of the K1-K7 and K11
-daemon-level checks; the tray Run click for K8), the Windows terminal exit
-status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
+targets table), the Windows twins (a Windows run of the K1-K7
+daemon-level checks beyond the request-id and results-by-id ones; the tray Run click for K8),
+and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
 unit tests and the tray tests run.
 
 Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
@@ -915,7 +918,7 @@ terminal adapter row (exit status), the transport row (command queues), Δ marks
 | GoalRunner | Y | Y | `start()` (`ld:412-421`) | Y | `goal_runner/tests.rs`, e2e | runtime-used |
 | Executive / GoalEngine / ToolRegistry | Y | Y | `cycle()` (`gr:4429-4434`); 16 registration sites `gr:3542-3775` | Y | goal-execution tests, e2e | runtime-used; no verifiers |
 | DesktopControlTool | Y | Y | `dt:1145` | Y | unit, `find-launch.sh`, `show-me.sh`, Windows `desktop.sh` | runtime-used |
-| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal reads the exit status on unix (K9; Windows not yet) | crate tests, e2e | runtime-used |
+| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal reads the exit status on unix and Windows (K9) | crate tests, e2e | runtime-used |
 | AgentKernel (retry, egress, permission) | Y (linked) | – | tests/e2e only | in tests | crate tests | library/test-only |
 | action-runtime tokens, `child`/`merge` | Y | – | none | **defective** (F05-F07) | throwaway tests | library/test-only; I9 before wiring |
 | cognitive types / blackboard | Y | Y | `gr:3527` | Y | crate tests | runtime-used (types) |
