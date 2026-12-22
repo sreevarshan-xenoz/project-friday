@@ -31,6 +31,9 @@ const VERBS: &[&str] = &[
     "switch_workspace",
 ];
 
+/// The verbs only the daemon's own code uses (the exact open); never taught to a model.
+const INTERNAL: &[&str] = &["start_apps", "start_open"];
+
 /// Windows that are the shell itself, not something a person asks about.
 const SHELL: &[&str] = &["Program Manager", "Windows Input Experience"];
 
@@ -78,6 +81,10 @@ impl WindowsDesktop {
                         .to_string()
                 }
                 Some("WindowNotFound") => "that window is gone".to_string(),
+                Some("StartChanged") => {
+                    "that Start menu entry is no longer what was listed; nothing was started"
+                        .to_string()
+                }
                 Some("AppNotFound") => {
                     "no installed app matches that name (try its name as in the Start menu)"
                         .to_string()
@@ -252,15 +259,19 @@ impl WindowsDesktop {
                         "launch an app by its name (like notepad), not a command line".into(),
                     );
                 }
-                // `shortcut`: the exact open's launch, the Start menu's one shortcut of that
-                // name and nothing else (no program of the name on PATH; the host re-reads
-                // the menu and refuses a name that is gone, changed or now two).
-                let mut open = json!({ "path": app });
-                if req.parameters.get("shortcut").and_then(Value::as_bool) == Some(true) {
-                    open["shortcut"] = json!(true);
-                }
-                self.call("open", open).await?;
+                self.call("open", json!({ "path": app })).await?;
                 Ok(json!({"launched": app}))
+            }
+            // The exact open's two verbs (the daemon's own; not in `actions()`, so the model is
+            // never taught them, and the loop refuses them from a model). A host that does not
+            // know them answers "no handler": there is no fallback to opening by name.
+            "start_apps" => self.call("startapps", json!({})).await,
+            "start_open" => {
+                let text = |k: &str| p(k).ok_or(format!("start_open needs {k}"));
+                let body =
+                    json!({"name": text("name")?, "key": text("key")?, "target": text("target")?});
+                self.call("openstart", body).await?;
+                Ok(json!({"started": text("name")?}))
             }
             "find_app" => {
                 let query =
@@ -396,7 +407,7 @@ impl ActionAdapter for WindowsDesktop {
 
     async fn execute(&self, req: ActionRequest) -> ActionResult {
         let started = std::time::Instant::now();
-        if !VERBS.contains(&req.action.as_str()) {
+        if !VERBS.contains(&req.action.as_str()) && !INTERNAL.contains(&req.action.as_str()) {
             return ActionResult::error(format!(
                 "the Windows desktop has no \"{}\" action",
                 req.action
@@ -516,29 +527,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_exact_opens_launch_asks_the_host_for_that_shortcut_only() {
+    async fn the_exact_opens_two_verbs_go_to_the_hosts_own_verbs() {
         let host = Host::new(sample());
-        let r = run(
-            &host,
-            "launch_app",
-            json!({"app": "Notepad", "shortcut": true}),
-        )
-        .await;
+        let r = run(&host, "start_apps", json!({})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(host.calls().last().unwrap().0, "startapps");
+        let body =
+            json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+        let r = run(&host, "start_open", body.clone()).await;
         assert!(r.success, "{:?}", r.error);
         assert_eq!(
             host.calls().last().unwrap(),
-            &(
-                "open".to_string(),
-                json!({"path": "Notepad", "shortcut": true})
-            )
+            &("openstart".to_string(), body)
         );
-        // Without the flag the request is what it always was.
-        let r = run(&host, "launch_app", json!({"app": "notepad"})).await;
-        assert!(r.success, "{:?}", r.error);
-        assert_eq!(
-            host.calls().last().unwrap(),
-            &("open".to_string(), json!({"path": "notepad"}))
-        );
+        // Nothing opens by name for it: an incomplete request goes nowhere.
+        let before = host.calls().len();
+        let r = run(&host, "start_open", json!({"name": "Notepad"})).await;
+        assert!(!r.success);
+        assert_eq!(host.calls().len(), before);
     }
 
     #[tokio::test]

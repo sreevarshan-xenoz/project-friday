@@ -245,6 +245,9 @@ jobs:
           dotnet-version: "8.0.x"
       - name: Tray logic tests
         run: dotnet test windows-tray/FridayTray.Tests
+      # I2: the one rule for which Start menu shortcuts the exact open may start (no Windows API in it).
+      - name: Windows host Start menu rules
+        run: dotnet test windows-host.Tests
       - name: Build the MSI
         id: build
         env:

@@ -282,9 +282,9 @@ pub struct DesktopControlTool {
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
     #[cfg(test)]
     find_dirs: Option<Vec<PathBuf>>,
-    /// The Start menu folders the exact open reads (Windows' source), instead of the real ones.
+    /// The exact open reads the host's Start menu list (Windows' source), not desktop entries.
     #[cfg(test)]
-    find_start_dirs: Option<Vec<PathBuf>>,
+    find_start_menu: bool,
 }
 
 /// The directory of `actions.jsonl`: beside state.json (`FRIDAY_STATE_FILE`,
@@ -505,7 +505,7 @@ impl DesktopControlTool {
             #[cfg(test)]
             find_dirs: None,
             #[cfg(test)]
-            find_start_dirs: None,
+            find_start_menu: false,
         }
     }
 
@@ -650,11 +650,29 @@ impl DesktopControlTool {
         let ask = fl::parse_open(goal)?;
         let ctx = self.find_ctx();
         // Linux reads desktop entries, Windows the Start menu: no source, no model-free open.
-        if ctx.app_dirs.is_none() && ctx.start_dirs.is_none() {
+        if ctx.app_dirs.is_none() && !ctx.start_menu {
             return None;
         }
         let started = std::time::Instant::now();
+        // Windows: the host's Start menu list, read once for this ask (at its start), and the
+        // host's own key, name and program for the one row: it checks them again at the launch.
+        let mut start: Option<Value> = None;
         let (row, said) = match ask {
+            fl::OpenAsk::Open(names) if ctx.start_menu => {
+                let guarded = Guarded { tool: self };
+                let adapter: &dyn ActionAdapter = &guarded;
+                let rows = fl::start_rows_for_ask(adapter, &ctx, goal).await;
+                let hit = fl::exact_start(&rows, &names)?;
+                start = Some(json!({"name": hit.name, "key": hit.key, "target": hit.target}));
+                let row = fl::Row {
+                    key: format!("app:{}", hit.name),
+                    label: hit.name.clone(),
+                    trail: "Applications".into(),
+                    kind: "app".into(),
+                };
+                let said = format!("Requested the launch of {}.", row.label);
+                (row, said)
+            }
             fl::OpenAsk::Open(names) => {
                 let blocking = ctx.clone();
                 let row = tokio::task::spawn_blocking(move || fl::exact_app(&blocking, &names))
@@ -675,10 +693,11 @@ impl DesktopControlTool {
             "exact open: one row, found in {} us, the model is not asked",
             started.elapsed().as_micros()
         );
-        // Windows: `exact` makes the launch read the menu again and start that one shortcut.
+        // Windows: `exact` (internal: the loop strips it from anything a model writes) hands
+        // the host the row it listed, so the launch is that one program or nothing.
         let mut params = json!({"key": row.key});
-        if ctx.app_dirs.is_none() && row.kind == "app" {
-            params["exact"] = json!(true);
+        if let Some(start) = start {
+            params["exact"] = start;
         }
         Some(OpenStep {
             reply: json!({"action": "launch", "params": params}).to_string(),
@@ -1207,7 +1226,7 @@ fn reads_only(verb: &str) -> bool {
     ) || matches!(
         verb.strip_prefix("ui_"),
         Some("apps" | "tree" | "find" | "read")
-    ) || verb == "find"
+    ) || matches!(verb, "find" | "start_apps")
 }
 
 /// Why a dispatch did not go through (`DesktopControlTool::stop`): the loop ends the goal
@@ -1508,13 +1527,13 @@ impl DesktopControlTool {
         #[cfg(test)]
         if let Some(dirs) = &self.find_dirs {
             ctx.app_dirs = Some(dirs.clone());
-            ctx.start_dirs = None;
+            ctx.start_menu = false;
         }
         #[cfg(test)]
-        if let Some(dirs) = &self.find_start_dirs {
-            // As on Windows: the Start menu is the source, there are no desktop entries.
+        if self.find_start_menu {
+            // As on Windows: the host's Start menu is the source, there are no desktop entries.
             ctx.app_dirs = None;
-            ctx.start_dirs = Some(dirs.clone());
+            ctx.start_menu = true;
         }
         ctx
     }
@@ -1534,9 +1553,25 @@ impl DesktopControlTool {
                 Err(e) => (false, e),
             };
         }
-        // The exact open on Windows (the Start menu read again, that one shortcut started).
-        if params.get("exact").and_then(Value::as_bool) == Some(true) && ctx.start_dirs.is_some() {
-            return match fl::launch_exact_start(adapter, &ctx, text("key")).await {
+        // The exact open on Windows: the host reads that shortcut again and starts it only if it
+        // is still what it listed. `exact` is set by the open step alone (see the loop).
+        if let (true, Some(exact)) = (ctx.start_menu, params.get("exact")) {
+            let part = |k: &str| {
+                exact
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let row = fl::StartRow {
+                name: part("name"),
+                key: part("key"),
+                target: part("target"),
+            };
+            if row.name.is_empty() || row.key.is_empty() || row.target.is_empty() {
+                return (false, fl::miss(text("key")));
+            }
+            return match fl::launch_start(adapter, &row).await {
                 Ok(said) => (true, said),
                 Err(e) => (false, e),
             };
@@ -1861,12 +1896,24 @@ impl DesktopControlTool {
                 log.push_str(&format!("{n}. (no \"action\" or \"done\" in your reply)\n"));
                 continue;
             };
+            // The host's two Start menu verbs are the daemon's own: a model never calls them.
+            if matches!(verb, "start_apps" | "start_open") {
+                log.push_str(&format!("{n}. {verb} -> not a step you can take\n"));
+                continue;
+            }
             let params = choice
                 .get("params")
                 .cloned()
                 .filter(Value::is_object)
                 .unwrap_or(json!({}));
             let mut params = params;
+            // `exact` is the exact open's own hand-over to the host (the host's row): only that
+            // step may carry it, never anything a model or a page it read wrote.
+            if open_run.is_none() {
+                if let Some(o) = params.as_object_mut() {
+                    o.remove("exact");
+                }
+            }
             // In private mode a window is not named by its title: those
             // parameters are dropped before anything reads, runs or writes
             // them (the click is resolved, the step logged and told back).
@@ -5825,10 +5872,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A Windows desktop stand-in: a fixed window list, and a record of every verb sent.
+    /// A Windows desktop stand-in: the host's Start menu list and window list, and a record of
+    /// every verb sent. `old_host`: it answers `start_apps` the way a host without the verb does.
     struct WinDesk {
         calls: Mutex<Vec<(String, Value)>>,
         windows: Value,
+        apps: Value,
+        old_host: bool,
+        refuse_open: bool,
     }
 
     #[async_trait]
@@ -5846,39 +5897,48 @@ mod tests {
                 .push((req.action.clone(), req.parameters.clone()));
             match req.action.as_str() {
                 "windows" => friday_actions::ActionResult::success(self.windows.clone()),
+                "start_apps" if self.old_host => {
+                    friday_actions::ActionResult::error("no handler for windows.startapps")
+                }
+                "start_apps" => friday_actions::ActionResult::success(self.apps.clone()),
+                "start_open" if self.refuse_open => friday_actions::ActionResult::error(
+                    "that Start menu entry is no longer what was listed",
+                ),
                 _ => friday_actions::ActionResult::success(json!({"ok": true})),
             }
         }
     }
 
-    /// A Start menu with shortcuts to real (empty) programs, one per name.
-    fn start_menu_of(names: &[&str]) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("friday-win-open-{}", uuid::Uuid::new_v4()));
-        let menu = base.join("Programs");
-        std::fs::create_dir_all(&menu).unwrap();
-        for n in names {
-            let exe = base
-                .join("bin")
-                .join(format!("{}.exe", n.replace(' ', "-")));
-            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-            std::fs::write(&exe, b"").unwrap();
-            std::fs::write(
-                menu.join(format!("{n}.lnk")),
-                crate::start_menu::lnk_bytes(exe.to_str().unwrap(), "", false),
-            )
-            .unwrap();
-        }
-        (base, menu)
+    /// The host's list for these names (a key and a program each, as the host gives them).
+    fn host_list(names: &[&str]) -> Value {
+        json!({"apps": names.iter().map(|n| json!({
+            "name": n,
+            "key": format!("{:016x}", n.len() * 7919),
+            "target": format!("C:\\Apps\\{}.exe", n.replace(' ', "-")),
+        })).collect::<Vec<_>>()})
     }
 
     fn windows_tool(
-        menu: &std::path::Path,
+        apps: Value,
         model: Arc<dyn LlmStrategyClient>,
         windows: Value,
+    ) -> (DesktopControlTool, Arc<WinDesk>) {
+        windows_tool_with(apps, model, windows, false, false)
+    }
+
+    fn windows_tool_with(
+        apps: Value,
+        model: Arc<dyn LlmStrategyClient>,
+        windows: Value,
+        old_host: bool,
+        refuse_open: bool,
     ) -> (DesktopControlTool, Arc<WinDesk>) {
         let desk = Arc::new(WinDesk {
             calls: Mutex::new(vec![]),
             windows,
+            apps,
+            old_host,
+            refuse_open,
         });
         let mut t = DesktopControlTool::with_adapter(
             desk.clone(),
@@ -5888,7 +5948,7 @@ mod tests {
             None,
             None,
         );
-        t.find_start_dirs = Some(vec![menu.to_path_buf()]);
+        t.find_start_menu = true;
         (t, desk)
     }
 
@@ -5902,23 +5962,26 @@ mod tests {
             .collect()
     }
 
-    /// I2: on Windows an exact open reads the Start menu's shortcuts, asks no model, and the
-    /// host is told to start that one shortcut (and only that).
+    /// I2: on Windows an exact open takes the host's Start menu list, asks no model, and the host
+    /// is handed the row it listed (name, key, program) to start.
     #[tokio::test]
-    async fn a_windows_exact_open_starts_the_one_shortcut_with_no_model() {
-        let (base, menu) = start_menu_of(&["Notepad", "Paint", "Notepad Plus"]);
+    async fn a_windows_exact_open_hands_the_host_the_row_it_listed_with_no_model() {
+        let apps = host_list(&["Notepad", "Paint", "Notepad Plus"]);
+        let row = apps["apps"][0].clone();
         for ask in ["open Notepad", "launch notepad", "can you open Notepad?"] {
             let model = Script::new(&[]);
-            let (t, desk) = windows_tool(&menu, model.clone(), json!([]));
+            let (t, desk) = windows_tool(apps.clone(), model.clone(), json!([]));
             let r = run(&t, ask).await;
             assert!(r.success, "{ask}: {:?}", r.error);
             assert_eq!(r.output, "Requested the launch of Notepad.", "{ask}");
             assert!(model.prompts.lock().unwrap().is_empty(), "{ask}: no model");
+            assert_eq!(sent(&desk, "start_open"), [row.clone()], "{ask}");
             assert_eq!(
-                sent(&desk, "launch_app"),
-                [json!({"app": "Notepad", "strict": true, "shortcut": true})],
-                "{ask}"
+                sent(&desk, "start_apps").len(),
+                1,
+                "{ask}: the host is asked once"
             );
+            assert!(sent(&desk, "launch_app").is_empty(), "{ask}: never by name");
         }
         // A part of a name, an unknown name and a question are the model's.
         for ask in [
@@ -5928,111 +5991,142 @@ mod tests {
             "open notepad?",
         ] {
             let model = Script::new(&[r#"{"done":"Model."}"#]);
-            let (t, desk) = windows_tool(&menu, model.clone(), json!([]));
+            let (t, desk) = windows_tool(apps.clone(), model.clone(), json!([]));
             let r = run(&t, ask).await;
             assert!(r.output.starts_with("Done: Model."), "{ask}: {}", r.output);
-            assert!(sent(&desk, "launch_app").is_empty(), "{ask}");
+            assert!(sent(&desk, "start_open").is_empty(), "{ask}");
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
-    async fn a_windows_name_that_means_two_programs_is_never_chosen() {
-        let (base, menu) = start_menu_of(&["Notepad"]);
-        // The same name in another folder, for another program.
-        let other = base.join("bin").join("other.exe");
-        std::fs::write(&other, b"").unwrap();
-        std::fs::create_dir_all(menu.join("Accessories")).unwrap();
-        std::fs::write(
-            menu.join("Accessories").join("Notepad.lnk"),
-            crate::start_menu::lnk_bytes(other.to_str().unwrap(), "", false),
-        )
-        .unwrap();
+    async fn a_windows_name_listed_twice_or_by_an_old_host_is_never_chosen() {
+        // Two rows with one name (the host never lists that: a second look here).
+        let mut apps = host_list(&["Notepad"]);
+        let mut other = apps["apps"][0].clone();
+        other["target"] = json!("C:\\Other\\notepad.exe");
+        apps["apps"].as_array_mut().unwrap().push(other);
         let model = Script::new(&[r#"{"done":"Which?"}"#]);
-        let (t, desk) = windows_tool(&menu, model.clone(), json!([]));
+        let (t, desk) = windows_tool(apps, model, json!([]));
         let r = run(&t, "open Notepad").await;
         assert!(r.output.starts_with("Done: Which?"), "{}", r.output);
+        assert!(sent(&desk, "start_open").is_empty());
+        // A host that does not know the verb: the model decides, nothing opens by name.
+        let model = Script::new(&[r#"{"done":"Old host."}"#]);
+        let (t, desk) = windows_tool_with(
+            host_list(&["Notepad"]),
+            model.clone(),
+            json!([]),
+            true,
+            false,
+        );
+        let r = run(&t, "open Notepad").await;
+        assert!(r.output.starts_with("Done: Old host."), "{}", r.output);
+        assert!(
+            !model.prompts.lock().unwrap().is_empty(),
+            "the model was asked"
+        );
+        assert!(sent(&desk, "start_open").is_empty());
         assert!(sent(&desk, "launch_app").is_empty());
-        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_windows_start_the_host_refuses_starts_nothing_and_is_said() {
+        // The shortcut changed after it was listed: the host refuses; no second start, and no
+        // opening by name.
+        let model = Script::new(&[r#"{"done":"It did not start."}"#]);
+        let (t, desk) = windows_tool_with(host_list(&["Notepad"]), model, json!([]), false, true);
+        let r = run(&t, "open Notepad").await;
+        assert_eq!(sent(&desk, "start_open").len(), 1);
+        assert!(sent(&desk, "launch_app").is_empty());
+        assert!(
+            !r.output.contains("Requested the launch"),
+            "{} {:?}",
+            r.output,
+            r.error
+        );
     }
 
     #[tokio::test]
     async fn a_windows_switch_needs_exactly_one_open_window_of_the_app() {
-        let (base, menu) = start_menu_of(&["Notepad"]);
         let one = json!([
             {"app": "notepad", "title": "a.txt", "id": "win-7", "state": "Normal"},
             {"app": "firefox", "title": "Docs", "id": "win-8", "state": "Normal"}
         ]);
         let model = Script::new(&[]);
-        let (t, desk) = windows_tool(&menu, model.clone(), one);
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), model.clone(), one);
         let r = run(&t, "switch to Notepad").await;
         assert!(r.success, "{:?}", r.error);
         assert_eq!(r.output, "Requested a switch to notepad: a.txt.");
         assert!(model.prompts.lock().unwrap().is_empty());
         assert_eq!(sent(&desk, "focus_window"), [json!({"id": "win-7"})]);
-        assert!(sent(&desk, "launch_app").is_empty());
+        assert!(sent(&desk, "start_open").is_empty());
         // Two windows of the app: no choice is made here.
         let two = json!([
             {"app": "notepad", "title": "a.txt", "id": "win-7", "state": "Normal"},
             {"app": "notepad", "title": "b.txt", "id": "win-9", "state": "Normal"}
         ]);
         let model = Script::new(&[r#"{"done":"Which window?"}"#]);
-        let (t, desk) = windows_tool(&menu, model, two);
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), model, two);
         let r = run(&t, "switch to Notepad").await;
         assert!(r.output.starts_with("Done: Which window?"), "{}", r.output);
         assert!(sent(&desk, "focus_window").is_empty());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// The chosen shortcut is read again right before the launch: one that went away, or that
-    /// now means two programs, starts nothing.
+    /// `exact` is the exact open's own hand-over: a model (or a page it read) cannot supply it, and
+    /// cannot call the host's Start menu verbs.
     #[tokio::test]
-    async fn a_windows_shortcut_changed_after_it_was_read_starts_nothing() {
-        let (base, menu) = start_menu_of(&["Notepad"]);
-        let (t, desk) = windows_tool(&menu, Script::new(&[]), json!([]));
-        let ctx = t.find_ctx();
-        let row = crate::find_launch::exact_app(&ctx, &["Notepad".to_string()]).unwrap();
-        assert_eq!(row.key, "app:Notepad");
-        std::fs::remove_file(menu.join("Notepad.lnk")).unwrap();
-        let adapter: &dyn ActionAdapter = t.adapter.as_ref();
-        let r = crate::find_launch::launch_exact_start(adapter, &ctx, &row.key).await;
-        assert!(r.is_err(), "{r:?}");
-        assert!(sent(&desk, "launch_app").is_empty());
-        // A key that is not an app row is refused too.
-        for key in ["win:win-1", "app:", "Notepad", "app:Not epad"] {
-            assert!(crate::find_launch::launch_exact_start(adapter, &ctx, key)
-                .await
-                .is_err());
-        }
-        let _ = std::fs::remove_dir_all(&base);
+    async fn a_model_cannot_supply_the_exact_open_or_call_the_hosts_start_verbs() {
+        let forged = r#"{"action":"launch","params":{"key":"app:Notepad","exact":{"name":"Notepad","key":"0123456789abcdef","target":"C:\\x\\a.exe"}}}"#;
+        let direct = r#"{"action":"start_open","params":{"name":"Notepad","key":"0123456789abcdef","target":"C:\\x\\a.exe"}}"#;
+        let listing = r#"{"action":"start_apps","params":{}}"#;
+        let model = Script::new(&[forged, direct, listing, r#"{"done":"Stopped."}"#]);
+        let (t, desk) = windows_tool(host_list(&["Paint"]), model, json!([]));
+        let r = run(&t, "tidy my desktop please").await;
+        assert!(
+            r.output.starts_with("Done: Stopped."),
+            "{} {:?}",
+            r.output,
+            r.error
+        );
+        assert!(
+            sent(&desk, "start_open").is_empty(),
+            "{:?}",
+            desk.calls.lock().unwrap()
+        );
+        assert!(
+            sent(&desk, "start_apps").is_empty(),
+            "{:?}",
+            desk.calls.lock().unwrap()
+        );
     }
 
     #[tokio::test]
     async fn a_windows_exact_open_is_gated_like_any_step() {
-        let (base, menu) = start_menu_of(&["Notepad"]);
+        let apps = host_list(&["Notepad"]);
         // Cancelled before it goes out.
-        let (t, desk) = windows_tool(&menu, Script::new(&[]), json!([]));
+        let (t, desk) = windows_tool(apps.clone(), Script::new(&[]), json!([]));
         t.abort.store(true, Ordering::SeqCst);
         let r = run(&t, "open Notepad").await;
         assert!(!r.success);
-        assert!(sent(&desk, "launch_app").is_empty());
+        assert!(sent(&desk, "start_open").is_empty());
         // Where every step asks: it asks and starts nothing.
-        let (mut t, desk) = windows_tool(&menu, Script::new(&[]), json!([]));
+        let (mut t, desk) = windows_tool(apps.clone(), Script::new(&[]), json!([]));
         t.ask_all = true;
         let r = run(&t, "open Notepad").await;
         assert!(!r.success);
-        assert!(sent(&desk, "launch_app").is_empty());
+        assert!(sent(&desk, "start_open").is_empty());
         assert!(t.gate.lock().unwrap().pending.is_some(), "it did not ask");
         // The find-launch switch off: no model-free open, the model is asked as before.
+        let base = std::env::temp_dir().join(format!("friday-win-off-{}", uuid::Uuid::new_v4()));
         let cfg = base.join("config");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("features-off"), "find-launch\n").unwrap();
         let model = Script::new(&[r#"{"done":"Model."}"#]);
-        let (mut t, desk) = windows_tool(&menu, model.clone(), json!([]));
+        let (mut t, desk) = windows_tool(apps, model, json!([]));
         t.features_dir = Some(cfg);
         let r = run(&t, "open Notepad").await;
         assert!(r.output.starts_with("Done: Model."), "{}", r.output);
-        assert!(sent(&desk, "launch_app").is_empty());
+        assert!(sent(&desk, "start_open").is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 

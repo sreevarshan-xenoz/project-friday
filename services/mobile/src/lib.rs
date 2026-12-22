@@ -169,7 +169,6 @@ pub mod speech;
 pub mod spending;
 pub mod stale_plan;
 pub mod standing;
-pub mod start_menu;
 pub mod stop_detail;
 pub mod subscriptions;
 pub mod system_tool;

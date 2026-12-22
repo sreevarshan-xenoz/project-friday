@@ -34,6 +34,8 @@ public class Dispatcher
         Register(new BrightnessHandler());
         Register(new DesktopsHandler());
         Register(new FindAppHandler());
+        Register(new Start.StartAppsHandler());
+        Register(new Start.OpenStartHandler());
         Register(new HealthHandler());
         var finder = new UIAutomation.ElementFinder();
         Register(new UiControlsHandler(finder));

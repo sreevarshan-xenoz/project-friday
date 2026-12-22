@@ -8,6 +8,7 @@ using WindowsHost;
 using WindowsHost.Actions;
 using WindowsHost.IPC;
 using WindowsHost.Security;
+using WindowsHost.Start;
 using WindowsHost.Win32;
 
 /// <summary>
@@ -50,6 +51,21 @@ public static class Program
             var found = OperatingSystem.IsWindows() ? AppResolver.ResolveShortcut(args[1]) : null;
             Console.WriteLine(found is null ? "not found" : $"{found.Via}: {found.FileName}");
             return found is null ? 1 : 0;
+        }
+
+        // The exact open's two reads, without the pipe (CI drives them with FRIDAY_TEST_APP_DIRS):
+        // the programs the menu lists, and whether a listed one would still start (nothing starts).
+        if (args.Length > 0 && args[0] == "--start-apps" && OperatingSystem.IsWindows())
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+                StartMenu.Apps().Select(a => new { name = a.Name, key = a.Key, target = a.Target })));
+            return 0;
+        }
+        if (args.Length > 3 && args[0] == "--start-check" && OperatingSystem.IsWindows())
+        {
+            var (refusal, app) = StartMenu.Check(args[1], args[2], args[3]);
+            Console.WriteLine(refusal ?? $"would start: {app!.Target}");
+            return refusal is null ? 0 : 1;
         }
 
         // Places the host reads (UI Automation's rectangles, window bounds) are
