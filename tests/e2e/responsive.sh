@@ -163,7 +163,7 @@ up() {
   local port; port=$(<"$P/port")
   local dead=http://127.0.0.1:9
   denv=(env -i PATH="$P/bin:$W/nobin:$ctlbin:/usr/bin:/bin" HOME="$P/home" XDG_CONFIG_HOME="$P/home/config"
-    XDG_RUNTIME_DIR="$P/run" FRIDAY_STATE_FILE="$P/state.json")
+    XDG_RUNTIME_DIR="$P/run" FRIDAY_STATE_FILE="$P/state.json" XDG_DATA_HOME="$P/home/data" XDG_DATA_DIRS="$W/empty-menu")
   [[ "${2:-}" == desk || "${2:-}" == hang ]] && DAEMON_ENV+=(HYPRLAND_INSTANCE_SIGNATURE=e2e)
   # The daemon: the fake model is its only provider; a held one makes it fall back to the hosted
   # free tiers, which a dead proxy turns into a local refusal (nothing leaves this machine).

@@ -121,13 +121,33 @@ async fn rig_with(stage: &str, bin_dir: Option<&Path>, extra_env: &[(&str, &Path
     })
     .await;
     let state_file = w.join("state.json");
+    // Nothing here may start a program of the person running the test: the daemon sees an EMPTY
+    // application menu (an "open X" ask then goes to the model, as these tests need), and a
+    // `gtk-launch` that only records is on the PATH after any the test brings.
+    let shim = w.join("shim");
+    std::fs::create_dir_all(&shim).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let launcher = shim.join("gtk-launch");
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {}\nexit 1\n",
+                w.join("launcher-calls").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let path = match bin_dir {
-        Some(d) => format!("{}:/usr/bin:/bin", d.display()),
-        None => "/usr/bin:/bin".to_string(),
+        Some(d) => format!("{}:{}:/usr/bin:/bin", d.display(), shim.display()),
+        None => format!("{}:/usr/bin:/bin", shim.display()),
     };
     let daemon = Proc(
         Command::new(env!("CARGO_BIN_EXE_friday-linux-daemon"))
             .env_clear()
+            .env("XDG_DATA_HOME", w.join("home/data"))
+            .env("XDG_DATA_DIRS", w.join("home/empty-menu"))
             .envs(extra_env.iter().copied())
             .env("PATH", path)
             .env("HOME", w.join("home"))

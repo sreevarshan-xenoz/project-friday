@@ -7154,7 +7154,7 @@ fn local_first(
             model: LlmInvestigationStrategy::new(Box::new(Shared(asked.clone()))),
             enabled: Box::new(move || enabled),
             music_on: Box::new(move || enabled),
-            exact_open: Box::new(|_| false),
+            exact_open_on: Box::new(|| false),
         },
         asked.clone(),
     )

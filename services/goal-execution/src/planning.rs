@@ -677,7 +677,7 @@ pub fn routes_to_desktop_control(description: &str) -> bool {
     capability_for_description(description) == Capability::Custom("desktop.control".into())
 }
 
-/// A check the daemon registers: whether a goal is exactly "open X" or "switch to X" for
+/// A check the daemon registers: whether a goal is exactly "open X", "launch X" or "switch to X" for
 /// one installed app X (the app list lives in the daemon's crate, not here). Such a goal
 /// goes to the desktop tool whatever X is called: the "file" and "web" words of an app
 /// called Files or Brave Web Browser must not send it elsewhere.

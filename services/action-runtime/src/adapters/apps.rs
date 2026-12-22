@@ -35,7 +35,12 @@ pub fn app_dirs() -> Vec<PathBuf> {
             .filter(|d| !d.is_empty())
             .map(|d| Path::new(d).join("applications")),
     );
-    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    // The system Flatpak exports are in the default search path only when XDG_DATA_DIRS is
+    // unset: a session that sets it (a login shell on a Flatpak machine does, with this folder
+    // in it) says what it wants, and a test that points it at its own folder sees only that.
+    if std::env::var_os("XDG_DATA_DIRS").is_none_or(|v| v.is_empty()) {
+        dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    }
     dirs
 }
 
@@ -158,6 +163,22 @@ pub fn entries_with_hidden(dirs: &[PathBuf]) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// The one entry `id` names, read from disk now (the first folder that has `<id>.desktop`,
+/// as [`entries_with_hidden`] picks it), hidden or not; `None` when no folder has it, it
+/// cannot be read, or the id is not a plain file name.
+pub fn entry(dirs: &[PathBuf], id: &str) -> Option<Entry> {
+    if id.is_empty() || id.contains(['/', '\\', '\0']) || id == "." || id == ".." {
+        return None;
+    }
+    let path = dirs
+        .iter()
+        .map(|d| d.join(format!("{id}.desktop")))
+        .find(|p| p.is_file())?;
+    let mut entry = parse(&std::fs::read_to_string(path).ok()?)?;
+    entry.id = id.to_string();
+    Some(entry)
 }
 
 /// The installed programs that best match `query`, best first, at most `limit`.

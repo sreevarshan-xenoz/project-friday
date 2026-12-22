@@ -15,6 +15,12 @@ hermetic_setup() {
     printf '#!/bin/sh\necho "%s $*" >>"%s/agent-calls"\nexit 1\n' "$agent" "$HERMETIC_W" >"$HERMETIC_W/nobin/$agent"
     chmod +x "$HERMETIC_W/nobin/$agent"
   done
+  # A real app launcher is shadowed too, and the daemon sees an EMPTY application menu (not this
+  # machine's): an "open X" ask can never start a program of the person running the test.
+  printf '#!/bin/sh\necho "gtk-launch $*" >>"%s/launcher-calls"\nexit 1\n' "$HERMETIC_W" >"$HERMETIC_W/nobin/gtk-launch"
+  chmod +x "$HERMETIC_W/nobin/gtk-launch"
+  mkdir -p "$HERMETIC_W/empty-menu"
+  export XDG_DATA_DIRS="$HERMETIC_W/empty-menu"
   export PATH="$HERMETIC_W/nobin:$PATH" FRIDAY_OPENCODE_CLI=off
   # What would pick another agent-CLI route (providers.rs: FRIDAY_AGENT_CLIS, COPILOT_CLI_ENABLED, FRIDAY_PREFER_ACCOUNTS).
   unset FRIDAY_AGENT_CLIS COPILOT_CLI_ENABLED FRIDAY_PREFER_ACCOUNTS
@@ -59,6 +65,9 @@ hermetic_diag() {
   return 0
 }
 hermetic_check() {
+  if [[ -s "$HERMETIC_W/launcher-calls" ]]; then
+    echo "  FAIL the application launcher was called: $(head -3 "$HERMETIC_W/launcher-calls")"; return 1
+  fi
   if [[ ! -s "$HERMETIC_W/agent-calls" ]]; then echo "  ok   no coding-agent CLI (opencode, agy, codex...) was started"
   else echo "  FAIL a coding-agent CLI was started: $(head -3 "$HERMETIC_W/agent-calls")"; return 1; fi
 }
