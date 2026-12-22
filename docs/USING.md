@@ -94,8 +94,9 @@ brightness back. The time follows the shell's 12/24-hour setting.
 On Windows the tray answers battery, timers, the Wi-Fi, Bluetooth and sound
 settings pages and "what did I miss" itself, and under the same `instant-answers`
 switch (Settings, Features) the time, the date, arithmetic and percentages
-("what's 15% of 80"). A number written so that it could be read two ways
-(1,5 or 1.000) is not guessed at: that sum goes to the model, on Linux too. The time follows the PC's 12 or 24 hour setting. Volume,
+("what's 15% of 80"). Numbers follow the computer's own decimal mark, on Linux too: with
+a dot, a dot is a decimal point and a comma only a thousands group (1,500); with a comma
+mark, a sum with a dot or a comma in a number goes to the model. The time follows the PC's 12 or 24 hour setting. Volume,
 media keys, brightness, reminders, unit conversions and notes still go the normal
 way there. The panic switch stops these answers too; private mode does not, since
 nothing is sent. Both platforms are tested against one list of phrases,

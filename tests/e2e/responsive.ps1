@@ -591,6 +591,8 @@ function S02 {
 # (LocalCommands.TryFor: the same Parse, Gate and answer functions its ask box calls) with no window, on this scenario's own FRIDAY
 # folders (FRIDAY_STATE_DIR and FRIDAY_CONFIG_DIR: Windows' known-folder calls ignore LOCALAPPDATA).
 # It does NOT drive the ask box itself (AskAsync, the answer window, the in-flight ask): no UI automation.
+# That Win+Y, the pet, the wake word, the box and a local answer leave a running ask alone is the unit test
+# AskRunTests (windows-tray/FridayTray.Tests), not this scenario.
 function Tray-Local([string]$words) {
     $out = Join-Path $script:P 'local.out'
     Remove-Item $out -Force -ErrorAction SilentlyContinue
