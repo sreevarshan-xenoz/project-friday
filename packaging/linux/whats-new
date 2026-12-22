@@ -2,6 +2,14 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.6
+- FRIDAY no longer acts on something it only partly heard: when the computer stalls and words are lost while you speak, it does nothing, says "I missed part of that", and a "yes" with a gap in it never counts as a yes. It covers "hey Friday", hold to talk, spoken answers and talking over FRIDAY.
+- After "open Firefox" on Hyprland, FRIDAY's status changes to "Firefox opened." once its window has really appeared; if it cannot tell, it keeps saying it only asked for it.
+- On Windows, the time, the date, sums and percentages are answered at once without an AI model, even while a longer question is running (Settings, Features: instant-answers).
+- On Windows, opening the ask box, Esc or a quick answer no longer cancels what FRIDAY is working on. A new question for the AI does replace the old one, which now really stops instead of making the new one wait.
+- On Windows, switching a feature on or off in Settings works right away; many switches used to need a restart of FRIDAY.
+- Sums such as "1,5 + 2,5" are no longer misread: a number that could mean two things goes to the AI model.
+- Private mode is now also seen when friday.env was saved by an editor that puts an invisible mark at the start of the file.
 ## 0.33.5
 - "Open Firefox", "launch Firefox" and "switch to Firefox" now happen right away on Linux, without asking an AI model, when exactly one app (or, for a switch, one open window) has that name. A name that fits several apps, or none, still goes to the model, and FRIDAY never guesses. `friday feature find-launch off` turns it off.
 - On Windows, a command FRIDAY runs in the terminal now reports whether it worked: a failed command is no longer taken for a success, and when FRIDAY cannot tell, it says so.
