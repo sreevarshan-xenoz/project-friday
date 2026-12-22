@@ -575,15 +575,9 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
 
-            // The battery, a timer, a settings page: answered here, nothing sent.
-            if (kind == AskKind.Plain && attachedFile is null && LocalCommands.Parse(question) is { } local && LocalOn(local))
-            {
-                if (local.Kind == LocalKind.Brief)
-                    await RunBriefAsync(question);
-                else
-                    RunLocal(question, local);
+            // The battery, a timer, a settings page, the time, a sum: answered here, nothing sent.
+            if (kind == AskKind.Plain && attachedFile is null && await TryLocalAsync(question))
                 return;
-            }
 
             // "Where's …" / "show me …": a ring round that control in the window in front (switch show-me). When FRIDAY
             // can't see inside that app or nothing fits, the question goes on and is answered in words, as on Linux.
@@ -1026,15 +1020,8 @@ internal sealed class TrayContext : ApplicationContext
                 return;
         }
         // Spoken like typed: "set a timer for 5 minutes" is answered here too.
-        if (LocalCommands.Parse(text) is { } local && LocalOn(local))
-        {
-            _log.Remember(text);
-            if (local.Kind == LocalKind.Brief)
-                await RunBriefAsync(text);
-            else
-                RunLocal(text, local);
+        if (await TryLocalAsync(text, remember: true))
             return;
-        }
         await AskTextAsync(text, spoken: true);
     }
 
@@ -1059,9 +1046,32 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
-    /// <summary>A local command whose feature is off goes to the model like any ask.</summary>
-    private bool LocalOn(LocalCommand cmd) =>
-        cmd.Kind != LocalKind.Brief || AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "brief");
+    /// <summary>
+    /// Answers a question this PC can answer itself, before anything is sent and without touching the
+    /// daemon (so it shows at once while a goal runs). The panic switch stops it as it stops every ask;
+    /// a switch that is off sends the question on to the model. False: not a local question.
+    /// </summary>
+    private async Task<bool> TryLocalAsync(string question, bool remember = false)
+    {
+        if (LocalCommands.Parse(question) is not { } local)
+            return false;
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        switch (LocalCommands.Gate(local, PanicSwitch.On(_install.Paths), name => AppSettings.FeatureOn(env, name)))
+        {
+            case LocalGate.Model:
+                return false;
+            case LocalGate.Stopped:
+                Notify("FRIDAY is stopped", "The panic switch is on. Turn FRIDAY back on from the tray menu (Stop everything).", ToolTipIcon.Info);
+                return true;
+        }
+        if (remember)
+            _log.Remember(question);
+        if (local.Kind == LocalKind.Brief)
+            await RunBriefAsync(question);
+        else
+            RunLocal(question, local);
+        return true;
+    }
 
     /// <summary>"What did I miss?": friday-ctl brief reads FRIDAY's own records (nothing is
     /// sent), shown and read aloud like any answer.</summary>
@@ -1095,6 +1105,12 @@ internal sealed class TrayContext : ApplicationContext
                         power.PowerLineStatus == PowerLineStatus.Online,
                         power.BatteryChargeStatus.HasFlag(BatteryChargeStatus.Charging));
                     break;
+                case LocalKind.Clock:
+                    text = LocalCommands.ClockAnswer(cmd, DateTime.Now, System.Globalization.CultureInfo.CurrentCulture);
+                    break;
+                case LocalKind.Calc:
+                    text = LocalCommands.CalcAnswer(cmd);
+                    break;
                 case LocalKind.Timer:
                     var label = cmd.Label;
                     var ui = SynchronizationContext.Current;
@@ -1113,7 +1129,7 @@ internal sealed class TrayContext : ApplicationContext
         {
             text = "Couldn't do that: " + e.Message;
         }
-        var outcome = new AskOutcome(!text.StartsWith("Couldn't"), text, null, false);
+        var outcome = new AskOutcome(!text.StartsWith("Couldn't"), text, null, false, Local: true);
         _log.Save(question, null, outcome, DateTime.Now);
         var answer = NewAnswerWindow(AskKind.Plain, question, "");
         answer.CanAskAnother = false;

@@ -1,16 +1,25 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace FridayTray.Core;
 
-public enum LocalKind { Battery, Timer, Settings, Brief }
+public enum LocalKind { Battery, Timer, Settings, Brief, Clock, Calc }
 
 /// <summary>A request this PC answers by itself.</summary>
-public sealed record LocalCommand(LocalKind Kind, int Seconds = 0, string Label = "", string Uri = "");
+public sealed record LocalCommand(LocalKind Kind, int Seconds = 0, string Label = "", string Uri = "", string Expr = "");
+
+/// <summary>What the tray does with a <see cref="LocalCommand"/> before it runs it.</summary>
+public enum LocalGate { Run, Stopped, Model }
 
 /// <summary>
 /// Requests the tray handles with no AI and nothing sent anywhere, like
 /// `friday_local_command` in packaging/linux/friday: the battery, a timer, and
-/// the Wi-Fi, Bluetooth and sound settings. Anything else goes to the model.
+/// the Wi-Fi, Bluetooth and sound settings, "what's the brief", and under the
+/// <c>instant-answers</c> switch the time, the date, arithmetic and percentages.
+/// The phrases are the Linux ones: tests/fixtures/instant-answers.json holds the
+/// golden cases both sides are tested against (what the tray leaves to the daemon,
+/// as volume, media, brightness and unit conversions, is declared there).
+/// Anything else goes to the model.
 /// </summary>
 public static partial class LocalCommands
 {
@@ -29,6 +38,48 @@ public static partial class LocalCommands
     [GeneratedRegex(@"^((so )?what did i miss|catch me up|brief me|(my |the )?morning brief|good morning,?( friday)?)$")]
     private static partial Regex BriefRx();
 
+    // "what time is it" / "what's the date" (curly apostrophes count as straight ones).
+    [GeneratedRegex(@"^(what('s| is)? (the )?time( is it)?|(tell me )?the (current )?time)( (right )?now)?$")]
+    private static partial Regex TimeRx();
+
+    [GeneratedRegex(@"^(what('s| is)? (the )?(date|day)( is it)?|what('s| is) today'?s date)( today)?$")]
+    private static partial Regex DateRx();
+
+    [GeneratedRegex(@"^(what is|what's|calculate|calc|compute|convert|how much is) ")]
+    private static partial Regex MathLeadRx();
+
+    [GeneratedRegex(@"^([0-9.]+) ?% of ([0-9.]+)$")]
+    private static partial Regex PercentRx();
+
+    [GeneratedRegex(@"^[-0-9. ()+*/^x×÷]+$")]
+    private static partial Regex ArithRx();
+
+    // An operator that cannot be a date, version, phone number or "24/7": + * x × ÷ ^ anywhere,
+    // - and / only with spaces around them.
+    [GeneratedRegex(@"[0-9)] *[+*^x×÷] *[0-9(]|[0-9)] [-/] [0-9(]")]
+    private static partial Regex OperatorRx();
+
+    [GeneratedRegex(@"[0-9]*\.[0-9]*\.")]
+    private static partial Regex DotsRx();
+
+    /// <summary>The switch a command needs on (null: none), as on Linux: the brief has its own, the rest of the instant answers share one.</summary>
+    public static string? Switch(LocalCommand cmd) => cmd.Kind switch
+    {
+        LocalKind.Brief => "brief",
+        LocalKind.Clock or LocalKind.Calc => "instant-answers",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Whether to run a command, say the tray is stopped, or leave it to the model: the panic switch
+    /// stops every ask (Linux refuses before it looks at the words); a switch that is off sends the
+    /// question on; private mode changes nothing here, as no local answer sends anything anywhere.
+    /// </summary>
+    public static LocalGate Gate(LocalCommand cmd, bool panicOn, Func<string, bool> featureOn) =>
+        panicOn ? LocalGate.Stopped
+        : Switch(cmd) is { } name && !featureOn(name) ? LocalGate.Model
+        : LocalGate.Run;
+
     public static LocalCommand? Parse(string? question)
     {
         var q = (question ?? "").Trim().ToLowerInvariant().TrimEnd(' ', '\t', '?', '.', '!');
@@ -38,6 +89,13 @@ public static partial class LocalCommands
             return new LocalCommand(LocalKind.Battery);
         if (BriefRx().IsMatch(q))
             return new LocalCommand(LocalKind.Brief);
+        var straight = q.Replace('\u2019', '\'');
+        if (TimeRx().IsMatch(straight))
+            return new LocalCommand(LocalKind.Clock, Label: "time");
+        if (DateRx().IsMatch(straight))
+            return new LocalCommand(LocalKind.Clock, Label: "date");
+        if (MathExpression(q) is { } expr && Evaluate(expr) is not null)
+            return new LocalCommand(LocalKind.Calc, Expr: expr);
         if (TimerRx().Match(q) is { Success: true } t)
         {
             if (!int.TryParse(t.Groups[4].Value, out var n) || n <= 0)
@@ -65,6 +123,93 @@ public static partial class LocalCommands
         }
         return null;
     }
+
+    /// <summary>
+    /// The arithmetic or percentage in a question, as the Linux CLI reads it ("15% of 80" is
+    /// 15/100*80); null for anything else, unit conversions included (they need a units library).
+    /// </summary>
+    public static string? MathExpression(string q)
+    {
+        q = MathLeadRx().Replace(q, "").Replace(",", "");
+        if (PercentRx().Match(q) is { Success: true } p)
+            return $"{p.Groups[1].Value}/100*{p.Groups[2].Value}";
+        if (ArithRx().IsMatch(q) && OperatorRx().IsMatch(q) && !DotsRx().IsMatch(q))
+            return q.Replace('x', '*').Replace('×', '*').Replace('÷', '/');
+        return null;
+    }
+
+    /// <summary>The value of an arithmetic expression (+ - * / ^, brackets, a leading minus), or null when it is not one or has no value (a division by zero).</summary>
+    public static double? Evaluate(string expr)
+    {
+        var s = expr.Replace(" ", "");
+        var i = 0;
+        double? Sum()
+        {
+            var v = Term();
+            while (v is not null && i < s.Length && s[i] is '+' or '-')
+            {
+                var op = s[i++];
+                var r = Term();
+                v = r is null ? null : op == '+' ? v + r : v - r;
+            }
+            return v;
+        }
+        double? Term()
+        {
+            var v = Power();
+            while (v is not null && i < s.Length && s[i] is '*' or '/')
+            {
+                var op = s[i++];
+                var r = Power();
+                v = r is null || (op == '/' && r == 0) ? null : op == '*' ? v * r : v / r;
+            }
+            return v;
+        }
+        double? Power()
+        {
+            var b = Unary();
+            if (b is null || i >= s.Length || s[i] != '^')
+                return b;
+            i++;
+            var e = Power();
+            return e is null ? null : Math.Pow(b.Value, e.Value);
+        }
+        double? Unary()
+        {
+            if (i < s.Length && s[i] == '-')
+            {
+                i++;
+                return -Unary();
+            }
+            if (i < s.Length && s[i] == '(')
+            {
+                i++;
+                var v = Sum();
+                if (i >= s.Length || s[i] != ')')
+                    return null;
+                i++;
+                return v;
+            }
+            var start = i;
+            while (i < s.Length && (char.IsAsciiDigit(s[i]) || s[i] == '.'))
+                i++;
+            return double.TryParse(s.AsSpan(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : null;
+        }
+        var result = Sum();
+        return result is { } d && i == s.Length && double.IsFinite(d) ? d : null;
+    }
+
+    /// <summary>"2+2 = 4": the expression as asked and its value (ten significant digits at most).</summary>
+    public static string CalcAnswer(LocalCommand c) =>
+        $"{c.Expr} = {(Evaluate(c.Expr) ?? 0).ToString("G10", CultureInfo.InvariantCulture)}";
+
+    /// <summary>"It's 14:05." or "It's 2:05 PM." (the PC's own 12 or 24 hour habit), "Today is Monday, 22 December 2026.".</summary>
+    public static string ClockAnswer(LocalCommand c, DateTime now, CultureInfo culture) =>
+        c.Label == "date"
+            ? $"Today is {now.ToString("dddd, d MMMM yyyy", culture)}."
+            : culture.DateTimeFormat.ShortTimePattern.Contains('t')
+                ? $"It's {now.ToString("h:mm tt", culture)}."
+                : $"It's {now:HH:mm}.";
 
     /// <summary>The answer to a battery question. <paramref name="percent"/> is null with no battery.</summary>
     public static string BatteryAnswer(int? percent, bool pluggedIn, bool charging)
