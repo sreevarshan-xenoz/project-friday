@@ -3,7 +3,22 @@ namespace WindowsHost.Start;
 /// <summary>A Start menu shortcut as it was read: its name (the file's name, which is what the
 /// menu shows), the target Windows resolved, its arguments, and whether it asks to run as
 /// administrator.</summary>
-public sealed record ShortcutFacts(string Name, string Target, string Arguments, bool RunAsAdmin, bool Unreadable = false);
+public sealed record ShortcutFacts(string Name, string Target, string Arguments, bool RunAsAdmin, bool Unreadable = false, bool Advertised = false);
+
+/// <summary>What one part of a path is, looked at WITHOUT following it (a link is never entered).</summary>
+public enum PathPart { Missing, Plain, Link }
+
+/// <summary>The few things eligibility must ask the machine, so the rules can be tested without one:
+/// whether a drive letter is a fixed disk, what a part of a path is (no link followed), whether the
+/// file exists (asked last), and WHERE a program may live: under one of <paramref name="Roots"/> (the
+/// Program Files folders and the per-user Programs folder, from Windows' known folders) or exactly one
+/// of <paramref name="Accessories"/> (full paths of a short list of ordinary Windows programs).</summary>
+public sealed record Probe(
+    Func<char, bool> IsFixedDrive,
+    Func<string, PathPart> Part,
+    Func<string, bool> FileExists,
+    IReadOnlyList<string> Roots,
+    IReadOnlySet<string> Accessories);
 
 /// <summary>
 /// The ONE rule for which Start menu shortcuts the exact open ("open Notepad" with no model) may
@@ -14,7 +29,8 @@ public sealed record ShortcutFacts(string Name, string Target, string Arguments,
 /// </summary>
 public static class StartEligibility
 {
-    /// <summary>Most shortcuts read from one menu, and the deepest folder.</summary>
+    /// <summary>Most shortcuts read from the menu folders together, and the deepest folder (the top folder
+    /// is level 0). A menu with more shortcuts or deeper folders than this gives NO rows at all.</summary>
     public const int MaxShortcuts = 3000, MaxDepth = 5;
     /// <summary>A shortcut file bigger than this is not read (a real one is a few KB).</summary>
     public const long MaxShortcutBytes = 64 * 1024;
@@ -38,6 +54,20 @@ public static class StartEligibility
     private static readonly string[] BlockedWords = ["su", "sudo", "format", "eval"];
     private static readonly string[] BlockedPairs = ["shut down", "power off", "log out", "sign out", "switch user", "run as"];
 
+    /// <summary>The ordinary Windows accessories a shortcut may start from the Windows folder, as paths
+    /// under it. Everything else in the Windows folder goes to the model.</summary>
+    public static readonly string[] AccessoryFiles =
+    [
+        @"notepad.exe", @"System32\notepad.exe", @"System32\mspaint.exe", @"System32\calc.exe",
+        @"System32\SnippingTool.exe", @"System32\charmap.exe",
+    ];
+
+    // A second layer on top of "allowed by place": an interpreter with a version number in its name
+    // (python3, python3.12, pythonw3, node18, php8) is never a program to start.
+    private static readonly System.Text.RegularExpressions.Regex VersionedInterpreter = new(
+        @"(python|pythonw|pyw|perl|ruby|node|php|lua|java|javaw|powershell|pwsh|wsl|bash)[0-9]",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     // Programs a shortcut may not start, by the target's file name without .exe: command
     // interpreters, script hosts and interpreters, installers and package managers,
     // system-changing tools, and the programs Windows uses to run something else.
@@ -50,12 +80,19 @@ public static class StartEligibility
         "msbuild", "cmstp", "python", "pythonw", "py", "pyw", "node", "perl", "ruby", "java", "javaw", "dotnet",
         "winget", "choco", "scoop", "npm", "pip", "fodhelper", "sdclt", "conhost", "start", "msix",
         "appinstaller", "setup", "install", "installer", "uninstall", "unins000", "unins001", "uninst",
+        // Ends or changes the session, the machine or its power, at once and with no arguments.
+        "logoff", "shutdown", "powercfg", "vssadmin", "wbadmin", "dism", "pnputil", "wusa", "diskshadow",
+        "sdelete", "lockworkstation", "tsdiscon", "tscon", "rstrui", "recoverydrive", "systemreset",
+        // More interpreters, compilers, terminals, subsystem launchers and programs that run others.
+        "deno", "bun", "lua", "php", "rscript", "autohotkey", "autoit3", "csc", "vbc", "jsc", "wt", "ubuntu", "debian",
+        "regasm", "regsvcs", "odbcconf", "mavinject", "infdefaultinstall", "presentationhost", "pcwrun",
+        "scriptrunner", "cmdl32", "ieexec", "update", "squirrel", "updater", "wmplayer_setup", "runonce",
     };
 
     /// <summary><c>null</c> when the shortcut may be listed and started; otherwise why not.
     /// <paramref name="isFixedDrive"/> says whether a drive letter is a fixed local disk;
     /// <paramref name="fileExists"/> is called last, and only for a target that passed every text rule.</summary>
-    public static string? Reject(ShortcutFacts f, Func<char, bool> isFixedDrive, Func<string, bool> fileExists)
+    public static string? Reject(ShortcutFacts f, Probe probe)
     {
         if (f.Unreadable) return "the shortcut could not be read";
         var name = f.Name;
@@ -70,6 +107,7 @@ public static class StartEligibility
         var spaced = " " + string.Join(' ', words) + " ";
         if (BlockedPairs.Any(p => spaced.Contains(" " + p + " "))) return "a name that shuts down, signs out or switches user";
         if (f.RunAsAdmin) return "runs as administrator";
+        if (f.Advertised) return "a Windows Installer (advertised) shortcut";
         if (f.Arguments.Trim().Length > 0) return "has arguments";
         var t = f.Target;
         if (t.Length == 0) return "no target";
@@ -78,13 +116,33 @@ public static class StartEligibility
         // \\?\, \\.\), a relative path, a path with .. or another colon (a stream), or a slash.
         if (t.Length < 4 || !(t[0] < 128 && char.IsLetter(t[0])) || t[1] != ':' || t[2] != '\\') return "not a full local path";
         if (t.IndexOf(':', 2) >= 0 || t.Contains('/') || t.Contains("\\\\", StringComparison.Ordinal)) return "not a plain local path";
-        if (t.Split('\\').Any(s => s == ".." || s == ".")) return "a relative part in the path";
-        if (!isFixedDrive(char.ToUpperInvariant(t[0]))) return "not on a fixed drive";
+        var parts = t.Split('\\');
+        if (parts.Any(s => s == ".." || s == ".")) return "a relative part in the path";
+        // A short (8.3) name hides the real one; a part ending in a dot or space is not what it looks like.
+        if (t.Contains('~')) return "a short (8.3) name in the path";
+        if (parts.Skip(1).Any(s => s.EndsWith('.') || s.EndsWith(' '))) return "a part of the path ends in a dot or a space";
+        if (!probe.IsFixedDrive(char.ToUpperInvariant(t[0]))) return "not on a fixed drive";
         var file = t[(t.LastIndexOf('\\') + 1)..];
         if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || file.Length <= 4) return "not a program (.exe)";
-        if (BlockedPrograms.Contains(file[..^4])) return "a shell, script host, installer or system tool";
-        // The first access to anything the shortcut names.
-        if (!fileExists(t)) return "the program is missing";
+        var stem = file[..^4];
+        if (BlockedPrograms.Contains(stem) || VersionedInterpreter.IsMatch(stem)) return "a shell, script host, installer or system tool";
+        // Allowed by PLACE (the first rule; the lists above are a second layer): under Program Files,
+        // Program Files (x86) or the per-user Programs folder, or exactly one listed Windows accessory.
+        // A program anywhere else (another folder of AppData, a temp folder, a share-like name) is the
+        // model's: that includes per-user apps that update through their own Update.exe.
+        var inPlace = probe.Accessories.Contains(t, StringComparer.OrdinalIgnoreCase)
+            || probe.Roots.Any(r => t.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+        if (!inPlace) return "not in Program Files, the per-user Programs folder or a listed Windows accessory";
+        // The first access to anything the shortcut names: every part of the path from the drive down is
+        // looked at WITHOUT following it, so a junction, a symbolic link or an app execution alias is
+        // refused before any file is opened (and a link to a network share is never entered).
+        for (var i = 2; i <= parts.Length; i++)
+        {
+            var part = probe.Part(string.Join('\\', parts.Take(i)));
+            if (part == PathPart.Link) return "a link, junction or app execution alias in the path";
+            if (part == PathPart.Missing) return "the program is missing";
+        }
+        if (!probe.FileExists(t)) return "the program is missing";
         return null;
     }
 
@@ -92,14 +150,14 @@ public static class StartEligibility
     /// the per-user menu, in any folder) must be eligible and name the same program. One that is not,
     /// or one that names another program, makes the name no row at all: the person (or the model) must
     /// say which.</summary>
-    public static string? OneTarget(IEnumerable<ShortcutFacts> sameName, Func<char, bool> isFixedDrive, Func<string, bool> fileExists)
+    public static string? OneTarget(IEnumerable<ShortcutFacts> sameName, Probe probe)
     {
         string? target = null;
         var any = false;
         foreach (var f in sameName)
         {
             any = true;
-            if (Reject(f, isFixedDrive, fileExists) is not null) return null;
+            if (Reject(f, probe) is not null) return null;
             if (target is not null && !string.Equals(target, f.Target, StringComparison.OrdinalIgnoreCase)) return null;
             target ??= f.Target;
         }

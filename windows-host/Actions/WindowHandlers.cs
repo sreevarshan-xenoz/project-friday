@@ -20,9 +20,7 @@ public class OpenApplicationHandler : IActionHandler
         var args = payload.TryGetProperty("args", out var a) ? a.GetString() : null;
         // A name ("brave", "microsoft teams") is looked up where Windows looks;
         // a path is used as it is.
-        // "shortcut": the exact open's launch, one Start menu shortcut of exactly that name.
-        var exact = payload.TryGetProperty("shortcut", out var sc) && sc.ValueKind == JsonValueKind.True;
-        var target = exact ? AppResolver.ResolveShortcut(name) : AppResolver.Resolve(name);
+        var target = AppResolver.Resolve(name);
         if (target is null)
             return new BridgeResponse { Ok = false, Error = "AppNotFound" };
         var targetName = Path.GetFileNameWithoutExtension(

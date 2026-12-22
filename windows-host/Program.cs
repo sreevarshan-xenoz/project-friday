@@ -44,15 +44,6 @@ public static class Program
             return found is null ? 1 : 0;
         }
 
-        // The exact open's launch, without starting it: the one Start menu shortcut of exactly
-        // that name (CI checks it against shortcuts it makes in the runner's own menu).
-        if (args.Length > 1 && args[0] == "--resolve-shortcut")
-        {
-            var found = OperatingSystem.IsWindows() ? AppResolver.ResolveShortcut(args[1]) : null;
-            Console.WriteLine(found is null ? "not found" : $"{found.Via}: {found.FileName}");
-            return found is null ? 1 : 0;
-        }
-
         // The exact open's two reads, without the pipe (CI drives them with FRIDAY_TEST_APP_DIRS):
         // the programs the menu lists, and whether a listed one would still start (nothing starts).
         if (args.Length > 0 && args[0] == "--start-apps" && OperatingSystem.IsWindows())

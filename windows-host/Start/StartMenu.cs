@@ -15,10 +15,13 @@ public sealed record StartApp(string Name, string Key, string Target);
 /// again. The folders are the all-users and the per-user Programs folders; for TESTS only,
 /// <c>FRIDAY_TEST_APP_DIRS</c> (folders separated by the platform's path separator, set in the
 /// host's own environment) replaces them, so a test never reads or starts a program from a
-/// machine's own menu. Links and junctions are not followed; a menu is read to at most
-/// <see cref="StartEligibility.MaxShortcuts"/> shortcuts, <see cref="StartEligibility.MaxDepth"/>
-/// folders deep, and a shortcut file over <see cref="StartEligibility.MaxShortcutBytes"/> is
-/// unreadable (so a name it has is no row).
+/// machine's own menu (and <c>FRIDAY_TEST_PLACES</c> replaces the places a program may live in, also
+/// for tests only; it is read only while <c>FRIDAY_TEST_APP_DIRS</c> is set). Links and junctions are
+/// not followed in the menu or in a target's path; a menu with more than
+/// <see cref="StartEligibility.MaxShortcuts"/> shortcuts or folders deeper than
+/// <see cref="StartEligibility.MaxDepth"/> gives NO rows (a cut-off list could hide a duplicate),
+/// and a shortcut file over <see cref="StartEligibility.MaxShortcutBytes"/> is unreadable (so a
+/// name it has is no row).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class StartMenu
@@ -35,22 +38,69 @@ public static class StartMenu
         }.Where(f => f.Length > 0).ToList();
     }
 
+    private static bool Testing() => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FRIDAY_TEST_APP_DIRS"));
+
+    /// <summary>What a part of a path is, looked at without following it: a reparse point (junction,
+    /// symbolic link, app execution alias) is a link whatever it points to.</summary>
+    private static PathPart PartOf(string path)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0 ? PathPart.Link : PathPart.Plain;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return PathPart.Missing;
+        }
+    }
+
+    /// <summary>Where a program may live: from Windows' known folders (not from environment variables).</summary>
+    private static Probe MakeProbe()
+    {
+        IReadOnlyList<string> roots;
+        IReadOnlySet<string> accessories;
+        var testPlaces = Environment.GetEnvironmentVariable("FRIDAY_TEST_PLACES");
+        if (Testing() && !string.IsNullOrWhiteSpace(testPlaces))
+        {
+            roots = testPlaces.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).ToList();
+            accessories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+        else
+        {
+            string Known(Environment.SpecialFolder f) => Environment.GetFolderPath(f);
+            roots = new[]
+            {
+                Known(Environment.SpecialFolder.ProgramFiles),
+                Known(Environment.SpecialFolder.ProgramFilesX86),
+                Path.Combine(Known(Environment.SpecialFolder.LocalApplicationData), "Programs"),
+            }.Where(r => r.Length > 0 && !r.Contains('%')).ToList();
+            var windows = Known(Environment.SpecialFolder.Windows);
+            accessories = windows.Length == 0
+                ? new HashSet<string>()
+                : new HashSet<string>(StartEligibility.AccessoryFiles.Select(a => Path.Combine(windows, a)), StringComparer.OrdinalIgnoreCase);
+        }
+        return new Probe(IsFixedDrive, PartOf, File.Exists, roots, accessories);
+    }
+
     private static bool IsFixedDrive(char letter)
     {
         try { return new DriveInfo(letter.ToString()).DriveType == DriveType.Fixed; }
         catch (Exception e) when (e is ArgumentException or IOException) { return false; }
     }
 
-    /// <summary>Every shortcut file: path, last write and size. No file is opened here.</summary>
-    private static List<(string Path, long Ticks, long Length)> Files(List<string> folders)
+    /// <summary>Every shortcut file: path, last write and size. No file is opened here. When there are
+    /// more shortcuts, or deeper folders, than the limits allow, <c>Complete</c> is false: a duplicate
+    /// of a name could be in what was not read, so the caller lists nothing.</summary>
+    private static (List<(string Path, long Ticks, long Length)> Files, bool Complete) Files(List<string> folders)
     {
         var files = new List<(string, long, long)>();
+        var complete = true;
         void Walk(string dir, int depth)
         {
-            if (files.Count >= StartEligibility.MaxShortcuts) return;
             IEnumerable<FileSystemInfo> entries;
             try { entries = new DirectoryInfo(dir).EnumerateFileSystemInfos().ToList(); }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException) { return; }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException) { complete = false; return; }
             foreach (var e in entries)
             {
                 // Links and junctions are never followed.
@@ -58,58 +108,113 @@ public static class StartMenu
                 if (e is DirectoryInfo d)
                 {
                     if (depth < StartEligibility.MaxDepth) Walk(d.FullName, depth + 1);
+                    else complete = false;
                 }
-                else if (e is FileInfo f && f.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
-                    && files.Count < StartEligibility.MaxShortcuts)
+                else if (e is FileInfo f && f.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase))
                 {
-                    files.Add((f.FullName, f.LastWriteTimeUtc.Ticks, f.Length));
+                    if (files.Count < StartEligibility.MaxShortcuts) files.Add((f.FullName, f.LastWriteTimeUtc.Ticks, f.Length));
+                    else complete = false;
                 }
             }
         }
         foreach (var folder in folders)
             if (Directory.Exists(folder)) Walk(folder, 0);
-        return files;
+        return (files, complete);
     }
 
-    /// <summary>The target and arguments Windows resolves for one shortcut file, and the run-as-administrator
-    /// flag from its header. Anything unreadable is <c>Unreadable</c>.</summary>
-    private static ShortcutFacts Read(string path, long length, dynamic shell)
+    private const uint HasDarwinId = 0x1000, RunAsUser = 0x2000, RunWithShimLayer = 0x20000;
+
+    private static byte[]? ReadAll(Stream s, long length)
     {
-        var name = Path.GetFileNameWithoutExtension(path);
-        if (length > StartEligibility.MaxShortcutBytes || length < 76) return new ShortcutFacts(name, "", "", false, true);
+        var bytes = new byte[length];
+        var off = 0;
+        while (off < bytes.Length)
+        {
+            var n = s.Read(bytes, off, bytes.Length - off);
+            if (n <= 0) return null;
+            off += n;
+        }
+        return bytes;
+    }
+
+    private static (string Target, string Args)? ViaShell(string path, dynamic shell)
+    {
         try
         {
-            var head = new byte[24];
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                if (fs.Read(head, 0, head.Length) != head.Length) return new ShortcutFacts(name, "", "", false, true);
-            // The Shell Link header: size 0x4C, then the link's class id; the flags follow at 20.
-            if (BitConverter.ToUInt32(head, 0) != 0x4C || head[4] != 0x01 || head[5] != 0x14 || head[6] != 0x02)
-                return new ShortcutFacts(name, "", "", false, true);
-            var flags = BitConverter.ToUInt32(head, 20);
             var link = shell.CreateShortcut(path);
             string target = link.TargetPath ?? "";
             string args = link.Arguments ?? "";
             // What Windows really resolves: environment variables are expanded, and a name that still
             // holds a percent sign is judged (and refused) as it stands.
-            return new ShortcutFacts(name, Environment.ExpandEnvironmentVariables(target), args, (flags & 0x2000) != 0);
+            return (Environment.ExpandEnvironmentVariables(target), args);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException
             or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
         {
-            return new ShortcutFacts(name, "", "", false, true);
+            return null;
+        }
+    }
+
+    /// <summary>The target and arguments Windows resolves for one shortcut file. The header's flags are read
+    /// FIRST, and an advertised (Windows Installer) shortcut, one that runs as another user, or one with a
+    /// compatibility shim is refused before the shell object ever opens it. The file is held open without
+    /// write sharing for the whole read, so the header and the shell see the same bytes; if the shell
+    /// cannot open it while it is held, it opens it alone and the bytes must be the same after as before.
+    /// Anything unreadable is <c>Unreadable</c>.</summary>
+    private static ShortcutFacts Read(string path, long length, dynamic shell)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        var unreadable = new ShortcutFacts(name, "", "", false, true);
+        if (length > StartEligibility.MaxShortcutBytes || length < 76) return unreadable;
+        try
+        {
+            byte[]? first;
+            (string Target, string Args)? read;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                first = ReadAll(fs, fs.Length > StartEligibility.MaxShortcutBytes ? 0 : fs.Length);
+                if (first is null || first.Length < 76) return unreadable;
+                // The Shell Link header: size 0x4C, then the link's class id; the flags follow at 20.
+                if (BitConverter.ToUInt32(first, 0) != 0x4C
+                    || !first.AsSpan(4, 16).SequenceEqual(new byte[] { 0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }))
+                    return unreadable;
+                var flags = BitConverter.ToUInt32(first, 20);
+                if ((flags & (HasDarwinId | RunAsUser | RunWithShimLayer)) != 0)
+                    return new ShortcutFacts(name, "", "", (flags & (RunAsUser | RunWithShimLayer)) != 0, false, (flags & HasDarwinId) != 0);
+                read = ViaShell(path, shell);
+            }
+            if (read is null)
+            {
+                // The shell could not open it while it was held: let it, and require the same bytes.
+                read = ViaShell(path, shell);
+                if (read is null) return unreadable;
+                using var again = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var second = ReadAll(again, again.Length > StartEligibility.MaxShortcutBytes ? 0 : again.Length);
+                if (second is null || !second.AsSpan().SequenceEqual(first)) return unreadable;
+            }
+            return new ShortcutFacts(name, read.Value.Target, read.Value.Args, false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return unreadable;
         }
     }
 
     private static List<StartApp> Build(IEnumerable<(string Path, long Ticks, long Length)> files)
     {
         var shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
-        var facts = files.Select(f => Read(f.Path, f.Length, shell)).ToList();
-        return facts.GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => (g.First().Name, Target: StartEligibility.OneTarget(g, IsFixedDrive, File.Exists)))
-            .Where(x => x.Target is not null)
-            .Select(x => new StartApp(x.Name, StartEligibility.KeyOf(x.Name, x.Target!), x.Target!))
-            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        try
+        {
+            var probe = MakeProbe();
+            var facts = files.Select(f => Read(f.Path, f.Length, shell)).ToList();
+            return facts.GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (g.First().Name, Target: StartEligibility.OneTarget(g, probe)))
+                .Where(x => x.Target is not null)
+                .Select(x => new StartApp(x.Name, StartEligibility.KeyOf(x.Name, x.Target!), x.Target!))
+                .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(shell); }
     }
 
     private static readonly object Gate = new();
@@ -121,7 +226,9 @@ public static class StartMenu
     /// the newest change is under two seconds old (two changes inside one timestamp tick).</summary>
     public static List<StartApp> Apps()
     {
-        var files = Files(Folders());
+        var (files, complete) = Files(Folders());
+        // A cut-off menu gives no rows: what was not read could hold a second shortcut of a name.
+        if (!complete) return new List<StartApp>();
         var stamp = string.Join('\n', files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => $"{f.Path}|{f.Ticks}|{f.Length}"))
             + "\n" + string.Join(';', Folders());
         var newest = files.Count == 0 ? 0 : files.Max(f => f.Ticks);
@@ -139,7 +246,9 @@ public static class StartMenu
     /// read), or <c>null</c>.</summary>
     public static StartApp? Reread(string name)
     {
-        var files = Files(Folders()).Where(f => Path.GetFileNameWithoutExtension(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
+        var (all, complete) = Files(Folders());
+        if (!complete) return null;
+        var files = all.Where(f => Path.GetFileNameWithoutExtension(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
         return Build(files).FirstOrDefault();
     }
 

@@ -37,34 +37,6 @@ public static class AppResolver
         return StartMenu(Path.GetFileNameWithoutExtension(exe));
     }
 
-    /// <summary>
-    /// The exact open's launch: the ONE Start menu shortcut called <paramref name="name"/> (as the
-    /// menu shows it, any case) that is a plain program, or null. No PATH, no App Paths, no best
-    /// match: the same name for two different programs, a shortcut that is no longer a program
-    /// (a document, a script, a missing file) and a name that is gone all give null, so a menu
-    /// that changed since the daemon read it never starts something else.
-    /// </summary>
-    public static Target? ResolveShortcut(string name)
-    {
-        name = name.Trim().Trim('"');
-        if (name.Length == 0 || name.Contains('\\') || name.Contains('/'))
-            return null;
-        Target? one = null;
-        foreach (var file in StartMenuShortcuts())
-        {
-            if (!string.Equals(Path.GetFileNameWithoutExtension(file), name, StringComparison.OrdinalIgnoreCase))
-                continue;
-            var target = FromShortcut(file);
-            if (target.Shell)
-                return null;
-            if (one is not null && (!string.Equals(one.FileName, target.FileName, StringComparison.OrdinalIgnoreCase)
-                || one.Arguments != target.Arguments))
-                return null;
-            one = target;
-        }
-        return one;
-    }
-
     private static string? OnPath(string exe)
     {
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
