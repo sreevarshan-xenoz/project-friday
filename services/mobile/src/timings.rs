@@ -53,6 +53,8 @@ struct Ask {
     /// Its launch is being watched for a window (I7): its `verification` line is what the
     /// watch sees, and follows (or never comes).
     watching: bool,
+    /// The ask ended while it was being watched: the end of the watch removes it.
+    finished: bool,
 }
 
 impl Ask {
@@ -64,6 +66,7 @@ impl Ask {
             cancelled: None,
             release_pending: false,
             watching: false,
+            finished: false,
         }
     }
 }
@@ -190,13 +193,16 @@ pub fn finish(id: &str) {
         return;
     }
     let mut open = lock(&OPEN);
-    // An ask with a call still running after its cancel stays until its release line.
-    if open
-        .get(id)
-        .is_some_and(|a| !a.release_pending && !a.watching)
-    {
-        open.remove(id);
-        TRACKED.store(open.len(), Ordering::Release);
+    // An ask with a call still running after its cancel stays until its release line, and a
+    // watched launch until its watch ends.
+    match open.get_mut(id) {
+        Some(a) if a.release_pending => {}
+        Some(a) if a.watching => a.finished = true,
+        Some(_) => {
+            open.remove(id);
+            TRACKED.store(open.len(), Ordering::Release);
+        }
+        None => {}
     }
 }
 
@@ -345,12 +351,18 @@ pub fn observed(id: &str, after: Option<Duration>) {
     }
     let at = {
         let mut open = lock(&OPEN);
-        let at = open
-            .remove(id)
-            .filter(|a| a.watching)
-            .map(|a| a.received.elapsed().as_millis() as u64);
+        let Some(a) = open.get_mut(id).filter(|a| a.watching) else {
+            return;
+        };
+        a.watching = false;
+        let at = a.received.elapsed().as_millis() as u64;
+        // An ask that has not ended (a cancel reached it first) is ended by its own end, after
+        // its cancel stages; one that has ended goes now, unless a release line is still due.
+        if a.finished && !a.release_pending {
+            open.remove(id);
+        }
         TRACKED.store(open.len(), Ordering::Release);
-        at
+        Some(at)
     };
     if let (Some(at), Some(after)) = (at, after) {
         record_at(id, "verification", after.as_millis() as u64, Some(at));
@@ -426,13 +438,28 @@ pub fn end_for(key: &str, goal_id: Option<&str>, stage: &str) {
     if !tracking() {
         return;
     }
-    // The entry goes whatever the mode; a line only outside private mode.
-    if let Some(a) = remove(key).filter(|_| !private()) {
+    // The entry goes whatever the mode (a watched launch's stays until its watch ends, I7); a
+    // line only outside private mode.
+    let moments = {
+        let mut open = lock(&OPEN);
+        match open.get_mut(key) {
+            Some(a) if a.watching => {
+                a.finished = true;
+                Some((a.started, a.received))
+            }
+            _ => {
+                let ask = open.remove(key);
+                TRACKED.store(open.len(), Ordering::Release);
+                ask.map(|a| (a.started, a.received))
+            }
+        }
+    };
+    if let Some((started, received)) = moments.filter(|_| !private()) {
         record_at(
             goal_id.unwrap_or(""),
             stage,
-            a.started.elapsed().as_millis() as u64,
-            goal_id.map(|_| a.received.elapsed().as_millis() as u64),
+            started.elapsed().as_millis() as u64,
+            goal_id.map(|_| received.elapsed().as_millis() as u64),
         );
     }
 }
@@ -580,6 +607,23 @@ fn sink(obj: &serde_json::Value) {
 #[cfg(test)]
 thread_local! {
     static WRITTEN: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A test's way to time an ask by id, and to read the stages it was given (their names only).
+#[cfg(test)]
+pub(crate) fn test_track(id: &str) {
+    insert(id, Ask::new(Instant::now()));
+}
+
+#[cfg(test)]
+pub(crate) fn test_stages(id: &str) -> Vec<String> {
+    WRITTEN.with(|w| {
+        w.borrow()
+            .iter()
+            .filter(|l| l["goal_id"] == id)
+            .filter_map(|l| l["stage"].as_str().map(str::to_string))
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -835,6 +879,7 @@ mod tests {
             dispatched(id);
             watching(id);
             verified(id, || true);
+            end(id, "answer");
             finish(id);
             assert!(is_open(id), "kept for the watch");
             assert!(!lines_of(id).iter().any(|l| l["stage"] == "verification"));
@@ -847,6 +892,7 @@ mod tests {
             .collect();
         assert_eq!(ver.len(), 1);
         assert_eq!(ms(&ver[0]), 250);
+        assert!(lines_of(seen).iter().any(|l| l["stage"] == "answer"));
         assert!(!lines_of(none).iter().any(|l| l["stage"] == "verification"));
         assert!(!is_open(seen) && !is_open(none));
     }

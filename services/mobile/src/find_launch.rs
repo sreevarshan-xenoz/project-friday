@@ -46,18 +46,6 @@ pub enum Key {
     Win(String),
 }
 
-/// The window classes an app's windows go by (I7), read from its own desktop entry. Empty for a
-/// window key, on Windows, or when the entry is gone.
-#[cfg(unix)]
-pub fn window_classes(ctx: &Ctx, key: &str) -> Vec<String> {
-    let (Some(Key::App(id)), Some(dirs)) = (parse_key(key), &ctx.app_dirs) else {
-        return Vec::new();
-    };
-    friday_actions::adapters::apps::entry(dirs, &id)
-        .map(|e| crate::launch_seen::classes_of(&e.id, &e.wm_class, &e.exec))
-        .unwrap_or_default()
-}
-
 /// A key as the model typed it: `app:<id>` or `win:<id>`, nothing else, and
 /// only plain tokens. An app id is what the launcher accepts: ASCII letters,
 /// digits and `. _ + -` (a Windows Start-menu name may also hold spaces), no
@@ -455,6 +443,8 @@ pub struct Cand {
     window: bool,
     /// The host already matched it to the query (Windows' app search).
     hosted: bool,
+    /// The entry's `StartupWMClass` (an app; empty otherwise).
+    wm_class: String,
 }
 
 impl Cand {
@@ -662,6 +652,7 @@ fn app_cand(e: friday_actions::adapters::apps::Entry) -> Option<Cand> {
         extra: format!("{} {} {}", e.generic, e.keywords, e.categories),
         window: false,
         hosted: false,
+        wm_class: e.wm_class,
     })
 }
 
@@ -1022,6 +1013,7 @@ pub fn apps_from_host(found: &Value) -> Vec<Cand> {
             extra: String::new(),
             window: false,
             hosted: true,
+            wm_class: String::new(),
         })
         .collect()
 }
@@ -1065,6 +1057,7 @@ pub fn windows_from_list(list: &Value, private: bool) -> Vec<Cand> {
                 extra: title,
                 window: true,
                 hosted: false,
+                wm_class: String::new(),
             })
         })
         .collect()
@@ -1436,6 +1429,19 @@ pub async fn launch(
     background: bool,
     now: i64,
 ) -> Result<String, String> {
+    launch_with(adapter, ctx, key, background, now, |_, _| ()).await
+}
+
+/// [`launch`], telling `before` the app's desktop id and `StartupWMClass` (the entry as it was
+/// read again just now) right before the call that starts it is made, for an app only.
+pub async fn launch_with(
+    adapter: &dyn ActionAdapter,
+    ctx: &Ctx,
+    key: &str,
+    background: bool,
+    now: i64,
+    before: impl FnOnce(&str, &str),
+) -> Result<String, String> {
     let Some(parsed) = parse_key(key) else {
         return Err(miss(key));
     };
@@ -1449,30 +1455,34 @@ pub async fn launch(
             Ok("ok".into())
         }
         Key::App(id) => {
-            let known = match &ctx.app_dirs {
+            // The entry's `StartupWMClass` when the entry is known (None: it is not).
+            let wm_class = match &ctx.app_dirs {
                 // Read again now, not from the list: an entry edited, hidden or removed (or
                 // whose `TryExec` program went) since the list was read must not start.
                 Some(dirs) => {
                     let (dirs, id) = (dirs.clone(), id.clone());
-                    tokio::task::spawn_blocking(move || fresh_app(&dirs, &id).is_some())
+                    tokio::task::spawn_blocking(move || fresh_app(&dirs, &id).map(|c| c.wm_class))
                         .await
-                        .unwrap_or(false)
+                        .ok()
+                        .flatten()
                 }
                 // The host's own search must still hold this exact name.
                 None => apps(adapter, ctx, &id)
                     .await
                     .iter()
-                    .any(|c| c.row.label.eq_ignore_ascii_case(&id)),
+                    .any(|c| c.row.label.eq_ignore_ascii_case(&id))
+                    .then(String::new),
             };
-            if !known {
+            let Some(wm_class) = wm_class else {
                 return Err(miss(key));
-            }
+            };
             // Strict: a desktop id that will not start is reported, never run
             // as a program of that name.
             let mut params = json!({ "app": id, "strict": true });
             if background {
                 params["background"] = json!(true);
             }
+            before(&id, &wm_class);
             call(adapter, "launch_app", params).await?;
             if let (false, Some(dir)) = (ctx.private, &ctx.state) {
                 Usage::record(dir, &format!("app:{id}"), now);

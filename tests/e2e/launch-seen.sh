@@ -5,17 +5,22 @@
 # temp XDG_RUNTIME_DIR: the test releases each window event through a fifo, so nothing is proved
 # by a sleep and the real session is never touched. It requires, for each case:
 #   - verified: "open Foot" answers at once "Requested the launch of Foot." (dispatched); when the
-#     fake socket then shows a new window of foot, the same request says "Foot is open." (verified,
-#     with evidence); a splash-only window says "Started Firefox." (started),
-#   - nothing seen within the bound, a window of ANOTHER app (also one with a similar class), an
-#     app that only raised its old window (an activewindow event, no new window): the answer
-#     stays dispatched,
+#     fake socket then shows a new window of foot, the same request says "Foot opened." (verified,
+#     with evidence, and an I0 verification line); a window whose title looks like a splash or
+#     "Unsplash" decides nothing (no title is read), and one that closes at once still opened,
+#   - nothing seen within the bound, a window of ANOTHER app (also one with a similar class, and
+#     one that is only the entry's id when it names another class), an app that only raised its
+#     old window (an activewindow event, no new window): the answer stays dispatched,
 #   - a window that comes after the bound changes nothing, and at rest nobody is connected to the
 #     socket (every accept has its close),
 #   - a cancel during the wait ends it (the log says so) and the later window changes nothing,
+#   - private mode beginning DURING the wait (the marker file, no cancel): the window that comes
+#     after says nothing, and the socket is closed when the bound runs out,
 #   - a newer launch replaces the older request's watch: the older window is ignored,
 #   - evidence-labels off, private mode, and no socket at all: no connection is ever made and the
 #     answer is exactly as before (dispatched).
+# (A window arriving as the bound runs out, a flood on the socket, the baseline, and a stale
+# generation's cancel are unit tests: they need a clock or a table the shell cannot hold.)
 # Usage: tests/e2e/launch-seen.sh [bin-dir]   (default target/debug; Linux)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -141,17 +146,20 @@ requested Foot && pass "the ask is answered at once: Requested the launch of Foo
 [[ $(accepts) -eq $((a0 + 1)) ]] && pass "subscribed to the event socket for this launch" || fail "no subscription ($(accepts) accepts)"
 release "openwindow>>0xa1,1,foot,zsh"
 wait_for 20 effect_is s1 "$ID" verified && pass "then the same request is verified" || fail "never verified: effect=$(field s1 "$ID" effect)"
-[[ "$(field s1 "$ID" result)" == "Foot is open." ]] && pass "and says: Foot is open." || fail "said: $(field s1 "$ID" result)"
+[[ "$(field s1 "$ID" result)" == "Foot opened." ]] && pass "and says: Foot opened." || fail "said: $(field s1 "$ID" result)"
 [[ "$(field s1 "$ID" evidence)" == checked:* ]] && pass "with evidence: $(field s1 "$ID" evidence)" || fail "evidence: $(field s1 "$ID" evidence)"
 wait_for 5 saw daemon1.log "$l0" "launch watch: verified" && pass "(the log names no window, only the effect)" || fail "no log line"
+wait_for 10 grep -q '"verification"' "$W/s1/timings.jsonl" \
+  && pass "the I0 verification stage was written from the window seen" || fail "no verification line in timings.jsonl"
 if grep -q 'zsh\|0xa1' "$W/daemon1.log" "$W/s1/state.json"; then fail "a window title or address reached the log or state"; else pass "no window title or address in the log or state.json"; fi
 wait_for 5 test "$(closes)" -ge "$(accepts)" && pass "at rest: every connection was closed (nothing listens)" || fail "still connected: $(accepts) accepts, $(closes) closes"
 
-echo "only a splash: started"
+echo "a title decides nothing; a window that closes at once still opened"
 ask E1 "open Firefox"
-release "openwindow>>0xb1,1,firefox,Starting Splash"
-wait_for 20 effect_is s1 "$ID" started && pass "a splash-only window: started" || fail "effect=$(field s1 "$ID" effect)"
-[[ "$(field s1 "$ID" result)" == "Started Firefox." ]] && pass "and says: Started Firefox." || fail "said: $(field s1 "$ID" result)"
+release "openwindow>>0xb1,1,firefox,Unsplash - Starting Splash"
+release "closewindow>>0xb1"
+wait_for 20 effect_is s1 "$ID" verified && pass "a splash-looking title and an immediate close: verified, opened" || fail "effect=$(field s1 "$ID" effect)"
+[[ "$(field s1 "$ID" result)" == "Firefox opened." ]] && pass "and says: Firefox opened." || fail "said: $(field s1 "$ID" result)"
 
 echo "nothing, another app, a similar class, an app that only raised its window: dispatched"
 l0=$(logs daemon1.log); ask E1 "open Calculator"
@@ -160,7 +168,7 @@ effect_is s1 "$ID" dispatched && pass "the answer stays dispatched" || fail "eff
 CALC=$ID
 wait_for 5 test "$(closes)" -ge "$(accepts)" && pass "at rest again: nobody is connected" || fail "still connected"
 release "openwindow>>0xc1,1,calculator,late"
-ask E1 "open Files"
+l0=$(logs daemon1.log); ask E1 "open Files"
 release "openwindow>>0xd1,1,foot,zsh"
 release "openwindow>>0xd2,1,org.example.Files-extra,x"
 release "openwindow>>0xd3,1,files,x"
@@ -181,6 +189,15 @@ release "openwindow>>0xf1,1,foot,zsh"
 l1=$(logs daemon1.log)
 wait_for 5 test "$(closes)" -ge "$(accepts)" && effect_is s1 "$ID" dispatched \
   && pass "the window after the cancel changed nothing" || fail "effect=$(field s1 "$ID" effect)"
+
+echo "private mode begins during the wait (the marker only, no cancel)"
+l0=$(logs daemon1.log); ask E1 "open Foot"; PRIV=$ID
+echo "FRIDAY_PRIVATE=1" >"$W/config/friday/friday.env"
+release "openwindow>>0xf0,1,foot,zsh"
+wait_for 20 saw daemon1.log "$l0" "nothing seen" && effect_is s1 "$PRIV" dispatched \
+  && pass "the window after the marker said nothing (dispatched)" || fail "private flip: effect=$(field s1 "$PRIV" effect)"
+rm -f "$W/config/friday/friday.env"
+wait_for 5 test "$(closes)" -ge "$(accepts)" && pass "and the socket was closed" || fail "still connected after private"
 
 echo "a newer launch replaces the older watch"
 ask E1 "open Foot"; FOOT=$ID

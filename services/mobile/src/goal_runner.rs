@@ -3843,12 +3843,12 @@ impl ControlHandle {
         // (one `stat`; before any yes given earlier can be used).
         let private = self.private_from_start || crate::find_launch::private_live();
         self.issued.observe_private(private);
-        // A cancel, or private mode beginning, ends the window watch of a launch at once (I7).
+        // Private mode beginning ends every window watch of a launch (I7). (Only a cancel that
+        // reaches the daemon does it here; a watch otherwise sees the marker when an event
+        // comes or its bound runs out, and says nothing after it.)
         #[cfg(unix)]
         if private {
             self.watches.end_all();
-        } else {
-            self.watches.end(id);
         }
         // One critical section: a request is either still waiting (it goes and never
         // starts) or running (it is told to stop); it cannot start between the look and
@@ -3875,6 +3875,14 @@ impl ControlHandle {
                 first,
             )
         };
+        // Only a cancel that names this very request (its generation, when it gives one) ends
+        // the watch of its launch: a stale or unknown one is `Unknown` and touches nothing. It
+        // comes after the cancel clock started, and it keeps the ask's timing entry for the
+        // cancel stages.
+        #[cfg(unix)]
+        if !matches!(found, Cancel::Unknown) {
+            self.watches.end(id);
+        }
         // Told to stop: that is the acknowledgement, taken before anything else is done.
         if first && found == Cancel::Running {
             crate::timings::since_cancel(id, "cancel_ack");
@@ -4814,9 +4822,10 @@ impl GoalRunner {
     }
 
     /// An exact open that was sent leaves a window watch (I7). Once its request has ended as
-    /// `completed` the watch runs: the first new window of the app says so, later, as a late
-    /// `goal.completed` of the same id (`late`, `effect`, `result`): `last_goal` and `recent`
-    /// of that id take it and nothing else does. Any other ending drops the watch.
+    /// `completed` the watch runs: the first new window of the app says so, later, as a
+    /// `goal.observed` of the same id (`effect`, `result`, `evidence`): `last_goal` and `recent`
+    /// of that id in `state.json` take it and nothing else does (the bridge does not forward
+    /// it). Any other ending drops the watch.
     #[cfg(unix)]
     fn watch_launch(&self, id: &str, outcome: &str) {
         if outcome != "completed" {
@@ -4851,7 +4860,7 @@ impl GoalRunner {
                 requests.lock().place(&id, Some(generation)),
                 crate::request_table::Place::Finished(o) if o == "completed"
             );
-            let Some((seen, after)) = seen.filter(|_| {
+            let Some(after) = seen.filter(|_| {
                 still_its
                     && !crate::find_launch::private_live()
                     && !crate::hard_switches::panic_on(&state_dir)
@@ -4860,26 +4869,24 @@ impl GoalRunner {
                 tracing::info!("launch watch: nothing seen, the answer stays dispatched");
                 return;
             };
-            tracing::info!(
-                "launch watch: {} after {} ms",
-                seen.effect(),
-                after.as_millis()
-            );
+            tracing::info!("launch watch: verified after {} ms", after.as_millis());
             crate::timings::observed(&id, Some(after));
-            let mut payload = json!({
-                "id": id,
-                "late": true,
-                "effect": seen.effect(),
-                "result": seen.said(&name),
-            });
-            if seen == crate::launch_seen::Seen::Verified {
-                payload["evidence"] = json!(crate::evidence_labels::label(
-                    crate::evidence_labels::Stage::Checked,
-                    Some(&format!("a new window of {name} opened")),
-                ));
-            }
+            // Its own event, not a second `goal.completed`: it only moves that goal in
+            // `state.json`, and the phone bridge does not forward it.
             let _ = bus
-                .publish(Event::new("goal.completed", "planner", payload))
+                .publish(Event::new(
+                    "goal.observed",
+                    "planner",
+                    json!({
+                        "id": id,
+                        "effect": "verified",
+                        "result": crate::launch_seen::said(&name),
+                        "evidence": crate::evidence_labels::label(
+                            crate::evidence_labels::Stage::Checked,
+                            Some(&format!("a new window of {name} opened")),
+                        ),
+                    }),
+                ))
                 .await;
         });
     }

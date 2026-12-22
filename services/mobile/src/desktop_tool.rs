@@ -196,9 +196,17 @@ struct OpenStep {
     reply: String,
     said: String,
     name: String,
-    /// The window classes of the app an open launches (I7); empty for a switch.
-    #[cfg(unix)]
+}
+
+/// The window watch of one exact open (I7): `allowed` while its launch is being sent, then the
+/// window classes of the entry as it was read again for that launch, then the watch subscribed
+/// right before the call that starts the app is made.
+#[cfg(unix)]
+#[derive(Default)]
+struct WatchSlot {
+    allowed: bool,
     classes: Vec<String>,
+    watch: Option<crate::launch_seen::Watch>,
 }
 
 pub struct DesktopControlTool {
@@ -239,6 +247,9 @@ pub struct DesktopControlTool {
     /// The windows an exact open is watched for after its request ended (I7).
     #[cfg(unix)]
     watches: crate::launch_seen::Watches,
+    /// What an exact open hands from its launch to its watch (I7), within one run.
+    #[cfg(unix)]
+    watch_slot: Mutex<WatchSlot>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// A test's own fake event socket for the window watch (none: no watch).
@@ -458,6 +469,8 @@ impl DesktopControlTool {
             sent: Mutex::new(Vec::new()),
             #[cfg(unix)]
             watches: Default::default(),
+            #[cfg(unix)]
+            watch_slot: Mutex::default(),
             #[cfg(test)]
             features_dir: None,
             #[cfg(all(test, unix))]
@@ -491,21 +504,31 @@ impl DesktopControlTool {
         self
     }
 
-    /// The window watch of an exact open, subscribed before the launch is sent (I7): none in
-    /// private mode, with `evidence-labels` off, or without Hyprland.
+    /// An exact open's launch is about to be sent (I7): subscribe to the compositor's window
+    /// events now, after any wait for an earlier action and right before the call goes out.
+    /// Nothing in private mode, with `evidence-labels` off, or without a socket.
     #[cfg(unix)]
-    async fn watch_launch(&self, classes: Vec<String>) -> Option<crate::launch_seen::Watch> {
+    async fn arm_watch(&self) {
+        let classes = {
+            let mut slot = self.watch_slot.lock().unwrap();
+            if !slot.allowed {
+                return;
+            }
+            slot.allowed = false;
+            std::mem::take(&mut slot.classes)
+        };
         if classes.is_empty() || !crate::evidence_labels::enabled() || self.private_now() {
-            return None;
+            return;
         }
         // A test never reaches for the session of the person running it.
         #[cfg(test)]
-        return match &self.seen_socket {
+        let watch = match &self.seen_socket {
             Some(path) => crate::launch_seen::Watch::begin_at(path.clone(), classes).await,
             None => None,
         };
         #[cfg(not(test))]
-        crate::launch_seen::Watch::begin(classes).await
+        let watch = crate::launch_seen::Watch::begin(classes).await;
+        self.watch_slot.lock().unwrap().watch = watch;
     }
 
     /// The final dispatch check every adapter call passes right before it is sent (K6).
@@ -599,8 +622,6 @@ impl DesktopControlTool {
         // Linux reads desktop entries; the Windows host does not (no model-free open there).
         ctx.app_dirs.as_ref()?;
         let started = std::time::Instant::now();
-        #[cfg(unix)]
-        let mut classes = Vec::new();
         let (row, said) = match ask {
             fl::OpenAsk::Open(names) => {
                 let blocking = ctx.clone();
@@ -608,10 +629,6 @@ impl DesktopControlTool {
                     .await
                     .ok()??;
                 let said = format!("Requested the launch of {}.", row.label);
-                #[cfg(unix)]
-                {
-                    classes = fl::window_classes(&ctx, &row.key);
-                }
                 (row, said)
             }
             fl::OpenAsk::Switch(names) => {
@@ -630,8 +647,6 @@ impl DesktopControlTool {
             reply: json!({"action": "launch", "params": {"key": row.key}}).to_string(),
             said,
             name: row.label,
-            #[cfg(unix)]
-            classes,
         })
     }
 
@@ -1309,6 +1324,12 @@ impl DesktopControlTool {
         if acts {
             self.sent.lock().unwrap().push(verb.to_string());
         }
+        // The watch of an exact open: subscribed after the check and any wait, right before
+        // the launch is sent (I7).
+        #[cfg(unix)]
+        if verb == "launch_app" {
+            self.arm_watch().await;
+        }
         let mut task = tokio::spawn(async move {
             let res = work.await;
             drop(busy);
@@ -1470,7 +1491,16 @@ impl DesktopControlTool {
         }
         let background = params.get("background").and_then(Value::as_bool) == Some(true);
         let now = chrono::Local::now().timestamp();
-        match fl::launch(adapter, &ctx, text("key"), background, now).await {
+        #[cfg(unix)]
+        let before = |id: &str, wm_class: &str| {
+            let mut slot = self.watch_slot.lock().unwrap();
+            if slot.allowed {
+                slot.classes = crate::launch_seen::classes_of(id, wm_class);
+            }
+        };
+        #[cfg(not(unix))]
+        let before = |_: &str, _: &str| ();
+        match fl::launch_with(adapter, &ctx, text("key"), background, now, before).await {
             Ok(said) => (true, said),
             Err(e) => (false, e),
         }
@@ -1666,8 +1696,6 @@ impl DesktopControlTool {
         // short click command naming one control is.
         let mut open = self.open_step(&goal).await;
         let open_said = open.as_ref().map(|o| (o.said.clone(), o.name.clone()));
-        #[cfg(unix)]
-        let open_classes = open.as_ref().map(|o| o.classes.clone()).unwrap_or_default();
         let mut fast = if open.is_some() {
             None
         } else {
@@ -2059,12 +2087,16 @@ impl DesktopControlTool {
                     }
                 }
             }
-            // Subscribed before the launch goes out (I7), so a fast window is never missed.
+            // An exact open's launch may be watched (I7): `find_launch` hands the entry's
+            // class over and the dispatch subscribes right before the call goes out.
             #[cfg(unix)]
-            let watch = match (&open_run, verb) {
-                (Some(_), "launch") => self.watch_launch(open_classes.clone()).await,
-                _ => None,
-            };
+            if open_run.is_some() && verb == "launch" {
+                let mut slot = self.watch_slot.lock().unwrap();
+                *slot = WatchSlot {
+                    allowed: true,
+                    ..WatchSlot::default()
+                };
+            }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
             if let Some(stop) = self.take_stop() {
                 // A cancel landed while the action ran: it was sent, so it is said as
@@ -2077,12 +2109,19 @@ impl DesktopControlTool {
             self.record(verb, &params, ok, &goal);
             // The runner starts the watch once this request has ended (its answer is not held).
             #[cfg(unix)]
-            if let (true, Some(watch), Some(ticket)) =
-                (ok, watch, self.ticket.lock().unwrap().clone())
             {
-                let (id, generation) = ticket.request();
-                let name = open_said.as_ref().map(|o| o.1.as_str()).unwrap_or_default();
-                self.watches.register(id, generation, name, watch);
+                let mut slot = self.watch_slot.lock().unwrap();
+                slot.allowed = false;
+                slot.classes.clear();
+                let watch = slot.watch.take();
+                drop(slot);
+                if let (true, Some(watch), Some(ticket)) =
+                    (ok, watch, self.ticket.lock().unwrap().clone())
+                {
+                    let (id, generation) = ticket.request();
+                    let name = open_said.as_ref().map(|o| o.1.as_str()).unwrap_or_default();
+                    self.watches.register(id, generation, name, watch);
+                }
             }
             if ok && verb == "move_window" {
                 if let (Some(dir), Some(undo)) = (&self.audit_dir, window_undo(&out)) {
@@ -3271,6 +3310,62 @@ mod tests {
         assert!(r2.success, "{r2:?}");
         assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
         assert!(!h.tool.hold.busy());
+    }
+
+    /// I7: the window watch is subscribed at the real dispatch, after the wait for an earlier
+    /// action that has not returned, and right before the launch goes out: nothing connects to
+    /// the event socket while the wait lasts (a window opened meanwhile is nobody's evidence),
+    /// and the watch is there when the launch is sent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_window_watch_is_subscribed_after_the_wait_for_an_earlier_action() {
+        let dir = std::env::temp_dir().join(format!("friday-arm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let mut t = DesktopControlTool::new(
+            Script::new(&[]),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            None,
+            None,
+        );
+        t.seen_socket = Some(path);
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            classes: vec!["foot".to_string()],
+            watch: None,
+        };
+        let t = Arc::new(t);
+        // An earlier action is still running on the desktop.
+        let busy = t.hold.begin();
+        let t2 = t.clone();
+        let sent = Arc::new(AtomicBool::new(false));
+        let s2 = sent.clone();
+        let task = tokio::spawn(async move {
+            t2.dispatch("launch_app", true, async move {
+                s2.store(true, Ordering::SeqCst);
+                friday_actions::ActionResult::success(json!("ok"))
+            })
+            .await
+            .is_ok()
+        });
+        // While it waits: no connection, nothing sent.
+        let early =
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
+        assert!(early.is_err(), "subscribed while the earlier action ran");
+        assert!(!sent.load(Ordering::SeqCst));
+        // The earlier action returns: now the watch is made, and the launch goes out.
+        drop(busy);
+        assert!(task.await.unwrap(), "the launch was sent");
+        assert!(sent.load(Ordering::SeqCst));
+        tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the watch connected at the dispatch")
+            .unwrap();
+        assert!(t.watch_slot.lock().unwrap().watch.is_some());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// K5: a call that never returns: the next request is refused with the plain

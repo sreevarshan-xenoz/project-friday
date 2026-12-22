@@ -3,27 +3,29 @@
 //!
 //! An exact open (`desktop_tool.rs`) answers at once, "Requested the launch of X.", and ends
 //! `dispatched`. When Hyprland is the session, this module can say more, later, from what was
-//! seen and nothing else:
-//!
-//! - `verified`: a new window of that app opened after the launch was sent ("X is open");
-//! - `started`: only a splash-like window of it did ("Started X": it began, nothing shows it ready);
-//! - nothing seen within [`BOUND`] (an app that was already open and only raised its window,
-//!   an app that is slow, a window of another class): the answer stays `dispatched`.
+//! seen and nothing else: a new window of that app opened after the launch was sent, so the
+//! request becomes `verified` and says "X opened." (past tense: true even if the window closes a
+//! moment later). Nothing seen within [`BOUND`] (an app that was already open and only raised its
+//! window, a slow app, a window of another class) leaves the answer `dispatched`. `started` is not
+//! produced: the compositor reports no process start, and a splash cannot be told from a window
+//! by anything it reports (a title word would call "Unsplash" a splash).
 //!
 //! The rules it keeps:
-//! - subscribed before the dispatch: [`Watch::begin`] connects to Hyprland's event socket
-//!   (`socket2`) and drops whatever was already waiting on it (the baseline: another window
-//!   opened before the launch is nobody's evidence) before the launch is sent;
+//! - subscribed before the send, at the real dispatch: [`Watch::begin`] connects to Hyprland's
+//!   event socket (`socket2`) and drops whatever was already waiting on it (the baseline) right
+//!   before the launch is sent, after any wait for an earlier action: a window opened before
+//!   that is nobody's evidence;
 //! - one watch per request, owned by [`Watches`] under the request's id and generation; it is
 //!   started only after the request has ended and is checked against the request table when
 //!   the update is made, so a cancelled, replaced or older request is never updated;
-//! - no polling: the task sleeps in the socket's `read`, with one timer for the bound; it ends
-//!   at once on the end signal (a cancel, private mode) and the socket closes with it. Nothing
-//!   is open at rest;
-//! - a window's class is matched against the names the app's own desktop entry gives (its
-//!   `StartupWMClass`, else its id and its program), exactly and ignoring case; never a prefix;
-//! - a title is read once, in memory, to tell a splash apart; titles and addresses are never
-//!   kept, logged or written to state. Nothing is watched in private mode;
+//! - no polling: the task sleeps in the socket's `read`, with one timer for the bound. A cancel
+//!   for that request, or a newer launch, ends it at once. Private mode and panic are looked at
+//!   whenever an event arrives and before anything is said, so nothing is written once the marker
+//!   exists, and the socket closes at the latest when the bound runs out (there is no push for
+//!   the marker file to end it sooner). Nothing is open at rest;
+//! - a window's class is matched exactly, ignoring case, against the entry's `StartupWMClass`, or
+//!   else its desktop id; never a program name (a wrapper, a runner, a terminal), never a prefix;
+//! - titles and addresses are never read, kept, logged or written to state;
 //! - no Hyprland (no socket): [`Watch::begin`] is `None` and everything is as before.
 
 use std::collections::HashMap;
@@ -37,44 +39,30 @@ use tokio::sync::Notify;
 
 /// How long after the launch was sent a window is waited for. My choice (section 9 says "a few
 /// seconds, configurable" and section 20 gives no number): long enough for a cold start of a
-/// browser on a laptop disk, short enough that an app which only raised its window is
-/// not watched for long.
+/// browser on a laptop disk, short enough that an app which only raised its window is not
+/// watched for long.
 pub const BOUND: Duration = Duration::from_secs(8);
 
-/// [`BOUND`], or `FRIDAY_LAUNCH_SEEN_SECS` (0.1 to 60: for a test or a diagnosis, never needed).
+/// [`BOUND`], or `FRIDAY_LAUNCH_SEEN_SECS` (0.1 to 10: for a test or a diagnosis, never needed;
+/// a stray value cannot keep a socket open for long).
 pub fn bound() -> Duration {
     std::env::var("FRIDAY_LAUNCH_SEEN_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| (0.1..=60.0).contains(s))
+        .filter(|s| (0.1..=10.0).contains(s))
         .map_or(BOUND, Duration::from_secs_f64)
 }
 
-/// What the events showed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Seen {
-    /// A splash-like window of the app: it began, it is not shown to be ready.
-    Started,
-    /// A new window of the app.
-    Verified,
+/// The sentence the person is told once a window was seen.
+pub fn said(name: &str) -> String {
+    format!("{name} opened.")
 }
 
-impl Seen {
-    pub fn effect(self) -> &'static str {
-        match self {
-            Seen::Started => "started",
-            Seen::Verified => "verified",
-        }
-    }
-
-    /// The sentence the person is told (rung table, section 9).
-    pub fn said(self, name: &str) -> String {
-        match self {
-            Seen::Started => format!("Started {name}."),
-            Seen::Verified => format!("{name} is open."),
-        }
-    }
-}
+/// How long a connection to the event socket may take before it counts as no socket.
+const CONNECT: Duration = Duration::from_millis(200);
+/// How much of what the socket already holds is dropped as the baseline; more than this is a
+/// flood, and the launch goes without a watch rather than waiting on it.
+const BASELINE_CAP: usize = 64 * 1024;
 
 /// A subscription to the compositor's window events for one launch.
 #[derive(Debug)]
@@ -82,49 +70,76 @@ pub struct Watch {
     stream: UnixStream,
     /// The window classes the app's windows have, lower case.
     classes: Vec<String>,
-    /// When the watch began, just before the launch was sent: the bound counts from here.
+    /// When the watch began, right before the launch was sent: the bound counts from here.
     sent: Instant,
 }
 
-/// Hyprland's event socket: the instance the environment names, else the newest one (a
-/// service starts without the variable; `workspace.rs` does the same for `hyprctl`).
-fn socket_path() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    let hypr = PathBuf::from(runtime).join("hypr");
-    let sig = match std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|s| !s.is_empty()) {
-        Some(sig) => sig,
-        None => std::fs::read_dir(&hypr)
-            .ok()?
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?
-            .file_name(),
+/// Hyprland's event sockets: the instance the environment names, else every instance folder,
+/// newest first (a service starts without the variable, and the newest folder can be a stale
+/// one a crashed session left). Reads the folder: call it off the async threads.
+fn socket_paths() -> Vec<PathBuf> {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+        return Vec::new();
     };
-    Some(hypr.join(sig).join(".socket2.sock"))
+    let hypr = PathBuf::from(runtime).join("hypr");
+    if let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|s| !s.is_empty()) {
+        return vec![hypr.join(sig).join(".socket2.sock")];
+    }
+    let mut dirs: Vec<_> = std::fs::read_dir(&hypr)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
+        .collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
+    dirs.into_iter()
+        .take(4)
+        .map(|(_, d)| d.join(".socket2.sock"))
+        .collect()
 }
 
 impl Watch {
     /// Subscribes, and takes the baseline: every event already waiting is dropped. Call it
-    /// before the launch is sent. `None` when there is no Hyprland socket, the app has no
-    /// class to look for, or the connection fails: the answer is then what it was.
+    /// right before the launch is sent. `None` when there is no Hyprland socket, the app has no
+    /// class to look for, or no connection is made quickly: the answer is then what it was.
     pub async fn begin(classes: Vec<String>) -> Option<Watch> {
-        Self::begin_at(socket_path()?, classes).await
+        if classes.is_empty() {
+            return None;
+        }
+        let paths = tokio::task::spawn_blocking(socket_paths).await.ok()?;
+        for path in paths {
+            if let Some(w) = Self::begin_at(path, classes.clone()).await {
+                return Some(w);
+            }
+        }
+        None
     }
 
     pub(crate) async fn begin_at(path: PathBuf, classes: Vec<String>) -> Option<Watch> {
         if classes.is_empty() {
             return None;
         }
-        Self::from_stream(UnixStream::connect(path).await.ok()?, classes)
+        let stream = tokio::time::timeout(CONNECT, UnixStream::connect(path))
+            .await
+            .ok()?
+            .ok()?;
+        Self::from_stream(stream, classes)
     }
 
     fn from_stream(stream: UnixStream, classes: Vec<String>) -> Option<Watch> {
         // Baseline: what the socket already holds happened before the launch.
         let mut buf = [0u8; 4096];
+        let mut dropped = 0;
         loop {
             match stream.try_read(&mut buf) {
                 Ok(0) => return None,
-                Ok(_) => {}
+                Ok(n) => {
+                    dropped += n;
+                    if dropped > BASELINE_CAP {
+                        return None;
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => return None,
             }
@@ -136,31 +151,27 @@ impl Watch {
         })
     }
 
-    /// What one event line shows, if anything. The title is looked at only here.
-    fn judge(classes: &[String], line: &str) -> Option<Seen> {
-        let data = line.strip_prefix("openwindow>>")?;
-        // `address,workspace,class,title`: a title may hold commas, so it is the rest.
-        let mut f = data.splitn(4, ',');
-        let (_address, _workspace, class, title) = (f.next()?, f.next()?, f.next()?, f.next()?);
-        if !classes.contains(&class.to_lowercase()) {
-            return None;
-        }
-        Some(if title.to_lowercase().contains("splash") {
-            Seen::Started
-        } else {
-            Seen::Verified
-        })
+    /// Whether one event line is a new window of the app. Only the class is looked at; the
+    /// address and the title are not read.
+    fn is_the_app(classes: &[String], line: &str) -> bool {
+        let Some(data) = line.strip_prefix("openwindow>>") else {
+            return false;
+        };
+        // `address,workspace,class,title`
+        data.split(',')
+            .nth(2)
+            .is_some_and(|class| classes.contains(&class.to_lowercase()))
     }
 
-    /// Waits for the window: `Some` is the best thing seen (and how long after the launch
-    /// was sent), `None` is nothing, or an end signal, or private mode. It sleeps on the
-    /// socket; the only timer is the bound.
+    /// Waits for the window: `Some` is how long after the launch was sent it opened. `None` is
+    /// nothing within the bound, an end signal, or private mode. It sleeps on the socket; the
+    /// only timer is the bound.
     pub async fn wait(
         self,
         bound: Duration,
         end: &Notify,
         private: impl Fn() -> bool,
-    ) -> Option<(Seen, Duration)> {
+    ) -> Option<Duration> {
         let Watch {
             stream,
             classes,
@@ -168,74 +179,43 @@ impl Watch {
         } = self;
         let deadline = tokio::time::Instant::from_std(sent) + bound;
         let mut lines = BufReader::new(stream).lines();
-        let mut best: Option<(Seen, Duration)> = None;
         loop {
             let line = tokio::select! {
                 _ = end.notified() => return None,
                 l = tokio::time::timeout_at(deadline, lines.next_line()) => match l {
                     Ok(Ok(Some(l))) => l,
-                    // Timed out: what was seen, if anything. A closed socket or an error too.
-                    _ => break,
+                    // Timed out, or the socket closed or failed: nothing was seen.
+                    _ => return None,
                 },
             };
             if private() {
                 return None;
             }
-            if let Some(seen) = Self::judge(&classes, &line) {
+            if Self::is_the_app(&classes, &line) {
                 let at = sent.elapsed();
-                if best.is_none_or(|(b, _)| seen > b) {
-                    best = Some((seen, at));
-                }
-                if seen == Seen::Verified {
-                    break;
-                }
+                return (!private()).then_some(at);
             }
         }
-        if private() {
-            return None;
-        }
-        best
     }
 }
 
-/// The names an app's windows go by: its `StartupWMClass` when the entry says one (it is the
-/// app's own word for its windows, and then nothing else counts); else its desktop id and its
-/// program, lower case. A program that only runs others (a shell, a sandbox runner) is not a name.
-pub fn classes_of(id: &str, wm_class: &str, exec: &str) -> Vec<String> {
-    if !wm_class.trim().is_empty() {
-        return vec![wm_class.trim().to_lowercase()];
+/// The names an app's windows go by: its `StartupWMClass` when the entry says one (the app's
+/// own word for its windows), else its desktop id; lower case. Never a program name: a wrapper,
+/// a runner or a terminal in `Exec` says nothing about the window (`env`, `sh`, `flatpak`,
+/// `python`, `electron`, `foot -e htop`). An app that shares its browser's class and has no
+/// `StartupWMClass` therefore stays `dispatched`.
+pub fn classes_of(id: &str, wm_class: &str) -> Vec<String> {
+    let name = if wm_class.trim().is_empty() {
+        id.trim_end_matches(".desktop")
+    } else {
+        wm_class
+    };
+    let name = name.trim().to_lowercase();
+    if name.is_empty() {
+        Vec::new()
+    } else {
+        vec![name]
     }
-    const RUNNERS: &[&str] = &[
-        "env",
-        "sh",
-        "bash",
-        "zsh",
-        "dash",
-        "flatpak",
-        "snap",
-        "gtk-launch",
-        "xdg-open",
-        "uwsm",
-        "dbus-launch",
-        "systemd-run",
-        "python",
-        "python3",
-        "java",
-        "electron",
-        "node",
-    ];
-    let program = exec
-        .split_whitespace()
-        .find(|t| !t.contains('='))
-        .and_then(|t| t.trim_matches(|c| c == '"' || c == '\'').rsplit('/').next())
-        .unwrap_or("");
-    let mut names: Vec<String> = [id.trim_end_matches(".desktop"), program]
-        .iter()
-        .map(|n| n.trim().to_lowercase())
-        .filter(|n| !n.is_empty() && !RUNNERS.contains(&n.as_str()))
-        .collect();
-    names.dedup();
-    names
 }
 
 /// One request's pending watch.
@@ -321,6 +301,7 @@ impl Watches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;
 
@@ -335,15 +316,20 @@ mod tests {
     }
 
     /// A fake event socket: what it writes is released by the test, line by line, on a
-    /// barrier (a channel), never on a timer.
+    /// barrier (a channel), never on a timer. Dropping `release` closes the server's side.
     struct Fake {
         dir: PathBuf,
         release: tokio::sync::mpsc::UnboundedSender<String>,
-        stream: UnixStream,
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
     }
 
     /// Connects a client, writes `baseline` at once (what happened before the subscription),
-    /// and waits until the server has written it. Returns the watch begun after it.
+    /// and waits until it sits in the client's buffer. Returns the watch begun after it.
     async fn subscribe(baseline: &[&str], classes: &[&str]) -> (Fake, Option<Watch>) {
         let dir = dir("sock");
         let path = dir.join(".socket2.sock");
@@ -369,56 +355,43 @@ mod tests {
         });
         let stream = UnixStream::connect(&path).await.unwrap();
         written_rx.await.unwrap();
-        // The baseline sits in the socket's buffer: the same state `begin` drains.
         if !baseline.is_empty() {
             stream.readable().await.unwrap();
         }
         let watch = Watch::from_stream(stream, names(classes));
-        let fake = Fake {
-            dir,
-            release,
-            // Unused here: the server's side is the task above.
-            stream: UnixStream::pair().unwrap().0,
-        };
-        (fake, watch)
+        (Fake { dir, release }, watch)
     }
 
     fn never() -> bool {
         false
     }
 
+    const LONG: Duration = Duration::from_secs(3600);
+
     #[tokio::test]
-    async fn a_new_window_of_the_app_is_verified_and_the_baseline_is_not_evidence() {
+    async fn a_new_window_of_the_app_is_seen_and_the_baseline_is_not_evidence() {
         // A window of the app opened before the subscription: the baseline, dropped.
         let (fake, watch) = subscribe(&["openwindow>>0x1,1,firefox,Old"], &["firefox"]).await;
         let end = Notify::new();
-        let waiting = tokio::spawn(async move {
-            watch
-                .unwrap()
-                .wait(Duration::from_secs(30), &end, never)
-                .await
-        });
         fake.release
-            .send("openwindow>>0x2,1,firefox,New".into())
+            .send("openwindow>>0x2,1,Firefox,New".into())
             .unwrap();
-        let (seen, _) = waiting.await.unwrap().expect("a window was seen");
-        assert_eq!(seen, Seen::Verified);
-        std::fs::remove_dir_all(&fake.dir).ok();
-        let _ = fake.stream;
+        assert!(watch.unwrap().wait(LONG, &end, never).await.is_some());
     }
 
     #[tokio::test]
     async fn only_the_baseline_is_nothing() {
         let (fake, watch) = subscribe(&["openwindow>>0x1,1,firefox,Old"], &["firefox"]).await;
-        let end = Notify::new();
         let w = watch.unwrap();
-        drop(fake.release);
-        // The server ends: nothing came after the baseline.
-        assert_eq!(w.wait(Duration::from_secs(30), &end, never).await, None);
+        let end = Notify::new();
+        let waiting = tokio::spawn(async move { w.wait(LONG, &end, never).await });
+        // The server ends with nothing after the baseline.
+        drop(fake);
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn another_apps_window_and_a_similar_class_are_not_this_app() {
+    async fn another_app_a_similar_class_and_other_events_are_not_this_app() {
         let (fake, watch) = subscribe(&[], &["firefox"]).await;
         let end = Notify::new();
         let w = watch.unwrap();
@@ -431,126 +404,184 @@ mod tests {
         ] {
             fake.release.send(line.into()).unwrap();
         }
-        drop(fake.release);
-        assert_eq!(w.wait(Duration::from_secs(30), &end, never).await, None);
+        let waiting = tokio::spawn(async move { w.wait(LONG, &end, never).await });
+        drop(fake);
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn a_splash_is_started_and_the_window_after_it_is_verified() {
-        let (fake, watch) = subscribe(&[], &["firefox", "org.mozilla.firefox"]).await;
-        let end = Notify::new();
-        let w = watch.unwrap();
-        fake.release
-            .send("openwindow>>0x2,1,Firefox,Starting, Splash".into())
-            .unwrap();
-        // The splash alone, then the server ends: started, never verified.
-        let release = fake.release.clone();
-        let only_splash = tokio::spawn(async move {
-            let r = w.wait(Duration::from_secs(30), &Notify::new(), never).await;
-            r.map(|(s, _)| s)
-        });
-        release.send("closewindow>>0x2".into()).unwrap();
-        drop(release);
-        drop(fake.release);
-        assert_eq!(only_splash.await.unwrap(), Some(Seen::Started));
-        let _ = end;
-    }
-
-    #[tokio::test]
-    async fn the_main_window_after_a_splash_upgrades_it() {
+    async fn a_title_never_decides_and_a_window_that_closes_still_opened() {
         let (fake, watch) = subscribe(&[], &["firefox"]).await;
-        let w = watch.unwrap();
         let end = Notify::new();
+        // "Unsplash" and a splash-looking title are windows like any other: no title is read.
         fake.release
-            .send("openwindow>>0x2,1,firefox,splash screen".into())
+            .send("openwindow>>0x2,1,firefox,Unsplash".into())
             .unwrap();
-        fake.release
-            .send("openwindow>>0x3,1,firefox,Mozilla Firefox".into())
-            .unwrap();
-        let (seen, _) = w.wait(Duration::from_secs(30), &end, never).await.unwrap();
-        assert_eq!(seen, Seen::Verified);
+        fake.release.send("closewindow>>0x2".into()).unwrap();
+        assert!(watch.unwrap().wait(LONG, &end, never).await.is_some());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_window_after_the_bound_is_not_waited_for() {
+    async fn nothing_within_the_bound_is_nothing_and_the_socket_closes() {
         let (fake, watch) = subscribe(&[], &["firefox"]).await;
         let end = Notify::new();
-        // Nothing arrives within the bound; the window that comes later is never read.
-        let r = watch
-            .unwrap()
-            .wait(Duration::from_secs(8), &end, never)
-            .await;
+        let r = watch.unwrap().wait(BOUND, &end, never).await;
         assert_eq!(r, None);
-        let _ = fake.release.send("openwindow>>0x2,1,firefox,Late".into());
+        // The watch is gone with its socket: the server's next write has nobody to reach.
+        let mut closed = false;
+        for _ in 0..100 {
+            if fake
+                .release
+                .send("openwindow>>0x2,1,firefox,Late".into())
+                .is_err()
+            {
+                closed = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(closed, "the socket was closed with the watch");
+    }
+
+    /// The window arrives just as the bound runs out: the one that is read in time counts and
+    /// the one after the deadline does not.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_while_the_wait_runs_out_counts_and_one_after_it_does_not() {
+        let (fake, watch) = subscribe(&[], &["firefox"]).await;
+        let end = Notify::new();
+        let w = watch.unwrap();
+        let waiting =
+            tokio::spawn(async move { w.wait(Duration::from_secs(8), &end, never).await });
+        tokio::time::sleep(Duration::from_millis(7900)).await;
+        fake.release
+            .send("openwindow>>0x2,1,firefox,Slow".into())
+            .unwrap();
+        assert!(waiting.await.unwrap().is_some());
+
+        let (fake, watch) = subscribe(&[], &["firefox"]).await;
+        let w = watch.unwrap();
+        let end = Notify::new();
+        let waiting =
+            tokio::spawn(async move { w.wait(Duration::from_secs(8), &end, never).await });
+        tokio::time::sleep(Duration::from_millis(8100)).await;
+        let _ = fake
+            .release
+            .send("openwindow>>0x3,1,firefox,TooLate".into());
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn the_end_signal_ends_the_wait_at_once_and_a_late_window_changes_nothing() {
-        let (fake, watch) = subscribe(&[], &["firefox"]).await;
+    async fn the_end_signal_ends_the_wait_at_once() {
+        let (_fake, watch) = subscribe(&[], &["firefox"]).await;
         let end = Arc::new(Notify::new());
         let e = end.clone();
-        let waiting = tokio::spawn(async move {
-            watch
-                .unwrap()
-                .wait(Duration::from_secs(3600), &e, never)
-                .await
-        });
+        let w = watch.unwrap();
+        let waiting = tokio::spawn(async move { w.wait(LONG, &e, never).await });
         end.notify_one();
         assert_eq!(waiting.await.unwrap(), None);
-        // The watch is gone with its socket: this event has nobody to tell.
-        let _ = fake.release.send("openwindow>>0x2,1,firefox,Late".into());
     }
 
+    /// Private mode flips DURING the wait: the window that comes after says nothing.
     #[tokio::test]
     async fn private_mode_beginning_during_the_wait_says_nothing() {
         let (fake, watch) = subscribe(&[], &["firefox"]).await;
         let end = Notify::new();
+        let private = Arc::new(AtomicBool::new(false));
+        let p = private.clone();
+        let w = watch.unwrap();
+        let waiting =
+            tokio::spawn(async move { w.wait(LONG, &end, move || p.load(Ordering::SeqCst)).await });
+        // An event of no interest arrives (the wait is running), then private mode begins,
+        // then the window.
+        fake.release.send("activewindowv2>>0x1".into()).unwrap();
+        private.store(true, Ordering::SeqCst);
         fake.release
             .send("openwindow>>0x2,1,firefox,New".into())
             .unwrap();
-        let r = watch
-            .unwrap()
-            .wait(Duration::from_secs(30), &end, || true)
-            .await;
-        assert_eq!(r, None);
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn no_socket_or_no_class_is_no_watch() {
+    async fn no_socket_no_class_or_a_flood_is_no_watch() {
         let d = dir("none");
         assert!(Watch::begin_at(d.join("missing.sock"), names(&["firefox"]))
             .await
             .is_none());
         let path = d.join("s.sock");
-        let _l = UnixListener::bind(&path).unwrap();
-        assert!(Watch::begin_at(path, Vec::new()).await.is_none());
+        let listener = UnixListener::bind(&path).unwrap();
+        assert!(Watch::begin_at(path.clone(), Vec::new()).await.is_none());
+        // A socket that never stops talking: the baseline is capped and the launch goes without.
+        let (loaded_tx, loaded_rx) = tokio::sync::oneshot::channel();
+        let flood = tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let chunk = vec![b'x'; 128 * 1024];
+            conn.write_all(&chunk).await.unwrap();
+            let _ = loaded_tx.send(());
+            while conn.write_all(&chunk).await.is_ok() {}
+        });
+        let stream = UnixStream::connect(&path).await.unwrap();
+        loaded_rx.await.unwrap();
+        assert!(
+            Watch::from_stream(stream, names(&["firefox"])).is_none(),
+            "a flood is not waited on"
+        );
+        flood.abort();
+        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
-    fn classes_come_from_the_entry_and_runners_are_not_names() {
+    fn classes_are_the_wm_class_else_the_id_and_never_a_program() {
         assert_eq!(
-            classes_of("org.mozilla.firefox", "", "/usr/bin/firefox %u"),
-            ["org.mozilla.firefox", "firefox"]
+            classes_of("org.mozilla.firefox", ""),
+            ["org.mozilla.firefox"]
         );
         assert_eq!(
-            classes_of("brave-browser", "", "brave %U"),
-            ["brave-browser", "brave"]
-        );
-        // The entry's own word for its windows is the only name then.
-        assert_eq!(
-            classes_of("files", "org.example.Files", "files %U"),
+            classes_of("files", "org.example.Files"),
             ["org.example.files"]
         );
-        // A shell or a sandbox runner says nothing about the window.
-        assert_eq!(classes_of("thing", "", "env FOO=1 sh -c thing"), ["thing"]);
-        assert_eq!(classes_of("x", "", "flatpak run org.x.X"), ["x"]);
+        assert_eq!(classes_of("foot.desktop", " "), ["foot"]);
+        assert!(classes_of("", "").is_empty());
     }
 
     #[test]
-    fn a_watch_is_ended_or_dropped_by_its_request_and_never_used_twice() {
+    fn the_bound_is_clamped() {
+        std::env::set_var("FRIDAY_LAUNCH_SEEN_SECS", "3600");
+        assert_eq!(bound(), BOUND);
+        std::env::set_var("FRIDAY_LAUNCH_SEEN_SECS", "nan");
+        assert_eq!(bound(), BOUND);
+        std::env::set_var("FRIDAY_LAUNCH_SEEN_SECS", "2.5");
+        assert_eq!(bound(), Duration::from_millis(2500));
+        std::env::remove_var("FRIDAY_LAUNCH_SEEN_SECS");
+    }
+
+    async fn pending(w: &Watches, id: &str, generation: u64) -> Fake {
+        let (fake, watch) = subscribe(&[], &["foot"]).await;
+        w.register(id, generation, "Foot", watch.unwrap());
+        fake
+    }
+
+    /// An ended watch's id is gone, and the end signal is what the running task waits on.
+    #[tokio::test]
+    async fn a_watch_is_taken_once_ended_by_its_id_and_replaced_by_a_newer_launch() {
         let w = Watches::default();
-        assert!(w.take("r1").is_none());
+        let _a = pending(&w, "r1", 1).await;
+        let (generation, name, watch, end) = w.take("r1").expect("registered");
+        assert_eq!((generation, name.as_str()), (1, "Foot"));
+        assert!(w.take("r1").is_none(), "taken once");
+        let waiting = tokio::spawn(async move { watch.wait(LONG, &end, never).await });
+        // Another id ends nothing of it; its own id does, and the task wakes.
+        w.end("r2");
+        assert!(!waiting.is_finished());
         w.end("r1");
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(!w.done("r1"), "ended from outside: nothing left to report");
+        // A newer launch replaces an older watch that was never started.
+        let _b = pending(&w, "r3", 3).await;
+        let _c = pending(&w, "r4", 4).await;
+        assert!(w.take("r3").is_none());
+        assert!(w.take("r4").is_some());
+        // Private mode ends them all.
+        let _d = pending(&w, "r5", 5).await;
         w.end_all();
         assert!(w.is_empty());
     }
