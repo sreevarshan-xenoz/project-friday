@@ -905,17 +905,29 @@ fn one_of<'a, T>(
 }
 
 /// The one installed app whose name or id is exactly one of `names` (spelling, case and
-/// spacing ignored), or `None` for none and for two or more. Linux only (the Windows
-/// host searches by itself: I2).
+/// spacing ignored), or `None` for none and for two or more. Linux reads desktop entries;
+/// Windows the Start menu's shortcuts by the name the menu shows ([`crate::start_menu`]).
 pub fn exact_app(ctx: &Ctx, names: &[String]) -> Option<Row> {
+    if let (None, Some(dirs)) = (&ctx.app_dirs, ctx.start_dirs.as_deref()) {
+        let all = crate::start_menu::cached(dirs);
+        return one_of(names, &all, |a| vec![a.name.clone()]).map(|a| Row {
+            key: format!("app:{}", a.name),
+            label: clean(&a.name, 100),
+            trail: "Applications".into(),
+            kind: "app".into(),
+        });
+    }
     let all = apps_cached(ctx.app_dirs.as_deref()?);
     one_of(names, &all, |c| c.names.clone()).map(|c| c.row.clone())
 }
 
 /// The one open window of the app called exactly one of `names`, or `None` for none and
-/// for two or more. Linux only, like [`exact_app`].
+/// for two or more: the window's app (on Windows its program's name, as the host lists it)
+/// must be the name asked for. Only where [`exact_app`] reads a menu.
 pub async fn exact_window(adapter: &dyn ActionAdapter, ctx: &Ctx, names: &[String]) -> Option<Row> {
-    ctx.app_dirs.as_ref()?;
+    if ctx.app_dirs.is_none() && ctx.start_dirs.is_none() {
+        return None;
+    }
     let all = open_windows(adapter, ctx.private).await;
     one_of(names, &all, |c| vec![c.names[0].clone()]).map(|c| c.row.clone())
 }
@@ -939,7 +951,7 @@ const MEMO_LIFE: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn memo_key(ctx: &Ctx, goal: &str) -> MemoKey {
     (
-        ctx.app_dirs.clone(),
+        ctx.app_dirs.clone().or_else(|| ctx.start_dirs.clone()),
         friday_goal_execution::planning::goal_segment(goal).to_string(),
     )
 }
@@ -1091,6 +1103,9 @@ fn link_windows(cands: &mut [Cand]) {
 pub struct Ctx {
     /// Linux: the folders of `.desktop` files. `None`: ask the host (Windows).
     pub app_dirs: Option<Vec<PathBuf>>,
+    /// Windows: the Start menu's folders, for the exact open only (`find` and `launch` still
+    /// ask the host: [`crate::start_menu`]). `None` on Linux.
+    pub start_dirs: Option<Vec<PathBuf>>,
     pub private: bool,
     /// The state folder (the use counter); none: no counter.
     pub state: Option<PathBuf>,
@@ -1101,6 +1116,8 @@ impl Ctx {
     pub fn system(private: bool, state: Option<PathBuf>) -> Self {
         Self {
             app_dirs: (!cfg!(windows)).then(friday_actions::adapters::apps::app_dirs),
+            // Unit tests never read the machine's own Start menu (they name their own).
+            start_dirs: cfg!(all(windows, not(test))).then(crate::start_menu::dirs),
             private,
             state,
         }
@@ -1492,6 +1509,34 @@ pub async fn launch_with(
     }
 }
 
+/// The exact open's launch on Windows: the Start menu is read again NOW and the name must
+/// still be exactly one program, then the host starts that shortcut (and no program of the
+/// same name from `PATH`; it checks the menu once more itself). A name that is gone, changed
+/// or now two is not started: `Err`, said in a sentence.
+pub async fn launch_exact_start(
+    adapter: &dyn ActionAdapter,
+    ctx: &Ctx,
+    key: &str,
+) -> Result<String, String> {
+    let (Some(Key::App(id)), Some(dirs)) = (parse_key(key), ctx.start_dirs.clone()) else {
+        return Err(miss(key));
+    };
+    let name = id.clone();
+    let rows = tokio::task::spawn_blocking(move || crate::start_menu::fresh(&dirs, &name))
+        .await
+        .unwrap_or_default();
+    let [one] = rows.as_slice() else {
+        return Err(miss(key));
+    };
+    call(
+        adapter,
+        "launch_app",
+        json!({ "app": one.name, "strict": true, "shortcut": true }),
+    )
+    .await?;
+    Ok("ok".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1872,6 +1917,7 @@ mod tests {
     fn linux(dir: &Path, state: Option<PathBuf>, private: bool) -> Ctx {
         Ctx {
             app_dirs: Some(vec![dir.to_path_buf()]),
+            start_dirs: None,
             private,
             state,
         }
@@ -1976,6 +2022,7 @@ mod tests {
             Desk::new(json!([{"app": "brave", "title": "Docs", "state": "Normal", "id": "win-1"}]));
         let ctx = Ctx {
             app_dirs: None,
+            start_dirs: None,
             private: false,
             state: None,
         };
@@ -2196,6 +2243,48 @@ mod tests {
         assert_eq!(ranked(&dir, "settings")[0].key, "app:settings");
         assert_eq!(ranked(&dir, "Terminal")[0].key, "app:terminal");
         assert_eq!(ranked(&dir, "terminal").len(), 2);
+    }
+
+    /// I2: with a Start menu as the source (Windows), the ask is exact for one shortcut of
+    /// the name and for nothing else, so no web, MCP or page read is made for it.
+    #[test]
+    fn a_start_menu_name_is_an_exact_open_only_when_it_is_one_program() {
+        let base = temp("start-exact");
+        let menu = base.join("Programs");
+        std::fs::create_dir_all(&menu).unwrap();
+        for (lnk, exe) in [("Notepad", "np.exe"), ("Weather", "w.exe")] {
+            let prog = base.join(exe);
+            std::fs::write(&prog, b"").unwrap();
+            std::fs::write(
+                menu.join(format!("{lnk}.lnk")),
+                crate::start_menu::lnk_bytes(prog.to_str().unwrap(), "", false),
+            )
+            .unwrap();
+        }
+        let ctx = Ctx {
+            app_dirs: None,
+            start_dirs: Some(vec![menu]),
+            private: false,
+            state: None,
+        };
+        for yes in [
+            "open Notepad",
+            "launch notepad",
+            "switch to Notepad",
+            "open Weather",
+        ] {
+            assert!(exact_open_in(&ctx, yes), "{yes}");
+        }
+        for no in [
+            "open Note",
+            "open Notepad and tell me a joke",
+            "open the door",
+            "what is the weather",
+            "open Calculator",
+        ] {
+            assert!(!exact_open_in(&ctx, no), "{no}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2854,6 +2943,7 @@ mod tests {
         }
         let ctx = Ctx {
             app_dirs: None,
+            start_dirs: None,
             private: false,
             state: None,
         };
@@ -2990,6 +3080,7 @@ mod tests {
     async fn without_desktop_entries_nothing_is_chosen() {
         let ctx = Ctx {
             app_dirs: None,
+            start_dirs: None,
             private: false,
             state: None,
         };

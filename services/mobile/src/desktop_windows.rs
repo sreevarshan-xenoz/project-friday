@@ -252,7 +252,14 @@ impl WindowsDesktop {
                         "launch an app by its name (like notepad), not a command line".into(),
                     );
                 }
-                self.call("open", json!({ "path": app })).await?;
+                // `shortcut`: the exact open's launch, the Start menu's one shortcut of that
+                // name and nothing else (no program of the name on PATH; the host re-reads
+                // the menu and refuses a name that is gone, changed or now two).
+                let mut open = json!({ "path": app });
+                if req.parameters.get("shortcut").and_then(Value::as_bool) == Some(true) {
+                    open["shortcut"] = json!(true);
+                }
+                self.call("open", open).await?;
                 Ok(json!({"launched": app}))
             }
             "find_app" => {
@@ -506,6 +513,32 @@ mod tests {
             let r = run(&host, "focus_window", json!({ "id": gone })).await;
             assert!(!r.success, "{gone}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_exact_opens_launch_asks_the_host_for_that_shortcut_only() {
+        let host = Host::new(sample());
+        let r = run(
+            &host,
+            "launch_app",
+            json!({"app": "Notepad", "shortcut": true}),
+        )
+        .await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &(
+                "open".to_string(),
+                json!({"path": "Notepad", "shortcut": true})
+            )
+        );
+        // Without the flag the request is what it always was.
+        let r = run(&host, "launch_app", json!({"app": "notepad"})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &("open".to_string(), json!({"path": "notepad"}))
+        );
     }
 
     #[tokio::test]

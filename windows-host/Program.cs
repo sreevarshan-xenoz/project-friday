@@ -43,6 +43,15 @@ public static class Program
             return found is null ? 1 : 0;
         }
 
+        // The exact open's launch, without starting it: the one Start menu shortcut of exactly
+        // that name (CI checks it against shortcuts it makes in the runner's own menu).
+        if (args.Length > 1 && args[0] == "--resolve-shortcut")
+        {
+            var found = OperatingSystem.IsWindows() ? AppResolver.ResolveShortcut(args[1]) : null;
+            Console.WriteLine(found is null ? "not found" : $"{found.Via}: {found.FileName}");
+            return found is null ? 1 : 0;
+        }
+
         // Places the host reads (UI Automation's rectangles, window bounds) are
         // physical pixels on every monitor, whatever each one's scaling.
         Native.SetProcessDpiAwarenessContext(Native.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
