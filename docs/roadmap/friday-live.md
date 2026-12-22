@@ -443,13 +443,21 @@ model that a dispatched action was requested and not checked. The wording that c
 open without seeing it is fixed (the browser tool: "Asked Brave to open ..."; the exact
 label click: "Clicked ..."; a package install nothing confirmed). The terminal adapter reads
 the exit status on unix (the sentinel line carries `$?`); a non-zero status is not a
-success (class `dispatched`, never retried) and says the code. **Windows:** the cmd shell
-does not reset `%errorlevel%` for its own commands, so each command is preceded by
-`(call )` (which sets it to 0) and the sentinel line carries `%errorlevel%` after it; the
-Windows CI job's unit tests (`windows_tests` in `terminal.rs`) cover failing and zero
-statuses, a success after a failure, look-alike sentinel output and `exit`. Not tested:
-a trailing caret (the sentinel line is joined to it, so the call times out as `uncertain`,
-as a trailing backslash does on unix), `&&` and `||` lists, and `exit /b`.
+success (class `dispatched`, never retried) and says the code. **Windows:** cmd does not reset
+`%errorlevel%` for its own commands, a variable named `ERRORLEVEL` shadows it, and cmd
+expands `%var%` when it parses a line, so a naive read can blame a command for an earlier one
+or read 0 for a command that failed. Each command is therefore preceded by
+`set ERRORLEVEL=` and `(call )`, and followed by `set ERRORLEVEL=& call echo <sentinel>
+%^errorlevel% %^cmdcmdline%`: `call` expands the level when it runs. The shell is started
+as `cmd.exe /d /v:off /k rem <session word>`, and a sentinel line is believed only if it
+carries a number and that word (a nested `cmd` that took the line from the shared stdin
+prints another command line). A bare or non-numeric sentinel line is output, never a
+success, on both platforms. The rule, run as `windows_tests` on the Windows CI job: every
+call ends with the true status, or without one (`uncertain` after a timeout, or a closed
+session), never as a success it did not observe. Cases: failing and zero statuses, a success
+after a failure, `set ERRORLEVEL=...` in the command and inherited by the daemon, look-alike
+sentinel text, a trailing `||`, `|`, `&`, `&&` and caret, `&`, `&&` and `||` lists, an
+unbalanced quote, `exit` and `exit /b`, and a nested `cmd`.
 
 Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
 (Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,
@@ -631,9 +639,9 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K5 cancel stops held work, three states | #1065 | merged | same |
 | K6 final dispatch check, exact `dispatched`/`prevented` | #1067 | merged | same; only desktop, terminal, music and MCP calls are marked, other tools read `unknown` |
 | K7 no retry after a call may have acted | #1068 | merged | same; `AgentKernel` is off the daemon's path (TD-14) |
-| K9 honest outcomes, terminal exit status | #1069 | merged | none (the Windows terminal reads the exit status; see §9) |
+| K9 honest outcomes, terminal exit status | #1069 | merged | none; the Windows terminal cases (§9) run in the Windows job |
 | K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | the daemon-level K8 round trip runs on Windows in `ask.sh` (installed binaries); only the tray Run click is owed (hardware pass); a Windows terminal card is bound by its text only |
-| K11 results by id, only to the asker | #1071 | merged | the Windows run of the request-id and results-by-id checks is `tests/e2e/requests.ps1` (5/5, a gating step in the Windows job) |
+| K11 results by id, only to the asker | #1071 | merged | `tests/e2e/requests.ps1`, a gating step in the Windows job, checks ids, `--wait`, `result <id>`, an unknown id and two clients; not checked on Windows: restart, eviction, expiry |
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
@@ -643,8 +651,8 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
 targets table), the Windows twins (a Windows run of the K1-K7
 daemon-level checks beyond the request-id and results-by-id ones; the tray Run click for K8),
-and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
-unit tests and the tray tests run.
+and #1076. Nothing owed is counted as a pass. The Rust daemon-level tests of K1-K11 are `cfg(unix)`: on Windows the unit tests, the tray
+tests and the shell checks (`ask.sh`, `responsive.ps1`, `requests.ps1`) run.
 
 Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
 and `zero-poll.sh` unchanged or better, no microphone in CI. Race tests use barriers

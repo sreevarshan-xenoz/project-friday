@@ -93,7 +93,7 @@ surfaces = [
     (
         "Terminal command reports its exit status",
         "yes",
-        "yes (the cmd error level, reset before each command; unit tests on the Windows job)",
+        "yes (the cmd error level, read after a reset; the cases run on the Windows job)",
     ),
     (
         "Deterministic local commands with no provider",
