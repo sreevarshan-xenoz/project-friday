@@ -41,9 +41,13 @@ impl std::fmt::Debug for CancellationToken {
 struct TokenInner {
     cancelled: AtomicBool,
     notify: Notify,
-    /// Weak, so a dropped child (or merged token) is not kept alive by its
-    /// sources and nothing runs on its behalf.
+    /// Downward links are weak, so a dropped child (or merged token) is not
+    /// kept alive by its sources and nothing runs on its behalf.
     children: std::sync::Mutex<Vec<Weak<TokenInner>>>,
+    /// Upward links are strong and fixed at creation: a live token keeps every
+    /// token it follows alive, so a dropped middle token cannot break the chain
+    /// from an ancestor down to it. Up strong and down weak leaves no cycle.
+    _follows: Vec<CancellationToken>,
 }
 
 impl Default for CancellationToken {
@@ -54,36 +58,41 @@ impl Default for CancellationToken {
 
 impl CancellationToken {
     pub fn new() -> Self {
-        Self {
+        Self::following(&[])
+    }
+
+    /// A token cancelled when any of `sources` is, or at once if one already
+    /// was. It is registered with every source before any flag is read, and
+    /// `cancel` sets the flag before walking the list, so one of the two
+    /// always sees the other.
+    fn following(sources: &[&CancellationToken]) -> Self {
+        let token = Self {
             inner: Arc::new(TokenInner {
                 cancelled: AtomicBool::new(false),
                 notify: Notify::new(),
                 children: std::sync::Mutex::new(Vec::new()),
+                _follows: sources.iter().map(|s| (*s).clone()).collect(),
             }),
+        };
+        for source in sources {
+            let mut children = source
+                .inner
+                .children
+                .lock()
+                .expect("token children poisoned");
+            children.retain(|c| c.strong_count() > 0);
+            children.push(Arc::downgrade(&token.inner));
         }
+        if sources.iter().any(|s| s.is_cancelled()) {
+            token.cancel();
+        }
+        token
     }
 
     /// Derive a child token that is cancelled together with (and after) this one.
     /// A child of an already-cancelled token is born cancelled.
     pub fn child(&self) -> CancellationToken {
-        let child = CancellationToken::new();
-        self.adopt(&child);
-        child
-    }
-
-    /// Make `child` follow this token: cancelled when this one is, or at once
-    /// if it already was. The child is pushed before the flag is read, and
-    /// `cancel` sets the flag before walking the list, so one of the two
-    /// always sees the other.
-    fn adopt(&self, child: &CancellationToken) {
-        {
-            let mut children = self.inner.children.lock().expect("token children poisoned");
-            children.retain(|c| c.strong_count() > 0);
-            children.push(Arc::downgrade(&child.inner));
-        }
-        if self.is_cancelled() {
-            child.cancel();
-        }
+        Self::following(&[self])
     }
 
     /// Cancel this token and every descendant.
@@ -196,11 +205,12 @@ impl ExecutionContext {
             .chain(children)
             .filter_map(|c| c.deadline)
             .min();
-        let token = CancellationToken::new();
-        parent.cancellation_token.adopt(&token);
-        for child in children {
-            child.cancellation_token.adopt(&token);
-        }
+        let token = CancellationToken::following(
+            &std::iter::once(parent)
+                .chain(children)
+                .map(|c| &c.cancellation_token)
+                .collect::<Vec<_>>(),
+        );
         let mut merged = ExecutionContext::builder()
             .execution_id(Uuid::new_v4())
             .session_id(parent.session_id)
@@ -373,5 +383,43 @@ mod tests {
         };
         assert_eq!(live(&a.cancellation_token), 0);
         assert_eq!(live(&parent.cancellation_token), 1); // only `a` itself
+    }
+
+    /// A dropped middle token must not break the chain from the root down.
+    #[test]
+    fn cancel_reaches_a_leaf_whose_middle_token_was_dropped() {
+        let root = CancellationToken::new();
+        let leaf = root.child().child();
+        root.cancel();
+        assert!(leaf.is_cancelled());
+    }
+
+    /// Same for a merged token whose branch context is gone while the token
+    /// it came from (a different tree from the merge parent) is cancelled.
+    #[test]
+    fn cancel_reaches_a_merged_token_whose_branches_were_dropped() {
+        let parent = ExecutionContext::builder().build();
+        let other = ExecutionContext::builder().build();
+        let branch = other.child(Uuid::new_v4()).child(Uuid::new_v4());
+        let merged = ExecutionContext::merge(&parent, &[branch]);
+        other.cancellation_token.cancel();
+        assert!(merged.cancellation_token.is_cancelled());
+    }
+
+    /// Dropping the leaf frees the whole chain above it.
+    #[test]
+    fn dropping_the_leaf_frees_the_chain() {
+        let root = CancellationToken::new();
+        let leaf = root.child().child();
+        drop(leaf);
+        let live = root
+            .inner
+            .children
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.strong_count() > 0)
+            .count();
+        assert_eq!(live, 0);
     }
 }
