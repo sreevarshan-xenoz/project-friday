@@ -19,7 +19,7 @@
 //! standard input takes the sentinel line itself.
 //!
 //! Windows (cmd): the error level is reset before each command, and read after it by
-//! `call echo ... %^errorlevel%` on the command's own line (see `shell_script`), and the line carries the shell's own
+//! `call echo ... %^errorlevel%` after the command's block (see `shell_script`), and the line carries the shell's own
 //! command line, so a nested `cmd` that took the sentinel line from the shared stdin is not
 //! believed. What each case does is in `windows_tests`, run on the Windows CI job: the
 //! rule there is that a call ends with the true status or without one, never as a success
@@ -75,10 +75,11 @@ impl TerminalSession {
         let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
         let session = Uuid::new_v4().simple().to_string();
         let mut cmd = Command::new(shell);
+        // `/q`: echo off, so the prompts and the lines written for the status are not output;
         // `/d`: no AutoRun commands; `/v:off`: no delayed expansion; `/k rem <word>`: stay
         // interactive, with a command line that is ours.
         #[cfg(windows)]
-        cmd.args(["/d", "/v:off", "/k", "rem", &session]);
+        cmd.args(["/q", "/d", "/v:off", "/k", "rem", &session]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -147,6 +148,10 @@ impl TerminalSession {
         }
         let sentinel = format!("__friday_done_{}__", Uuid::new_v4().simple());
         let run_future = async {
+            let mut rx = self.rx.lock().await;
+            // Lines left over from an earlier call (a loop that printed more after its call
+            // ended) are not this command's output.
+            while rx.try_recv().is_ok() {}
             {
                 let mut guard = self.stdin.lock().await;
                 let stdin = match guard.as_mut() {
@@ -178,7 +183,6 @@ impl TerminalSession {
             }
 
             let mut lines: Vec<String> = Vec::new();
-            let mut rx = self.rx.lock().await;
             let mut seen_sentinel = false;
             let mut exit_code = 0;
             while let Some(line) = rx.recv().await {
@@ -195,6 +199,20 @@ impl TerminalSession {
                 // written and may have run, so this is never a success.
                 return ActionResult::error(
                     "terminal session closed before the command finished; it may have run",
+                )
+                .with_metadata("dispatch", json!("dispatched"));
+            }
+            // A second sentinel line for this call means the status was read more than once
+            // (the command's own loop ran it again): which one is the command's is unknown.
+            let mut again = false;
+            while let Ok(line) = rx.try_recv() {
+                again |= sentinel_status(&line, &sentinel, &self.session).is_some();
+            }
+            if again {
+                self.kill();
+                return ActionResult::error(
+                    "the shell reported the command's status more than once; it ran, \
+                     and its status is not known",
                 )
                 .with_metadata("dispatch", json!("dispatched"));
             }
@@ -249,20 +267,22 @@ impl TerminalSession {
 /// own (a leading newline ends output that had none). On Windows (cmd) the error level is
 /// reset first (`set ERRORLEVEL=` removes a variable of that name, which would shadow the
 /// real value, and `(call )` sets the real one to 0: cmd's own commands never reset it).
-/// The status is then read on the SAME line as the command's last line, after ` & `, which
-/// runs whatever the command's own `&&` and `||` did: if cmd cannot parse that line (a
-/// dangling `||`, `|`, `&&`) it runs none of it and prints nothing, so the status of an
-/// earlier command is never read for this one, and the call ends as `uncertain`. The status
-/// is read by `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not
-/// when the line is parsed, after `set ERRORLEVEL=` again, since the command may have set
-/// a variable of that name. The line also prints cmd's own command line, which carries the
-/// session word.
+/// The command is run as a parenthesised block, and the status is read on the line of the
+/// closing parenthesis, `) & ...`, so it runs ONCE after the whole command, also after a
+/// `for` loop or an `if`, whose body would otherwise take it, and the user's text is not
+/// followed by anything (`set A=b` would keep a trailing space). If cmd cannot parse the
+/// block (a dangling `||`, an unmatched `)`) it runs none of the rest and prints nothing,
+/// so the status of an earlier command is never read for this one, and the call ends as
+/// `uncertain`. The status is read by `call echo ... %^errorlevel%`, which cmd expands when
+/// `call` runs and not when the line is parsed, after `set ERRORLEVEL=` again (and a
+/// `set CMDCMDLINE=`), since the command may have set a variable of that name. The line
+/// also prints cmd's own command line, which carries the session word.
 fn shell_script(command: &str, sentinel: &str) -> String {
     if cfg!(windows) {
         let command = command.trim_end_matches(['\r', '\n']);
         format!(
-            "set ERRORLEVEL=\r\n(call )\r\n{command} & \
-             set ERRORLEVEL=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
+            "set ERRORLEVEL=\r\n(call )\r\n(\r\n{command}\r\n) & set ERRORLEVEL=& set CMDCMDLINE=& \
+             call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
         format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
@@ -637,6 +657,107 @@ mod windows_tests {
         );
     }
 
+    /// `for` and `if` take what follows them on the line as their body: the status read must
+    /// run once, after the whole command, not on every iteration. The status is the last
+    /// iteration's (or uncertain), a benign loop prints every item, and the next command
+    /// gets none of the loop's lines. Every case is run; every failure is collected.
+    #[tokio::test]
+    async fn a_loop_or_an_if_reads_the_status_once_and_leaks_nothing_into_the_next_call() {
+        let mut failures: Vec<String> = Vec::new();
+        for (command, code) in [
+            ("for %i in (0 5) do cmd /c exit %i", 5),
+            ("for %i in (5 0) do cmd /c exit %i", 0),
+            ("for %i in (a b c) do echo %i", 0),
+            ("for %i in () do echo %i", 0),
+            ("if 1==1 (cmd /c exit 5) else (cmd /c exit 6)", 5),
+            ("if 1==0 (cmd /c exit 5) else (cmd /c exit 6)", 6),
+            ("if 1==1 cmd /c exit 7", 7),
+            ("if 1==0 cmd /c exit 7", 0),
+            ("if 1==1 (echo a) else (echo b)", 0),
+        ] {
+            let adapter = TerminalAdapter::new();
+            let res = run_with(&adapter, command, 6_000).await;
+            if let Some(why) = false_success(&res, code) {
+                failures.push(format!("{command}: {why}: {res:?}"));
+            }
+            // A benign loop prints all its items.
+            if command.contains("(a b c)") {
+                let out = res.output["stdout"].as_str().unwrap_or_default();
+                if !(out.contains('a') && out.contains('b') && out.contains('c')) {
+                    failures.push(format!("{command}: not every item printed: {res:?}"));
+                }
+            }
+            // Nothing of the loop reaches the next call.
+            let next = run_cmd(&adapter, "echo next").await;
+            let out = next.output["stdout"].as_str().unwrap_or_default();
+            if !next.success || out != "next\n" {
+                failures.push(format!("{command}, then: {next:?}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} case(s):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    /// The user's text is run as written: nothing is added after it, so `set` keeps its
+    /// value as typed and a pipe's last stage gets the text without a trailing space; a
+    /// command of several lines runs all of them.
+    #[tokio::test]
+    async fn the_command_text_is_run_as_written() {
+        let adapter = TerminalAdapter::new();
+        assert!(run_cmd(&adapter, "set FOO=bar").await.success);
+        let shown = run_cmd(&adapter, "echo [%FOO%]").await;
+        assert_eq!(
+            shown.output["stdout"].as_str(),
+            Some("[bar]\n"),
+            "{shown:?}"
+        );
+        let piped = run_cmd(&adapter, "echo a | findstr \"^a$\"").await;
+        assert!(piped.success, "{piped:?}");
+        assert_eq!(piped.output["stdout"].as_str(), Some("a\n"), "{piped:?}");
+        let multi = run_cmd(&adapter, "echo one\r\necho two\r\ncmd /c exit 3").await;
+        assert_eq!(multi.metadata["exit_code"], 3, "{multi:?}");
+        assert_eq!(
+            multi.output["stdout"].as_str(),
+            Some("one\ntwo\n"),
+            "{multi:?}"
+        );
+    }
+
+    /// Only the command's own output is returned: none of the lines written to read the
+    /// status (the sentinel id, `ERRORLEVEL`, `cmdcmdline`, the prompts) show up, in the
+    /// output of a success or in the error of a failure.
+    #[tokio::test]
+    async fn the_output_holds_nothing_of_the_status_lines() {
+        let adapter = TerminalAdapter::new();
+        // The first call may carry what cmd prints at start; the checks are on later ones.
+        run_cmd(&adapter, "echo warm up").await;
+        let ok = run_cmd(&adapter, "echo ok").await;
+        let failed = run_cmd(&adapter, "echo before & cmd /c exit 3").await;
+        for res in [&ok, &failed] {
+            let seen = format!("{} {}", res.output, res.error.clone().unwrap_or_default());
+            for noise in [
+                "__friday_done_",
+                "ERRORLEVEL",
+                "cmdcmdline",
+                "CMDCMDLINE",
+                "rem ",
+            ] {
+                assert!(!seen.contains(noise), "{noise} in {res:?}");
+            }
+        }
+        // The second call in one shell: exactly what the command printed.
+        assert_eq!(ok.output["stdout"].as_str(), Some("ok\n"), "{ok:?}");
+        assert_eq!(
+            failed.output["stdout"].as_str(),
+            Some("before\n"),
+            "{failed:?}"
+        );
+    }
+
     /// A nested `cmd` reads the rest of the shared stdin, the sentinel line included: that is
     /// never a success, the call ends as `uncertain`, and the next command gets a new shell.
     #[tokio::test]
@@ -666,8 +787,8 @@ mod windows_tests {
         let script = shell_script("echo hi", "__S__");
         assert_eq!(
             script,
-            "set ERRORLEVEL=\r\n(call )\r\necho hi & \
-             set ERRORLEVEL=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n"
+            "set ERRORLEVEL=\r\n(call )\r\n(\r\necho hi\r\n) & set ERRORLEVEL=& set CMDCMDLINE=& \
+             call echo __S__ %^errorlevel% %^cmdcmdline%\r\n"
         );
     }
 
