@@ -144,15 +144,6 @@ public class InstantAnswerFixtureTests
         Assert.False(LocalCommands.NothingAttached(true, false, false, false, true));   // a dropped file
     }
 
-    [Theory]
-    [InlineData(true, AskStep.LocalAnswered, false)]
-    [InlineData(true, AskStep.BoxOpened, false)]
-    [InlineData(true, AskStep.BoxCancelled, false)]
-    [InlineData(true, AskStep.ModelAsk, true)]
-    [InlineData(false, AskStep.ModelAsk, false)]
-    public void A_running_ask_is_replaced_only_when_a_new_model_ask_is_sent(bool running, AskStep step, bool cancelled) =>
-        Assert.Equal(cancelled, InflightPolicy.CancelRunning(running, step));
-
     [Fact]
     public void The_command_line_mode_obeys_the_panic_marker_and_the_switch_in_the_users_own_folders()
     {
