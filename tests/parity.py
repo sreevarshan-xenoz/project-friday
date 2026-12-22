@@ -53,7 +53,11 @@ surfaces = [
     (
         "Responsiveness suite (`tests/e2e/responsive.sh`)",
         "16/16, gating in CI",
-        "`responsive.ps1`: 15/16 + scenario 3 unsupported (the declared gap), gating in CI",
+        "`responsive.ps1`: 16/16, gating in CI; scenario 3 drives the tray's local-answer "
+        "code (parse, gate, answer) through `friday-tray.exe --local` on its own folders, with "
+        "panic, the switch and the model call count checked; it does not drive the ask box. "
+        "AskRunTests test the one-owner rule (AskRun), not the real Win+Y wiring: that wiring "
+        "is only read and reviewed, and owed to the hardware pass",
     ),
     (
         "Baseline numbers (`tests/e2e/baseline.sh`)",
@@ -105,7 +109,9 @@ surfaces = [
     (
         "Deterministic local commands with no provider",
         "`friday ask` answers locally",
-        "none until I8 (declared gap, scenario 3 `unsupported`)",
+        "the tray answers the time, the date, sums, battery, timers, settings pages and the "
+        "brief itself (I8); volume, media, brightness, unit conversions, reminders and notes "
+        "are declared per platform in `tests/fixtures/instant-answers.json`",
     ),
 ]
 

@@ -129,6 +129,19 @@ public static class StandingTasks
         return goals;
     }
 
+    /// <summary>How long a standing task waits for the person's ask to end before it is put back for the next sweep.</summary>
+    public static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(10);
+
+    /// <summary>Puts goals taken by <see cref="TakeDue"/> back in the due file (the next sweep takes them again).</summary>
+    public static void Requeue(string queuePath, IEnumerable<string> goals)
+    {
+        var lines = goals.Select(g => new JsonObject { ["goal"] = g }.ToJsonString()).ToList();
+        if (lines.Count == 0)
+            return;
+        Directory.CreateDirectory(Path.GetDirectoryName(queuePath)!);
+        File.AppendAllLines(queuePath, lines);
+    }
+
     private static JsonNode? Read(string path)
     {
         try

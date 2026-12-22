@@ -1040,6 +1040,12 @@ shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; 
   "2026-11-22" "123-456-7890" "192.0.2.1/24" "1.0.0-1" "24/7" "50/50" "--5 + 2" "10 - 3" "-40 c to f")
 [[ "$shapes" == "......YYY" ]] && pass "dates, phone numbers, IPs, versions and 24/7 aren't sums" || fail "calc shapes: got $shapes, wanted ......YYY"
 
+# The golden fixtures for instant answers, shared with the Windows tray's tests
+# (windows-tray/FridayTray.Tests/InstantAnswerFixtureTests.cs): phrase -> action, every
+# effect stubbed. Cheap, and the only check that Linux and Windows agree on the parse.
+fx=$(bash "$REPO_ROOT/tests/fixtures/instant-answers.sh" 2>&1); fx_rc=$?
+[[ $fx_rc == 0 ]] && pass "$(tail -n1 <<<"$fx")" || fail "instant-answer fixtures: $fx"
+
 echo "presence"
 : >"$LOG.argv"; bash "$F" presence >/dev/null 2>&1
 contains "friday presence asks the daemon tool" "$(cat "$LOG.argv")" "presence"

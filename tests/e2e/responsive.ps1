@@ -5,10 +5,11 @@
 # (status, cancel) under 8 kinds of load. Each scenario records ONE of pass | fail | skipped |
 # unsupported:
 #   skipped      a tool is missing or the run cannot be made here: NOT a pass, the run fails
-#   unsupported  only the gap declared in the roadmap: scenario 3 (deterministic local commands
-#                without the provider) until I8 (19.1, 19.4). It is recorded, never run.
+#   unsupported  a gap declared in the roadmap (19.1, 19.4). None is left: scenario 3 (deterministic
+#                local commands without the provider) became real with I8; the recorder keeps the
+#                word for a future declared gap, which the accounting below would still refuse.
 # Prints "Windows N/16 pass (F fail, S skipped, U unsupported)" and a table, and exits non-zero
-# unless all 15 mandatory scenarios pass. The recorder writes tab-separated lines (scenario,
+# unless all 16 scenarios pass. The recorder writes tab-separated lines (scenario,
 # result, ms, detail) to $env:FRIDAY_RESPONSIVE_OUT (default a temp file, printed), and the table
 # goes to $env:GITHUB_STEP_SUMMARY.
 #
@@ -27,8 +28,9 @@
 #   process groups (setsid)         every process is started by this script and stopped by its pid
 #                                   (taskkill /T /F for its tree), with a final sweep
 #   K1/K2 cargo tests (cfg(unix))   the same bursts sent to the real daemon over WebSocket
-# Not run on Windows: scenario 3 (declared), and the 5,000-event writer test, which is a unit
-# test the Windows Rust job already runs (cargo test --all).
+# Not run on Windows: the 5,000-event writer test, which is a unit test the Windows Rust job
+# already runs (cargo test --all). Scenario 3 runs the tray's own local-answer code through
+# `friday-tray.exe --local` (the same parse, gate and answer functions the ask box calls), not the ask box itself.
 #
 # Bounds are functional ("< 3 s" proves a control did not wait for the 30 s hold), not latency
 # claims: the roadmap sets 3 s for Windows CI for a held provider (its panic row: "< 3 s Windows
@@ -49,7 +51,7 @@
 #   pwsh tests/e2e/responsive.ps1 [-Bin <folder with friday-daemon.exe and friday-ctl.exe>]
 #     (default: the MSI's folder)
 #   FRIDAY_RESPONSIVE_ONLY="4 5"   or -Only "4 5": run only those scenario numbers (ignored when
-#     CI is set; a local subset needs at least one pass, and 3 alone is not a run)
+#     CI is set; a local subset needs at least one pass)
 #   FRIDAY_VOICE_DIR / -VoiceDir     the installed voice (default: the machine's own, read only)
 param(
     [string]$Bin = '',
@@ -81,6 +83,7 @@ function Find-Bin([string[]]$names) {
 }
 $daemonExe = Find-Bin @('friday-daemon.exe', 'friday-linux-daemon.exe', 'friday-linux-daemon')
 $ctlExe = Find-Bin @('friday-ctl.exe', 'friday-ctl')
+$trayExe = Find-Bin @('friday-tray.exe')
 if (-not $daemonExe -or -not $ctlExe) { Write-Host "no daemon/friday-ctl in $Bin"; exit 2 }
 # `python` first: on Windows `python3` can be the Microsoft Store stub.
 $pyCmd = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue |
@@ -465,8 +468,8 @@ function Hold-Goal([string]$stage, [string]$text) {
     return $true
 }
 # Controls-During <label> <bound ms>: with a goal held ($Rid), the controls still answer: status
-# (system-info) and cancel (the goal reaches `cancelled`). The third, a local command, is the
-# declared gap (scenario 3, until I8). Sets Detail.
+# (system-info) and cancel (the goal reaches `cancelled`). The third, a local command, is
+# scenario 3. Sets Detail.
 function Controls-During([string]$label, [int]$bound) {
     $r = Ctl @('system-info')
     if ($r.Rc -ne 0) { Bad "${label}: system-info failed: $(("$($r.Out) $($r.Err)").Trim())" }
@@ -476,7 +479,7 @@ function Controls-During([string]$label, [int]$bound) {
     Need-Lt "${label}: cancel acknowledged" $script:AckMs $bound
     Need-Lt "${label}: cancel to a terminal state" $script:EndMs $bound
     if ((St 'last_goal.outcome') -ne 'cancelled') { Bad "${label}: the goal ended $(St 'last_goal.outcome'), not cancelled" }
-    $script:Detail = "status $statusMs ms, cancel $($script:AckMs) ms (terminal $($script:EndMs) ms); local command: declared gap until I8"
+    $script:Detail = "status $statusMs ms, cancel $($script:AckMs) ms (terminal $($script:EndMs) ms); local command: not tested here (scenario 3)"
 }
 
 # ---- speech: the installed voice, on a copy of its folder that says the whole text ---------
@@ -581,9 +584,75 @@ function S02 {
     $script:Detail = "say --stop $($script:StopMs) ms, speaker gone $($script:EndSpeechMs) ms, $($script:Made) made (real friday-ctl say, sentences to a folder)"
 }
 
-# 3. independent deterministic commands: declared unsupported on Windows until I8 (roadmap 19.1,
-# 19.4): there is no model-free local answer path on Windows yet. Recorded, not run.
-function S03 { }
+# 3. independent deterministic commands (I8): while the provider is held 30 s, the tray's local answers
+# come at once, make no model call and leave the held goal alone; panic stops them and a switch that is
+# off sends the phrase on to the model; a question that is not a local one is left alone.
+# Driven through `friday-tray.exe --local <words> <file>`: the tray's own parse, gate and answer code
+# (LocalCommands.TryFor: the same Parse, Gate and answer functions its ask box calls) with no window, on this scenario's own FRIDAY
+# folders (FRIDAY_STATE_DIR and FRIDAY_CONFIG_DIR: Windows' known-folder calls ignore LOCALAPPDATA).
+# It does NOT drive the ask box itself (AskAsync, the answer window, the in-flight ask): no UI automation.
+# AskRunTests (windows-tray/FridayTray.Tests) test the rule that Win+Y, the pet, the wake word, the box and a
+# local answer leave a running ask alone (AskRun), not the real Win+Y wiring in TrayContext: that wiring is
+# only read and reviewed, and owed to the hardware pass. This scenario does not cover it either.
+function Tray-Local([string]$words) {
+    $out = Join-Path $script:P 'local.out'
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $trayExe
+    $psi.Arguments = (Join-Args @('--local', $words, $out))
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['FRIDAY_STATE_DIR'] = (Join-Path (Join-Path $script:P 'local') 'friday')
+    $psi.EnvironmentVariables['FRIDAY_CONFIG_DIR'] = (Join-Path (Join-Path $script:P 'roaming') 'friday')
+    $t = Now
+    $p = [Diagnostics.Process]::Start($psi)
+    $done = $false
+    try { $done = $p.WaitForExit(20000) } finally { if (-not $done) { Stop-Tree $p; $null = $p.WaitForExit(5000) } }
+    $ms = (Now) - $t
+    $text = if (Test-Path $out) { (Read-Text $out) -split "`n", 2 } else { @('', '') }
+    return [pscustomobject]@{ Rc = $(if ($done) { $p.ExitCode } else { -1 }); Ms = $ms; Answer = ([string]$text[1]).Trim() }
+}
+function S03 {
+    if (-not $trayExe) { Skip "no friday-tray.exe in $Bin (scenario 3 runs its local answers)"; return }
+    if (-not (Up 's03' '' @{ FAKE_MODEL_DELAY_answer = '30' })) { return }
+    if (-not (Hold-Goal 'answer' 'What does the Rust error E0308 mean?')) { return }
+    $state = Join-Path (Join-Path $script:P 'local') 'friday'
+    $config = Join-Path (Join-Path $script:P 'roaming') 'friday'
+    New-Item -ItemType Directory -Force $state, $config | Out-Null
+    # The held goal is a model call the log saw: an extra call would show in the same log.
+    $modelCalls = { (Lines-Of (PP 'calls')).Count }
+    $before = & $modelCalls
+    if ($before -lt 1) { Bad 'the fake model has no call on record (the call count cannot see a call)'; return }
+    $worst = 0
+    foreach ($case in @(@('what time is it', '^It''s \d'), @('what is today''s date', '^Today is '), @('what is 12 * 7', '^12 \* 7 = 84$'))) {
+        $r = Tray-Local $case[0]
+        if ($r.Rc -ne 0 -or $r.Answer -notmatch $case[1]) { Bad "'$($case[0])' was not answered locally (exit $($r.Rc), '$($r.Answer)')" }
+        Need-Lt "'$($case[0])'" $r.Ms $BOUND_MS
+        if ($r.Ms -gt $worst) { $worst = $r.Ms }
+    }
+    # Not local questions: left to the model (exit 1), nothing answered here.
+    foreach ($q in 'what is the capital of France', 'what time is the meeting', '1,5 + 2,5') {
+        $r = Tray-Local $q
+        if ($r.Rc -ne 1) { Bad "'$q' was answered locally (exit $($r.Rc), '$($r.Answer)')" }
+    }
+    # The switch off (this scenario's own friday.env): the phrase goes to the model path, not answered.
+    $envFile = Join-Path $config 'friday.env'
+    Write-File $envFile "FRIDAY_FEATURES_OFF=instant-answers`n"
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 1) { Bad "with instant-answers off the time was still answered locally (exit $($r.Rc), '$($r.Answer)')" }
+    Remove-Item $envFile -Force
+    # Panic on (this scenario's own panic marker): no local answer at all.
+    $marker = Join-Path $state 'panic'
+    Write-File $marker ''
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 4) { Bad "with panic on the time was answered (exit $($r.Rc), '$($r.Answer)')" }
+    Remove-Item $marker -Force
+    # Back to normal: the same phrase answers again (the checks above did not leave a switch behind).
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 0) { Bad "after panic and the switch were cleared the time was not answered (exit $($r.Rc))" }
+    if ((& $modelCalls) -ne $before) { Bad "the local answers made model call(s): $before -> $(& $modelCalls)" }
+    if (-not (St-Is 'current.active' $true)) { Bad 'the held goal was disturbed' }
+    $script:Detail = "time, date and a sum from the tray's local code in at most $worst ms; not-local phrases, switch off and panic honoured; 0 model calls; the held goal untouched (the ask box itself is not driven)"
+}
 
 # Fill-Queue: 1 held + 4 queued. $script:Ids[0] runs, [1..4] wait; the sixth is busy.
 function Fill-Queue([string]$name) {
@@ -1041,7 +1110,7 @@ function S16 {
     Need-Lt 'offline: cancel with nothing running' $r.Ms $BOUND_MS
     if ("$($r.Out) $($r.Err)" -notmatch 'no goal is running') { Bad "cancel with nothing running said: $(("$($r.Out) $($r.Err)").Trim())" }
     $why = [string](St 'last_goal.error'); if ($why.Length -gt 40) { $why = $why.Substring(0, 40) }
-    $script:Detail = "status $statusMs ms, 2 asks failed honestly: $why; local command: declared gap until I8"
+    $script:Detail = "status $statusMs ms, 2 asks failed honestly: $why; local command: not tested here (scenario 3)"
 }
 
 # ---- main ---------------------------------------------------------------------------------
@@ -1050,12 +1119,7 @@ try {
     Write-Host 'responsiveness (provider held 30 s, then under load), Windows'
     Run-One 1 'panic-and-cancel' 'S01'
     Run-One 2 'stop-speech' 'S02'
-    # Scenario 3 is the declared gap: recorded unsupported, never run (roadmap 19.1, until I8).
-    if ($onlySet.Count -eq 0 -or ($onlySet -contains '3')) {
-        $why = 'declared gap (roadmap 19.1, 19.4): Windows has no model-free local answer path until I8'
-        Record '3-local-commands' 'unsupported' 0 $why
-        Write-Host ('  {0,-7} 3-local-commands (0 ms) {1}' -f 'unsupported', $why)
-    }
+    Run-One 3 'local-commands' 'S03'
     Run-One 4 'queue-busy' 'S04'
     Run-One 5 'queued-cancel' 'S05'
     Run-One 6 'late-response' 'S06'
@@ -1082,21 +1146,17 @@ try {
     }
     $total = 16
     $summary = "Windows $pass/$total pass ($fail fail, $skipped skipped, $unsupported unsupported)"
-    if ($fail -eq 0 -and $skipped -eq 0 -and $pass -eq 15 -and $unsupported -eq 1) {
-        $summary = "Windows $pass/$total pass (+$unsupported unsupported: declared gap)"
-    }
     $table = @("### Responsiveness: $summary", '', '| scenario | result | ms | detail |', '|---|---|---|---|')
     foreach ($r in $rows) { $table += "| $($r.Name) | $($r.Result) | $($r.Ms) | $($r.Detail -replace '\|', '\|') |" }
     Write-Host $summary
     $table | ForEach-Object { Write-Host $_ }
     if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, (($table -join "`n") + "`n")) }
     Write-Host "results: $RESULTS"
-    # The mandatory instances are every scenario but 3: all must pass; a skipped one is not a pass.
-    $mandatoryPass = @($rows | Where-Object { $_.Result -eq 'pass' -and $_.Name -notlike '3-*' }).Count
-    $summaryOk = ($mandatoryPass -eq 15 -and $fail -eq 0 -and $skipped -eq 0 -and $unsupported -eq 1)
-    # A local subset: no failure or skip, and at least one scenario passed (3 alone proves nothing).
-    $script:SubsetOk = ($fail -eq 0 -and $skipped -eq 0 -and $mandatoryPass -ge 1)
-    if (-not $summaryOk) { Write-Host "FAIL: the 15 mandatory scenarios must all pass; a skipped or unsupported one is not a pass ($mandatoryPass/15)" }
+    # All 16 must pass; a skipped or unsupported one is not a pass.
+    $summaryOk = ($pass -eq 16 -and $fail -eq 0 -and $skipped -eq 0 -and $unsupported -eq 0)
+    # A local subset: no failure or skip, and at least one scenario passed.
+    $script:SubsetOk = ($fail -eq 0 -and $skipped -eq 0 -and $unsupported -eq 0 -and $pass -ge 1)
+    if (-not $summaryOk) { Write-Host "FAIL: all 16 scenarios must pass; a skipped or unsupported one is not a pass ($pass/16)" }
 }
 finally {
     # Whatever is left: the current stack, then every pid this script started (never by name).

@@ -91,6 +91,20 @@ below 5%). Without `playerctl` or a running player, or without `brightnessctl`
 or a backlight, the question goes on to the model as before. "undo" puts the
 brightness back. The time follows the shell's 12/24-hour setting.
 
+On Windows the tray answers battery, timers, the Wi-Fi, Bluetooth and sound
+settings pages and "what did I miss" itself, and under the same `instant-answers`
+switch (Settings, Features) the time, the date, arithmetic and percentages
+("what's 15% of 80"). Numbers follow the computer's own decimal mark, on Linux too: with
+a dot, a dot is a decimal point (also a leading one, `1 + .5`) and a comma only a thousands group (1,500;
+`0,500` is not one); with a comma mark, a sum with a dot or a comma in a number goes to the model. On Linux a
+language that is set but not installed, or anything other than C, POSIX or English, counts as an unknown mark, so
+such numbers go to the model too. A date written like a sum ("2026 - 11 - 22") goes to the model.
+If the settings file cannot be read, these instant answers are off and the model answers. The time follows the PC's 12 or 24 hour setting. Volume,
+media keys, brightness, reminders, unit conversions and notes still go the normal
+way there. The panic switch stops these answers too; private mode does not, since
+nothing is sent. Both platforms are tested against one list of phrases,
+`tests/fixtures/instant-answers.json`.
+
 ## Local AI on a small computer
 
 `friday setup-ai local` picks a model that fits the memory it may use (Light is a quarter of the computer's memory, Balanced half, Most three quarters). The smallest it offers is a Tiny model, Qwen3-0.6B (about 0.6 GB to download, about 1 GB of memory while it answers, text only, Apache-2.0), so a 4 GB computer's Light preset, or a 2 GB computer's Balanced, still answers a little on its own and offline. Tiny models are for short, simple asks: cloud models still answer first while you are online and the Tiny one backs them up, and below 1 GB of budget it still says there is too little memory.
