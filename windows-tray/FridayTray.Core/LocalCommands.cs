@@ -51,10 +51,10 @@ public static partial class LocalCommands
     [GeneratedRegex(@"\.?[0-9][0-9.,]*")]
     private static partial Regex NumberRunRx();
 
-    [GeneratedRegex(@"^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$")]
+    [GeneratedRegex(@"^[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]+)?$")]
     private static partial Regex WesternGroupsRx();
 
-    [GeneratedRegex(@"^[0-9]{1,2}(,[0-9]{2})*,[0-9]{3}(\.[0-9]+)?$")]
+    [GeneratedRegex(@"^[1-9][0-9]?(,[0-9]{2})*,[0-9]{3}(\.[0-9]+)?$")]
     private static partial Regex IndianGroupsRx();
 
     [GeneratedRegex(@"^([0-9]+(\.[0-9]+)?|\.[0-9]+)$")]
@@ -68,11 +68,15 @@ public static partial class LocalCommands
 
     // An operator that cannot be a date, version, phone number or "24/7": + * x × ÷ ^ anywhere,
     // - and / only with spaces around them.
-    [GeneratedRegex(@"[0-9)] *[+*^x×÷] *[0-9(]|[0-9)] [-/] [0-9(]")]
+    [GeneratedRegex(@"[0-9)] *[+*^x×÷] *[0-9(.]|[0-9)] [-/] [0-9(.]")]
     private static partial Regex OperatorRx();
 
     [GeneratedRegex(@"[0-9]*\.[0-9]*\.")]
     private static partial Regex DotsRx();
+
+    // "2026 - 11 - 22": a date, not a subtraction.
+    [GeneratedRegex(@"^[0-9]{4} +[-/] +[0-9]{1,2} +[-/] +[0-9]{1,2}$")]
+    private static partial Regex DateLikeRx();
 
     /// <summary>The switch a command needs on (null: none), as on Linux: the brief has its own, the rest of the instant answers share one.</summary>
     public static string? Switch(LocalCommand cmd) => cmd.Kind switch
@@ -158,6 +162,8 @@ public static partial class LocalCommands
                 return null;
         }
         q = q.Replace(",", "");
+        if (DateLikeRx().IsMatch(q))
+            return null;
         if (PercentRx().Match(q) is { Success: true } p)
             return $"{p.Groups[1].Value}/100*{p.Groups[2].Value}";
         if (ArithRx().IsMatch(q) && OperatorRx().IsMatch(q) && !DotsRx().IsMatch(q))
@@ -298,11 +304,15 @@ public static partial class LocalCommands
         };
     }
 
-    /// <summary>friday.env, or nothing when it cannot be read (an unreadable file must not stop a local answer).</summary>
+    /// <summary>friday.env; when it cannot be read, a set with instant answers off (fail closed).</summary>
     public static IReadOnlyDictionary<string, string> SafeEnv(Paths paths)
     {
         try { return EnvFile.Load(paths.EnvFile); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new Dictionary<string, string>(); }
+        // The switches cannot be read: instant answers are OFF (fail closed), the question goes to the model.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return EnvFile.Parse(AppSettings.WithFeature("", "instant-answers", false));
+        }
     }
 
     /// <summary><see cref="Try"/> with the panic marker and the switches read from this user's FRIDAY folders (the ones the tray reads).</summary>

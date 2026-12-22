@@ -223,19 +223,60 @@ public class InstantAnswerFixtureTests
         Assert.Equal("20/100*50", LocalCommands.Parse("what\u2019s 20% of 50?", ".")?.Expr);
 
     [Fact]
-    public void An_unreadable_friday_env_does_not_stop_a_local_answer()
+    public void An_unreadable_friday_env_turns_instant_answers_off_and_the_question_goes_to_the_model()
     {
         var root = Path.Combine(Path.GetTempPath(), "friday-local-" + Guid.NewGuid().ToString("N"));
         var paths = new Paths(Path.Combine(root, "local"), Path.Combine(root, "roaming"));
         try
         {
-            Directory.CreateDirectory(paths.EnvFile); // a directory where the file should be: reading it throws
-            Assert.Empty(LocalCommands.SafeEnv(paths));
-            Assert.Equal(0, LocalCommands.TryFor(paths, "what time is it", new DateTime(2026, 12, 22, 14, 5, 0), CultureInfo.GetCultureInfo("en-GB")).Exit);
+            Directory.CreateDirectory(Path.GetDirectoryName(paths.EnvFile)!);
+            // Held open and locked by another writer: reading it throws an IOException.
+            using var held = new FileStream(paths.EnvFile, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+            Assert.False(AppSettings.FeatureOn(LocalCommands.SafeEnv(paths), "instant-answers"));
+            Assert.Equal(1, LocalCommands.TryFor(paths, "what time is it", new DateTime(2026, 12, 22, 14, 5, 0), CultureInfo.GetCultureInfo("en-GB")).Exit);
+            Assert.Equal(1, LocalCommands.TryFor(paths, "what is 2 + 2", new DateTime(2026, 12, 22, 14, 5, 0), CultureInfo.GetCultureInfo("en-GB")).Exit);
         }
         finally
         {
             Directory.Delete(root, true);
         }
     }
+
+    [Fact]
+    public void A_missing_friday_env_leaves_instant_answers_on()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "friday-local-" + Guid.NewGuid().ToString("N"));
+        var paths = new Paths(Path.Combine(root, "local"), Path.Combine(root, "roaming"));
+        Assert.True(AppSettings.FeatureOn(LocalCommands.SafeEnv(paths), "instant-answers"));
+    }
+
+    [Fact]
+    public void Evaluate_stops_at_the_depth_limit_and_answers_just_under_it()
+    {
+        // Parse caps a question at 80 characters, so the limit is reached through Evaluate itself.
+        string Nested(int n) => new string('(', n) + "1" + new string(')', n);
+        Assert.Equal(1d, LocalCommands.Evaluate(Nested(60)));
+        Assert.Null(LocalCommands.Evaluate(Nested(70)));
+        Assert.Equal(1d, LocalCommands.Evaluate(new string('-', 60) + "1"));
+        Assert.Null(LocalCommands.Evaluate(new string('-', 70) + "1"));
+    }
+
+    [Theory]
+    [InlineData("0,500 + 1")]
+    [InlineData("00,500 + 1")]
+    [InlineData("0,50,000 + 1")]
+    [InlineData("2026 - 11 - 22")]
+    [InlineData("what is 2026 - 1 - 2")]
+    public void A_group_starting_with_zero_and_a_date_like_subtraction_go_to_the_model(string q) =>
+        Assert.Null(LocalCommands.Parse(q, "."));
+
+    [Theory]
+    [InlineData("1 + .5", "1 + .5 = 1.5")]
+    [InlineData("1+.5", "1+.5 = 1.5")]
+    [InlineData(".5 + .5", ".5 + .5 = 1")]
+    [InlineData("2 * .5", "2 * .5 = 1")]
+    [InlineData("0.500 + 1", "0.500 + 1 = 1.5")]
+    [InlineData("1,234.567 + 1", "1234.567 + 1 = 1235.567")]
+    public void A_leading_dot_is_a_decimal_after_an_operator_too(string q, string answer) =>
+        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q, ".")!, CultureInfo.InvariantCulture));
 }
