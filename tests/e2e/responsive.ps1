@@ -30,7 +30,7 @@
 #   K1/K2 cargo tests (cfg(unix))   the same bursts sent to the real daemon over WebSocket
 # Not run on Windows: the 5,000-event writer test, which is a unit test the Windows Rust job
 # already runs (cargo test --all). Scenario 3 runs the tray's own local-answer code through
-# `friday-tray.exe --local` (the same function the ask box calls), not the ask box itself.
+# `friday-tray.exe --local` (the same parse, gate and answer functions the ask box calls), not the ask box itself.
 #
 # Bounds are functional ("< 3 s" proves a control did not wait for the 30 s hold), not latency
 # claims: the roadmap sets 3 s for Windows CI for a held provider (its panic row: "< 3 s Windows
@@ -479,7 +479,7 @@ function Controls-During([string]$label, [int]$bound) {
     Need-Lt "${label}: cancel acknowledged" $script:AckMs $bound
     Need-Lt "${label}: cancel to a terminal state" $script:EndMs $bound
     if ((St 'last_goal.outcome') -ne 'cancelled') { Bad "${label}: the goal ended $(St 'last_goal.outcome'), not cancelled" }
-    $script:Detail = "status $statusMs ms, cancel $($script:AckMs) ms (terminal $($script:EndMs) ms); local command: scenario 3"
+    $script:Detail = "status $statusMs ms, cancel $($script:AckMs) ms (terminal $($script:EndMs) ms); local command: not tested here (scenario 3)"
 }
 
 # ---- speech: the installed voice, on a copy of its folder that says the whole text ---------
@@ -584,10 +584,13 @@ function S02 {
     $script:Detail = "say --stop $($script:StopMs) ms, speaker gone $($script:EndSpeechMs) ms, $($script:Made) made (real friday-ctl say, sentences to a folder)"
 }
 
-# 3. independent deterministic commands (I8): while the provider is held 30 s, the tray's local path
-# answers the time, the date and a sum at once, makes no model call, and leaves the held goal alone.
-# Driven through `friday-tray.exe --local <words> <file>`: the tray's own parse and answer code (the
-# function the ask box calls), with no window; the ask box's wiring is not clicked (no UI automation).
+# 3. independent deterministic commands (I8): while the provider is held 30 s, the tray's local answers
+# come at once, make no model call and leave the held goal alone; panic stops them and a switch that is
+# off sends the phrase on to the model; a question that is not a local one is left alone.
+# Driven through `friday-tray.exe --local <words> <file>`: the tray's own parse, gate and answer code
+# (LocalCommands.TryFor: the same Parse, Gate and answer functions its ask box calls) with no window, on this scenario's own FRIDAY
+# folders (FRIDAY_STATE_DIR and FRIDAY_CONFIG_DIR: Windows' known-folder calls ignore LOCALAPPDATA).
+# It does NOT drive the ask box itself (AskAsync, the answer window, the in-flight ask): no UI automation.
 function Tray-Local([string]$words) {
     $out = Join-Path $script:P 'local.out'
     Remove-Item $out -Force -ErrorAction SilentlyContinue
@@ -595,6 +598,8 @@ function Tray-Local([string]$words) {
     $psi.FileName = $trayExe
     $psi.Arguments = (Join-Args @('--local', $words, $out))
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['FRIDAY_STATE_DIR'] = (Join-Path (Join-Path $script:P 'local') 'friday')
+    $psi.EnvironmentVariables['FRIDAY_CONFIG_DIR'] = (Join-Path (Join-Path $script:P 'roaming') 'friday')
     $t = Now
     $p = [Diagnostics.Process]::Start($psi)
     $done = $false
@@ -607,7 +612,13 @@ function S03 {
     if (-not $trayExe) { Skip "no friday-tray.exe in $Bin (scenario 3 runs its local answers)"; return }
     if (-not (Up 's03' '' @{ FAKE_MODEL_DELAY_answer = '30' })) { return }
     if (-not (Hold-Goal 'answer' 'What does the Rust error E0308 mean?')) { return }
-    $before = (Lines-Of (PP 'calls')).Count
+    $state = Join-Path (Join-Path $script:P 'local') 'friday'
+    $config = Join-Path (Join-Path $script:P 'roaming') 'friday'
+    New-Item -ItemType Directory -Force $state, $config | Out-Null
+    # The held goal is a model call the log saw: an extra call would show in the same log.
+    $modelCalls = { (Lines-Of (PP 'calls')).Count }
+    $before = & $modelCalls
+    if ($before -lt 1) { Bad 'the fake model has no call on record (the call count cannot see a call)'; return }
     $worst = 0
     foreach ($case in @(@('what time is it', '^It''s \d'), @('what is today''s date', '^Today is '), @('what is 12 * 7', '^12 \* 7 = 84$'))) {
         $r = Tray-Local $case[0]
@@ -615,12 +626,29 @@ function S03 {
         Need-Lt "'$($case[0])'" $r.Ms $BOUND_MS
         if ($r.Ms -gt $worst) { $worst = $r.Ms }
     }
-    # Not a local question: it is left to the model (exit 1), and nothing was asked here.
-    $r = Tray-Local 'what is the capital of France'
-    if ($r.Rc -ne 1) { Bad "a question for the model was answered locally (exit $($r.Rc))" }
-    if ((Lines-Of (PP 'calls')).Count -ne $before) { Bad 'the local answers made model call(s)' }
+    # Not local questions: left to the model (exit 1), nothing answered here.
+    foreach ($q in 'what is the capital of France', 'what time is the meeting', '1,5 + 2,5') {
+        $r = Tray-Local $q
+        if ($r.Rc -ne 1) { Bad "'$q' was answered locally (exit $($r.Rc), '$($r.Answer)')" }
+    }
+    # The switch off (this scenario's own friday.env): the phrase goes to the model path, not answered.
+    $envFile = Join-Path $config 'friday.env'
+    Write-File $envFile "FRIDAY_FEATURES_OFF=instant-answers`n"
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 1) { Bad "with instant-answers off the time was still answered locally (exit $($r.Rc), '$($r.Answer)')" }
+    Remove-Item $envFile -Force
+    # Panic on (this scenario's own panic marker): no local answer at all.
+    $marker = Join-Path $state 'panic'
+    Write-File $marker ''
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 4) { Bad "with panic on the time was answered (exit $($r.Rc), '$($r.Answer)')" }
+    Remove-Item $marker -Force
+    # Back to normal: the same phrase answers again (the checks above did not leave a switch behind).
+    $r = Tray-Local 'what time is it'
+    if ($r.Rc -ne 0) { Bad "after panic and the switch were cleared the time was not answered (exit $($r.Rc))" }
+    if ((& $modelCalls) -ne $before) { Bad "the local answers made model call(s): $before -> $(& $modelCalls)" }
     if (-not (St-Is 'current.active' $true)) { Bad 'the held goal was disturbed' }
-    $script:Detail = "time, date and a sum answered by the tray's local path in at most $worst ms, 0 model calls, the held goal untouched (not the ask box itself)"
+    $script:Detail = "time, date and a sum from the tray's local code in at most $worst ms; not-local phrases, switch off and panic honoured; 0 model calls; the held goal untouched (the ask box itself is not driven)"
 }
 
 # Fill-Queue: 1 held + 4 queued. $script:Ids[0] runs, [1..4] wait; the sixth is busy.
@@ -1079,7 +1107,7 @@ function S16 {
     Need-Lt 'offline: cancel with nothing running' $r.Ms $BOUND_MS
     if ("$($r.Out) $($r.Err)" -notmatch 'no goal is running') { Bad "cancel with nothing running said: $(("$($r.Out) $($r.Err)").Trim())" }
     $why = [string](St 'last_goal.error'); if ($why.Length -gt 40) { $why = $why.Substring(0, 40) }
-    $script:Detail = "status $statusMs ms, 2 asks failed honestly: $why; local command: scenario 3"
+    $script:Detail = "status $statusMs ms, 2 asks failed honestly: $why; local command: not tested here (scenario 3)"
 }
 
 # ---- main ---------------------------------------------------------------------------------
