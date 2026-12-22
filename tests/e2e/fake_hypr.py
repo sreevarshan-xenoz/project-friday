@@ -15,7 +15,7 @@ import sys
 sock_path, fifo_path, log_path = sys.argv[1:4]
 
 
-def log(word):
+def log(word: str) -> None:
     with open(log_path, "a") as f:
         f.write(word + "\n")
 
@@ -28,7 +28,7 @@ fifo = os.open(fifo_path, os.O_RDWR)
 sel = selectors.DefaultSelector()
 sel.register(srv, selectors.EVENT_READ, "listen")
 sel.register(fifo, selectors.EVENT_READ, "fifo")
-clients = []
+clients: list[socket.socket] = []
 pending = b""
 log("ready")
 while True:
@@ -49,13 +49,14 @@ while True:
                     except OSError:
                         pass
         else:
-            c = key.fileobj
+            client = key.fileobj
+            assert isinstance(client, socket.socket)
             try:
-                data = c.recv(4096)
+                data = client.recv(4096)
             except OSError:
                 data = b""
             if not data:
-                sel.unregister(c)
-                clients.remove(c)
-                c.close()
+                sel.unregister(client)
+                clients.remove(client)
+                client.close()
                 log("closed")
