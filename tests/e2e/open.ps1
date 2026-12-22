@@ -17,7 +17,7 @@
 #     "open Paint?", an uninstaller, a help shortcut, a command-interpreter shortcut, a shortcut with
 #     arguments and a shortcut to a network path: nothing starts and the model is used,
 #   - a program outside the allowed places, one called logoff or python3, an advertised shortcut, a junction in
-#     the path and (where the volume has 8.3 names) a short name in the path: not listed, nothing starts,
+#     the path and (where the volume has 8.3 names) a short name whose long name is a shell: not listed, nothing starts (and a short path to an ordinary program opens),
 #   - a shortcut deleted after the host listed the menu: nothing starts,
 #   - find-launch off: the same ask goes to the model; ask-all: it asks first and nothing starts;
 #     private mode: the same exact open, 0 model calls,
@@ -61,8 +61,9 @@ $psExe = (Get-Process -Id $PID).Path
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
 # Under the per-user folder from Windows' own list, not the temp folder: a runner's temp path holds a short
-# (8.3) user name with a tilde, and the exact open refuses any path with one.
-$W = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('friday-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# (8.3) user name with a tilde. The name starts with friday-test-: the host honours the test places override
+# only inside a folder named like that, next to a test menu folder.
+$W = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('friday-test-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $W | Out-Null
 $W = (Resolve-Path $W).Path
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -188,11 +189,14 @@ $script:ShortCase = $false
 try {
     $fso = New-Object -ComObject Scripting.FileSystemObject
     $shortTarget = $fso.GetFile((Target-Of 'short-tool.exe')).ShortPath
-    if ($shortTarget -like '*~*') {
+    $shortShell = $fso.GetFile((Target-Of 'powershell.exe')).ShortPath
+    if ($shortTarget -like '*~*' -and $shortShell -like '*~*') {
         New-Lnk $allMenu '' 'Short Tool' $shortTarget
-        # Only a case if the shortcut still holds the short name after it was saved.
-        $back = $shell.CreateShortcut((Join-Path $allMenu 'Short Tool.lnk')).TargetPath
-        $script:ShortCase = ($back -like '*~*')
+        New-Lnk $allMenu '' 'Shell Tool' $shortShell
+        # Only a case if the shortcuts still hold the short names after they were saved.
+        $back1 = $shell.CreateShortcut((Join-Path $allMenu 'Short Tool.lnk')).TargetPath
+        $back2 = $shell.CreateShortcut((Join-Path $allMenu 'Shell Tool.lnk')).TargetPath
+        $script:ShortCase = ($back1 -like '*~*' -and $back2 -like '*~*')
     }
 } catch { }
 $menuDirs = "$allMenu;$userMenu"
@@ -456,8 +460,11 @@ try {
                    'open Advertised Tool', 'open Junction Tool') {
         Check-Model $main $g
     }
-    if ($script:ShortCase) { Check-Model $main 'open Short Tool' } else { Write-Host '  (no short 8.3 name on this volume: that case is skipped; the unit tests cover it)' }
-    foreach ($ranFile in 'outside-tool', 'logoff', 'python3', 'advertised', 'short-tool') {
+    if ($script:ShortCase) {
+        Check-Model $main 'open Shell Tool'     # POWERS~1.EXE: its long name is powershell.exe
+        Check-Open $main 'open Short Tool' 'Short Tool'     # a short path to a program in a known place: started by its long form
+    } else { Write-Host '  (no short 8.3 names on this volume: those cases are skipped; the unit tests cover them)' }
+    foreach ($ranFile in 'outside-tool', 'logoff', 'python3', 'advertised', 'powershell') {
         if (Test-Path (Join-Path $bins "$ranFile.ran")) { Fail "$ranFile.exe ran" }
     }
     if (Test-Path (Join-Path $linkReal 'junction-tool.ran')) { Fail 'the program behind the junction ran' } else { Pass 'nothing behind a junction, outside the places, called logoff or python3, or advertised ran' }
@@ -522,6 +529,9 @@ try {
     Write-Host 'the real host: a shortcut changed between the list and the start is refused'
     $cli = Join-Path $W 'menu-cli'
     foreach ($n in 'Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon') { New-Lnk $cli '' $n (Target-Of ($n.ToLower() + '.exe')) }
+    # One odd folder must not switch the menu off: an empty folder 12 levels deep is ignored ...
+    $deep = $cli; foreach ($n in 1..12) { $deep = Join-Path $deep "d$n" }
+    New-Item -ItemType Directory -Force $deep | Out-Null
     # A network path (a documentation address: nothing is there). It must not be listed, and listing must not wait on it.
     New-Lnk $cli '' 'Remote' '\\192.0.2.1\share\remote.exe'
     $r = Host-Cli $cli @('--start-apps')
@@ -531,21 +541,30 @@ try {
     if ($names -notcontains 'Remote') { Pass 'a shortcut to a network path is not listed' } else { Fail 'a network path was listed' }
     if ($r.Ms -lt 5000) { Pass "the listing did not wait on the unreachable network path ($($r.Ms) ms; the unit tests prove no file access precedes the path rules)" } else { Fail "the listing took $($r.Ms) ms: it may have waited on the network path" }
     function App-Of([string]$n) { $apps | Where-Object { $_.name -eq $n } | Select-Object -First 1 }
-    function Check-Start([string]$n, $a) { $r = Host-Cli $cli @('--start-check', [string]$a.name, [string]$a.key, [string]$a.target); if ($r.Rc -ne 0 -and $r.Out -ne 'StartChanged') { return 0 }; return $r.Rc }
+    # 'would start' only for exit 0 with the expected line; 'refused' only for exit 1 with exactly StartChanged (a crash, a timeout or any other output is neither).
+    function Start-Result($a) { Host-Cli $cli @('--start-check', [string]$a.name, [string]$a.key, [string]$a.target) }
+    function Would-Start($r) { $r.Rc -eq 0 -and $r.Out -like 'would start: *' }
+    function Refused($r) { $r.Rc -eq 1 -and $r.Out -eq 'StartChanged' }
     $a = App-Of 'Alpha'
-    if ((Check-Start 'Alpha' $a) -eq 0) { Pass 'unchanged: it would start' } else { Fail 'unchanged shortcut refused' }
-    if ((Check-Start 'Alpha' @{ name = 'Alpha'; key = 'ffffffffffffffff'; target = $a.target }) -ne 0) { Pass 'a forged key is refused' } else { Fail 'a forged key was accepted' }
-    if ((Check-Start 'Alpha' @{ name = 'Alpha'; key = $a.key; target = (Join-Path $bins 'beta.exe') }) -ne 0) { Pass 'a different program than listed is refused' } else { Fail 'a different program was accepted' }
+    if (Would-Start (Start-Result $a)) { Pass 'unchanged: it would start' } else { Fail 'unchanged shortcut refused' }
+    if (Refused (Start-Result @{ name = 'Alpha'; key = 'ffffffffffffffff'; target = $a.target })) { Pass 'a forged key is refused' } else { Fail 'a forged key was accepted' }
+    if (Refused (Start-Result @{ name = 'Alpha'; key = $a.key; target = (Join-Path $bins 'beta.exe') })) { Pass 'a different program than listed is refused' } else { Fail 'a different program was accepted' }
     $b = App-Of 'Beta';    New-Lnk $cli '' 'Beta' (Target-Of 'other.exe')
-    if ((Check-Start 'Beta' $b) -ne 0) { Pass 'retargeted after the list: refused' } else { Fail 'a retargeted shortcut was accepted' }
+    if (Refused (Start-Result $b)) { Pass 'retargeted after the list: refused' } else { Fail 'a retargeted shortcut was accepted' }
     $g = App-Of 'Gamma';   New-Lnk $cli '' 'Gamma' $g.target '--evil'
-    if ((Check-Start 'Gamma' $g) -ne 0) { Pass 'given arguments after the list: refused' } else { Fail 'a shortcut with arguments was accepted' }
+    if (Refused (Start-Result $g)) { Pass 'given arguments after the list: refused' } else { Fail 'a shortcut with arguments was accepted' }
     $d = App-Of 'Delta';   $lnk = Join-Path $cli 'Delta.lnk'; $bytes = [IO.File]::ReadAllBytes($lnk); $bytes[0x15] = $bytes[0x15] -bor 0x20; [IO.File]::WriteAllBytes($lnk, $bytes)
-    if ((Check-Start 'Delta' $d) -ne 0) { Pass 'made to run as administrator after the list: refused' } else { Fail 'a run-as-administrator shortcut was accepted' }
+    if (Refused (Start-Result $d)) { Pass 'made to run as administrator after the list: refused' } else { Fail 'a run-as-administrator shortcut was accepted' }
     $e = App-Of 'Epsilon'; New-Lnk $cli '' 'Epsilon' (Target-Of 'cmd.exe')
-    if ((Check-Start 'Epsilon' $e) -ne 0) { Pass 'retargeted to a command interpreter: refused' } else { Fail 'a shortcut to cmd was accepted' }
+    if (Refused (Start-Result $e)) { Pass 'retargeted to a command interpreter: refused' } else { Fail 'a shortcut to cmd was accepted' }
+    # ... while a shortcut that deep makes the whole menu give no rows (a duplicate could hide there).
+    New-Lnk $deep '' 'Deep Tool' (Target-Of 'deep-tool.exe')
+    $r = Host-Cli $cli @('--start-apps')
+    $apps2 = @(); try { $apps2 = @($r.Out | ConvertFrom-Json) } catch { }
+    if ($r.Rc -eq 0 -and $apps2.Count -eq 0) { Pass 'a shortcut deeper than the limit: the menu gives no rows' } else { Fail "a too deep shortcut: rc $($r.Rc), $($apps2.Count) rows" }
+    Remove-Item (Join-Path $cli 'd1') -Recurse -Force
     Remove-Item (Join-Path $cli 'Alpha.lnk') -Force
-    if ((Check-Start 'Alpha' $a) -ne 0) { Pass 'deleted after the list: refused' } else { Fail 'a deleted shortcut was accepted' }
+    if (Refused (Start-Result $a)) { Pass 'deleted after the list: refused' } else { Fail 'a deleted shortcut was accepted' }
 
     Write-Host 'cost: what the daemon logged for the exact opens'
     $us = @()
@@ -570,9 +589,10 @@ try {
             foreach ($proc in $s.Daemon, $s.Fake, $s.Stub) { Stop-Tree $proc }
         }
     }
-    Stop-Tree $script:Proxy
-    foreach ($p in @($script:Procs)) { Stop-Tree $p }
-    $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    # Cleanup never ends the run by itself (a failed cleanup is shown, not thrown): the checks above decide.
+    try { Stop-Tree $script:Proxy } catch { Write-Host "cleanup (proxy): $($_.Exception.Message)" }
+    foreach ($left in @($script:Procs.ToArray())) { try { Stop-Tree $left } catch { Write-Host "cleanup (process): $($_.Exception.Message)" } }
+    try { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { Write-Host "cleanup (com): $($_.Exception.Message)" }
     try { Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue } catch { }
 }
 # Nothing may have left the machine or started an agent.
