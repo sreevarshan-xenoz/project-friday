@@ -95,8 +95,11 @@ On Windows the tray answers battery, timers, the Wi-Fi, Bluetooth and sound
 settings pages and "what did I miss" itself, and under the same `instant-answers`
 switch (Settings, Features) the time, the date, arithmetic and percentages
 ("what's 15% of 80"). Numbers follow the computer's own decimal mark, on Linux too: with
-a dot, a dot is a decimal point and a comma only a thousands group (1,500); with a comma
-mark, a sum with a dot or a comma in a number goes to the model. The time follows the PC's 12 or 24 hour setting. Volume,
+a dot, a dot is a decimal point (also a leading one, `1 + .5`) and a comma only a thousands group (1,500;
+`0,500` is not one); with a comma mark, a sum with a dot or a comma in a number goes to the model. On Linux a
+language that is set but not installed, or anything other than C, POSIX or English, counts as an unknown mark, so
+such numbers go to the model too. A date written like a sum ("2026 - 11 - 22") goes to the model.
+If the settings file cannot be read, these instant answers are off and the model answers. The time follows the PC's 12 or 24 hour setting. Volume,
 media keys, brightness, reminders, unit conversions and notes still go the normal
 way there. The panic switch stops these answers too; private mode does not, since
 nothing is sent. Both platforms are tested against one list of phrases,

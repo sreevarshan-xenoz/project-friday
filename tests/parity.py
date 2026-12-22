@@ -55,8 +55,9 @@ surfaces = [
         "16/16, gating in CI",
         "`responsive.ps1`: 16/16, gating in CI; scenario 3 drives the tray's local-answer "
         "code (parse, gate, answer) through `friday-tray.exe --local` on its own folders, with "
-        "panic, the switch and the model call count checked; it does not drive the ask box (Win+Y "
-        "not cancelling a running ask is the unit test AskRunTests)",
+        "panic, the switch and the model call count checked; it does not drive the ask box. "
+        "AskRunTests test the one-owner rule (AskRun), not the real Win+Y wiring: that wiring "
+        "is only read and reviewed, and owed to the hardware pass",
     ),
     (
         "Baseline numbers (`tests/e2e/baseline.sh`)",
