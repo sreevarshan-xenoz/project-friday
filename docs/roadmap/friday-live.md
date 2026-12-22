@@ -620,7 +620,7 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 
 | Item | PR | Status | What is not covered yet |
 |---|---|---|---|
-| T1 + B0 | #1055 | merged: fake-model delays, `baseline.sh`, Linux numbers | Windows `baseline.ps1`: owed |
+| T1 + B0 | #1055 | merged: fake-model delays, `baseline.sh`, Linux numbers | Windows `baseline.ps1` (#1080): informational step in the Windows job, idle wakeups `unsupported` |
 | K1 ingress and writer survive lag | #1058 | merged | a Windows daemon-level run: owed |
 | K2 two bounded queues, `busy` | #1059 | merged | same |
 | K3 request ids, bounded inbox, cancel by id | #1062 | merged | same |
@@ -629,7 +629,7 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K6 final dispatch check, exact `dispatched`/`prevented` | #1067 | merged | same; only desktop, terminal, music and MCP calls are marked, other tools read `unknown` |
 | K7 no retry after a call may have acted | #1068 | merged | same; `AgentKernel` is off the daemon's path (TD-14) |
 | K9 honest outcomes, terminal exit status | #1069 | merged | the Windows terminal reports no exit status yet |
-| K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | `hotkeys.ps1` for K8: owed; a Windows terminal card is bound by its text only |
+| K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | the daemon-level K8 round trip runs on Windows in `ask.sh` (installed binaries); only the tray Run click is owed (hardware pass); a Windows terminal card is bound by its text only |
 | K11 results by id, only to the asker | #1071 | merged | a Windows run of the request-id and results-by-id checks: owed |
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
@@ -638,8 +638,8 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | R1 documents and checks | this branch | docs only | none |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
-targets table), the Windows twins (`baseline.ps1`, a Windows run of the K1-K7 and K11
-daemon-level checks, `hotkeys.ps1` for K8), the Windows terminal exit
+targets table), the Windows twins (a Windows run of the K1-K7 and K11
+daemon-level checks; the tray Run click for K8), the Windows terminal exit
 status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
 unit tests and the tray tests run.
 
