@@ -378,6 +378,25 @@ impl ShellState {
     }
 }
 
+/// A `goal.observed` (`effect`, `result`, `evidence`): the launch that ended `dispatched` was
+/// seen opening. Only a goal that completed as `dispatched` moves, and only to `verified`;
+/// anything else is left as it is.
+fn observed_effect(g: &mut GoalState, payload: &serde_json::Value) {
+    if g.outcome.as_deref() != Some("completed")
+        || g.effect.as_deref() != Some("dispatched")
+        || payload.get("effect").and_then(|v| v.as_str()) != Some("verified")
+    {
+        return;
+    }
+    g.effect = Some("verified".to_string());
+    if let Some(t) = payload.get("result").and_then(|v| v.as_str()) {
+        g.result = Some(t.to_string());
+    }
+    if let Some(e) = payload.get("evidence").and_then(|v| v.as_str()) {
+        g.evidence = Some(e.to_string());
+    }
+}
+
 /// Apply a bus event to a shell-state document (pure; unit-testable). This is
 /// the state-transition core the daemon drives from bus traffic. Recognised
 /// lifecycle topics:
@@ -618,6 +637,19 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {
                 state.last_goal = state.current.take();
+            }
+        }
+        // The window watch of a launch (I7) has seen more than the call going out: the goal of
+        // that id, in `last_goal` and `recent`, now says `verified`. Only `state.json` takes it.
+        "goal.observed" => {
+            let id = ev.payload.get("id").and_then(|v| v.as_str());
+            for g in state
+                .last_goal
+                .iter_mut()
+                .chain(state.recent.iter_mut())
+                .filter(|g| id.is_some() && Some(g.id.as_str()) == id)
+            {
+                observed_effect(g, &ev.payload);
             }
         }
         "goal.progress" => {
@@ -2397,5 +2429,94 @@ mod quiet_tests {
         std::fs::write(&flag, "").unwrap();
         assert!(flag.exists());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn begin(id: &str) -> Event {
+        Event::new(
+            "goal.started",
+            "planner",
+            serde_json::json!({ "id": id, "goal": "open x" }),
+        )
+    }
+
+    fn observed(id: &str) -> Event {
+        Event::new(
+            "goal.observed",
+            "planner",
+            serde_json::json!({ "id": id, "effect": "verified", "result": "X opened.",
+                "evidence": "checked: a new window of X opened" }),
+        )
+    }
+
+    /// I7: `goal.observed` for a launch that ended `dispatched` moves that goal (in `last_goal`
+    /// and `recent`) to `verified`, touches no other id, and is no goal of its own.
+    #[test]
+    fn an_observed_launch_moves_only_that_goal() {
+        let ends = |id: &str, effect: &str| {
+            Event::new(
+                "goal.completed",
+                "planner",
+                serde_json::json!({ "id": id, "goal": "open x", "result": "Requested the launch of X.",
+                    "effect": effect }),
+            )
+        };
+        let mut st = ShellState::starting("tok".into());
+        for id in ["r1", "r2"] {
+            st = apply_event(st, &begin(id));
+            st = apply_event(st, &ends(id, "dispatched"));
+        }
+        // r1 is in `recent` only now; r2 is `last_goal`.
+        st = apply_event(st, &observed("r1"));
+        let r1 = st.recent.iter().find(|r| r.id == "r1").unwrap();
+        assert_eq!(r1.effect.as_deref(), Some("verified"));
+        assert_eq!(r1.result.as_deref(), Some("X opened."));
+        assert_eq!(
+            r1.evidence.as_deref(),
+            Some("checked: a new window of X opened")
+        );
+        let last = st.last_goal.as_ref().unwrap();
+        assert_eq!(
+            (last.id.as_str(), last.effect.as_deref()),
+            ("r2", Some("dispatched"))
+        );
+        // The goal in `last_goal` takes it too, and no goal is started or ended by it.
+        st = apply_event(st, &observed("r2"));
+        assert_eq!(
+            st.last_goal.as_ref().unwrap().effect.as_deref(),
+            Some("verified")
+        );
+        assert!(st.current.is_none());
+        // An id nobody knows (evicted, cancelled, older) changes nothing.
+        let before = serde_json::to_string(&st).unwrap();
+        st = apply_event(st, &observed("r9"));
+        assert_eq!(serde_json::to_string(&st).unwrap(), before);
+    }
+
+    /// I7: only a goal that completed as `dispatched` can be moved; a failed or cancelled one,
+    /// or one that acted on nothing, is never upgraded.
+    #[test]
+    fn an_observed_launch_never_upgrades_what_was_not_a_dispatched_launch() {
+        for (kind, effect) in [
+            ("goal.failed", Some("failed")),
+            ("goal.cancelled", None),
+            ("goal.completed", None),
+            ("goal.completed", Some("partial")),
+            ("goal.completed", Some("verified")),
+        ] {
+            let mut payload =
+                serde_json::json!({ "id": "r1", "goal": "g", "error": "e", "result": "r" });
+            if let Some(e) = effect {
+                payload["effect"] = serde_json::json!(e);
+            }
+            let mut st = apply_event(ShellState::starting("tok".into()), &begin("r1"));
+            st = apply_event(st, &Event::new(kind, "planner", payload));
+            let before = serde_json::to_string(&st).unwrap();
+            st = apply_event(st, &observed("r1"));
+            assert_eq!(
+                serde_json::to_string(&st).unwrap(),
+                before,
+                "{kind} {effect:?}"
+            );
+        }
     }
 }

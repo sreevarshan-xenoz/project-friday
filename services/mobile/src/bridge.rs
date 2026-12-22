@@ -97,6 +97,11 @@ const ANSWER_FIELDS: [&str; 10] = [
 /// (`_except`). An ask nobody on this socket sent (voice, a standing task) and every other
 /// event go to all, as before.
 pub fn route(origins: &mut Origins, ev: &Event) -> Vec<ServerMessage> {
+    // `goal.observed` (what a launch was later seen to do) only updates `state.json`: no phone or
+    // socket client is told it, so an old client never sees it and no other session sees its text.
+    if ev.kind == "goal.observed" {
+        return Vec::new();
+    }
     let mut msg = translate(ev);
     let id = ev.payload.get("id").and_then(|v| v.as_str());
     if ev.kind == "plan.goal" {
@@ -314,6 +319,33 @@ mod tests {
         assert_eq!(payload_of(&b[0])["_to"], "sess-b");
         assert_eq!(payload_of(&a[0])["_to"], "sess-a");
         assert_eq!(payload_of(&a[0])["result"], "A's answer");
+    }
+
+    /// I7: what a launch was later seen to do (`goal.observed`) reaches `state.json` only. No
+    /// session is sent it, neither the asker's nor another's, before or after the ask ended, so
+    /// no client gets a second message and nobody else sees its text (K11).
+    #[test]
+    fn what_a_launch_was_seen_to_do_is_sent_to_no_session() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        asked_by(&mut origins, "r2", "sess-b");
+        let observed = |id: &str| {
+            ev(
+                "goal.observed",
+                serde_json::json!({ "id": id, "effect": "verified", "result": "Foot opened." }),
+            )
+        };
+        // While the ask is running, and after its end forgot the sender.
+        assert!(route(&mut origins, &observed("r1")).is_empty());
+        let done = ev(
+            "goal.completed",
+            serde_json::json!({ "id": "r1", "goal": "open foot", "result": "Requested." }),
+        );
+        let sent = route(&mut origins, &done);
+        assert_eq!(sent.len(), 2, "the end itself is told as ever");
+        assert!(route(&mut origins, &observed("r1")).is_empty());
+        assert!(route(&mut origins, &observed("r2")).is_empty());
+        assert!(route(&mut origins, &observed("unknown")).is_empty());
     }
 
     /// The bridge keeps a bounded number of senders, and drops one when its ask ends.

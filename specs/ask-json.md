@@ -32,7 +32,7 @@ to stderr. Stdout stays empty only on a usage error (exit 2).
 | `served_by` | no | which model answered (`provider`, `model`, `ms`) |
 | `used` | no | what FRIDAY drew on beyond the question (labels) |
 | `masked` | no | how many key-like secrets were masked before sending |
-| `effect` | no | what the action did, as observed: `dispatched` (requested; nothing checked the result), `verified` (a check passed), `partial`, `failed` or `unknown`; absent when the ask acted on nothing (see `events.md`, "What the action did") |
+| `effect` | no | what the action did, as observed: `dispatched` (requested; nothing checked the result), `verified` (a check passed, or a launch later seen opening in Hyprland's window events: `friday-ctl result <id>` shows it once seen), `partial`, `failed` or `unknown`; absent when the ask acted on nothing (see `events.md`, "What the action did") |
 | `cancel` | no | for an ask that was cancelled: what became of its work (`prevented`, `dispatched`, `terminating`, `unknown`; see `events.md`) |
 | `local` | no | `true` when a tool answered by itself and no model was asked (a music command in riff, an exact-label click) |
 
