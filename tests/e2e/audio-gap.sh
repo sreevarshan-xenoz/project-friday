@@ -472,6 +472,10 @@ panic_stops_the_plain_recorder() {
   else no "panic and the plain recorder: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")] card=[$(tail -1 "$HOME/card")]"; fi
 }
 
+# This one measures how soon the recorder is up after a press, so it runs alone: beside the
+# others it measured how busy the machine was.
+scenario hold-clean hold_clean
+for p in "${PIDS[@]}"; do wait "$p" || true; done
 scenario wake-clean wake_clean
 scenario wake-stalled wake_stalled
 scenario question-clean question_clean
@@ -481,7 +485,6 @@ scenario answer-stalled answer_stalled
 scenario barge-clean barge_clean
 scenario barge-stalled barge_stalled
 scenario captions captions
-scenario hold-clean hold_clean
 scenario hold-short-stall hold_short_stall
 scenario hold-slow-start hold_slow_start
 scenario hold-overlap hold_overlap
