@@ -190,6 +190,14 @@ struct FastStep {
     hit: crate::label_fast_path::Hit,
 }
 
+/// What the exact open chose: the `launch` the model would have given, what to
+/// tell the person once it went out, and the name of the row for a failure.
+struct OpenStep {
+    reply: String,
+    said: String,
+    name: String,
+}
+
 pub struct DesktopControlTool {
     model: Arc<dyn LlmStrategyClient>,
     adapter: Arc<dyn ActionAdapter>,
@@ -534,6 +542,52 @@ impl DesktopControlTool {
             return crate::features::on_in_dir(dir, crate::label_fast_path::FEATURE);
         }
         crate::features::on(crate::label_fast_path::FEATURE)
+    }
+
+    /// The exact open's pre-step (switch `find-launch`; Linux only: Windows is I2): an ask
+    /// that is exactly "open X", "launch X" or "switch to X" and names ONE installed app
+    /// (or, for a switch, one open window of the app) is the `launch` of that row, with
+    /// no model. None, two or more, or a partial name is `None`, and the loop asks the
+    /// model as always: it never guesses and never picks. It only chooses: the step then
+    /// goes through every gate of the loop (private mode, the confirmation level, the
+    /// final dispatch check), the entry is read again from disk right before it starts,
+    /// and what it reports is a launch that was requested (K9).
+    async fn open_step(&self, goal: &str) -> Option<OpenStep> {
+        use crate::find_launch as fl;
+        if !self.find_launch_on() {
+            return None;
+        }
+        let ask = fl::parse_open(goal)?;
+        let ctx = self.find_ctx();
+        // Linux reads desktop entries; the Windows host does not (no model-free open there).
+        ctx.app_dirs.as_ref()?;
+        let started = std::time::Instant::now();
+        let (row, said) = match ask {
+            fl::OpenAsk::Open(names) => {
+                let ctx = ctx.clone();
+                let row = tokio::task::spawn_blocking(move || fl::exact_app(&ctx, &names))
+                    .await
+                    .ok()??;
+                let said = format!("Requested the launch of {}.", row.label);
+                (row, said)
+            }
+            fl::OpenAsk::Switch(names) => {
+                let guarded = Guarded { tool: self };
+                let adapter: &dyn ActionAdapter = &guarded;
+                let row = fl::exact_window(adapter, &ctx, &names).await?;
+                let said = format!("Requested a switch to {}.", row.label);
+                (row, said)
+            }
+        };
+        tracing::info!(
+            "exact open: one row, found in {} us, the model is not asked",
+            started.elapsed().as_micros()
+        );
+        Some(OpenStep {
+            reply: json!({"action": "launch", "params": {"key": row.key}}).to_string(),
+            said,
+            name: row.label,
+        })
     }
 
     /// The exact-label fast path's pre-step (`docs/roadmap/exact-label-fast-path.md`):
@@ -1563,8 +1617,15 @@ impl DesktopControlTool {
         let mut driving: Option<DrivingMark> = None;
         let mut failed: Vec<String> = Vec::new();
         let mut last_failure = String::new();
-        // A short click command naming one control is the first step, with no model.
-        let mut fast = self.fast_step(&goal).await;
+        // "open X" naming one installed app is the first step, with no model; else a
+        // short click command naming one control is.
+        let mut open = self.open_step(&goal).await;
+        let open_said = open.as_ref().map(|o| (o.said.clone(), o.name.clone()));
+        let mut fast = if open.is_some() {
+            None
+        } else {
+            self.fast_step(&goal).await
+        };
         // Why the fast step's click did not go through, in a sentence for the
         // person: told as it is when no model can take it from there.
         let mut fast_failure: Option<String> = None;
@@ -1591,8 +1652,13 @@ impl DesktopControlTool {
                 }
             };
             let fast_hit = fast.as_ref().map(|f| f.hit.clone());
+            // Set only on the turn the exact open's own step is the one that runs.
+            let mut open_run: Option<(String, String)> = None;
             let (reply, planned) = if let Some(f) = fast.take() {
                 (f.reply, guard.as_ref().map(|_| f.planned))
+            } else if let Some(o) = open.take() {
+                open_run = open_said.clone();
+                (o.reply, None)
             } else {
                 tokio::select! {
                     _ = self.cancelled() => return ToolResult::error(stopped_message(&steps)),
@@ -1979,6 +2045,19 @@ impl DesktopControlTool {
             if let (Some(hit), true) = (&fast_hit, ok) {
                 self.gate.lock().unwrap().local_answer = true;
                 return ToolResult::success(crate::label_fast_path::said(hit));
+            }
+            // An exact open is one launch: the sentence is the answer, and a failure
+            // is told as it is (no model is asked to try again).
+            if let Some((said, name)) = &open_run {
+                if ok {
+                    self.gate.lock().unwrap().local_answer = true;
+                    return ToolResult::success(said.clone());
+                }
+                let (reason, _) = crate::show_me::clean(&out);
+                return ToolResult::error(format!(
+                    "I couldn't start {name}: {}.",
+                    reason.trim_end_matches('.')
+                ));
             }
             if !ok {
                 if let Some(h) = &fast_hit {
@@ -2371,7 +2450,7 @@ mod tests {
         ]);
         let stub = Arc::new(Stub::default());
         let t = tool(model.clone(), stub.clone(), Arc::default());
-        let r = run(&t, "open brave").await;
+        let r = run(&t, "launch brave for me").await;
         assert!(r.success, "{:?}", r.error);
         let launches = stub.calls().iter().filter(|c| c.contains("brave")).count();
         assert_eq!(launches, 1, "{:?}", stub.calls());
@@ -2425,7 +2504,7 @@ mod tests {
         ]);
         let stub = Arc::new(Stub::default());
         let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
-        let r = run(&t, "open the brave browser").await;
+        let r = run(&t, "open the brave browser for me").await;
         assert!(r.success, "{:?}", r.error);
         let launches: Vec<String> = stub
             .calls()
@@ -5249,26 +5328,58 @@ mod tests {
         let base = std::env::temp_dir().join(format!("friday-fast-open-{}", uuid::Uuid::new_v4()));
         let menu = base.join("menu");
         std::fs::create_dir_all(&menu).unwrap();
-        // With a program called Settings: the model path (launch) goes first.
+        // With ONE program called Settings: it is launched with no model asked, and said as
+        // requested, not as opened (K9).
         std::fs::write(
             menu.join("settings.desktop"),
             "[Desktop Entry]\nType=Application\nName=Settings\nExec=settings\n",
         )
         .unwrap();
-        let model = Script::new(&[r#"{"done":"Launched."}"#]);
+        let model = Script::new(&[]);
         let ui = all_buttons();
         let screens = screens_of(vec![window(&[("Button", "Settings")])]);
-        let mut t = guarded(
+        let stub = Arc::new(Stub::default());
+        let mut t = DesktopControlTool::new(
             model.clone(),
-            ui.clone(),
-            screens.clone(),
+            DesktopAdapter::with_exec(stub.clone()),
             Arc::default(),
             Arc::default(),
-        );
+            None,
+            Some(ui.clone()),
+        )
+        .with_stale_guard(Some(screens.clone()));
         t.find_dirs = Some(vec![menu.clone()]);
         let r = run(&t, "open Settings").await;
-        assert!(r.output.starts_with("Done: Launched."), "{}", r.output);
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, "Requested the launch of Settings.");
+        assert!(model.prompts.lock().unwrap().is_empty(), "no model call");
         assert!(ui.ran().is_empty(), "the control was not pressed");
+        assert!(
+            stub.calls().contains(&"gtk-launch -- settings".to_string()),
+            "{:?}",
+            stub.calls()
+        );
+        // Two programs with the name: nothing is chosen here, the model decides.
+        std::fs::write(
+            menu.join("settings-two.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Settings\nExec=settings-two\n",
+        )
+        .unwrap();
+        let model = Script::new(&[r#"{"done":"Which one?"}"#]);
+        let stub = Arc::new(Stub::default());
+        let mut t = DesktopControlTool::new(
+            model.clone(),
+            DesktopAdapter::with_exec(stub.clone()),
+            Arc::default(),
+            Arc::default(),
+            None,
+            Some(all_buttons()),
+        )
+        .with_stale_guard(Some(screens.clone()));
+        t.find_dirs = Some(vec![menu.clone()]);
+        let r = run(&t, "open Settings").await;
+        assert!(r.output.starts_with("Done: Which one?"), "{}", r.output);
+        assert!(!stub.calls().iter().any(|c| c.starts_with("gtk-launch")));
         // With none: the control is the thing to open.
         let empty = base.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
@@ -5291,6 +5402,69 @@ mod tests {
             r.error,
             r.output
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An exact open is gated like any other step: cancelled before it goes, or where every
+    /// step asks, nothing is started.
+    #[tokio::test]
+    async fn an_exact_open_that_is_stopped_or_asks_launches_nothing() {
+        let base = std::env::temp_dir().join(format!("friday-open-gate-{}", uuid::Uuid::new_v4()));
+        let menu = base.join("menu");
+        std::fs::create_dir_all(&menu).unwrap();
+        std::fs::write(
+            menu.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox\n",
+        )
+        .unwrap();
+        let build = |stub: Arc<Stub>| {
+            let mut t = DesktopControlTool::new(
+                Script::new(&[]),
+                DesktopAdapter::with_exec(stub),
+                Arc::default(),
+                Arc::default(),
+                None,
+                None,
+            );
+            t.find_dirs = Some(vec![menu.clone()]);
+            t
+        };
+        let launched = |stub: &Stub| stub.calls().iter().any(|c| c.starts_with("gtk-launch"));
+        // Cancelled before the step goes out.
+        let stub = Arc::new(Stub::default());
+        let t = build(stub.clone());
+        t.abort.store(true, Ordering::SeqCst);
+        let r = run(&t, "open Firefox").await;
+        assert!(!r.success, "{:?}", r.output);
+        assert!(!launched(&stub), "{:?}", stub.calls());
+        // Where every step asks: it asks, and nothing is started until the yes.
+        let stub = Arc::new(Stub::default());
+        let mut t = build(stub.clone());
+        t.ask_all = true;
+        let r = run(&t, "open Firefox").await;
+        assert!(!r.success, "{:?}", r.output);
+        assert!(!launched(&stub), "{:?}", stub.calls());
+        assert!(t.gate.lock().unwrap().pending.is_some(), "it did not ask");
+        // The same ask, nothing in the way: started.
+        let stub = Arc::new(Stub::default());
+        let t = build(stub.clone());
+        let r = run(&t, "open Firefox").await;
+        assert!(r.success && launched(&stub), "{:?}", r.error);
+        // `can you open firefox?` is a request; `open firefox?` is a question for the model.
+        let stub = Arc::new(Stub::default());
+        let t = build(stub.clone());
+        let r = run(&t, "can you open firefox?").await;
+        assert!(r.success && launched(&stub), "{:?}", r.error);
+        let stub = Arc::new(Stub::default());
+        let mut t = build(stub.clone());
+        t.model = Script::new(&[r#"{"done":"It is a program."}"#]);
+        let r = run(&t, "open firefox?").await;
+        assert!(
+            r.output.starts_with("Done: It is a program."),
+            "{}",
+            r.output
+        );
+        assert!(!launched(&stub));
         let _ = std::fs::remove_dir_all(&base);
     }
 

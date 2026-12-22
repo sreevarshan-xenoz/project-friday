@@ -3,20 +3,23 @@
 //! guessing a program name. See `docs/roadmap/find-launch.md`.
 //!
 //! `find` returns at most [`MAX_ROWS`] rows `{label, trail, kind, key}`, best
-//! first. `launch` takes a key exactly as `find` gave it, builds the index
-//! again and acts only if that key is in it: a typed program name is not a
+//! first. `launch` takes a key exactly as `find` gave it, reads that one entry
+//! again from disk and acts only if it is still a row: a typed program name is not a
 //! key, and a row that removes, shuts down, locks, installs or runs as root is
 //! never a row, so nothing here can reach it. An app starts through the
 //! desktop adapter's `launch_app` and a window through its `focus_window`:
 //! there is no other way to start a process in this file.
 //!
-//! The index is built on each call (no process, no timer). It is generic over
+//! The app list is kept between calls ([`apps_cached`]: no process, no timer; a
+//! file added, removed or changed is seen on the next call), and an app is
+//! read again right before it starts. It is generic over
 //! the desktop adapter (apps from the host's `find_app` on Windows, windows
 //! from `windows` with `ids: true`), so it has no platform code but the
 //! choice of where apps come from.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use friday_actions::{ActionAdapter, ActionRequest};
 use serde::Serialize;
@@ -609,40 +612,53 @@ pub fn rank(cands: Vec<Cand>, query: &str, usage: &Usage) -> Vec<Row> {
 pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
     friday_actions::adapters::apps::entries(dirs)
         .into_iter()
-        .filter(|e| {
-            is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
-                && exec_is_safe(&e.exec)
-                && try_exec_present(&e.try_exec)
-                && launchable_id(&e.id)
-        })
-        .map(|e| {
-            let kind_of = if e.generic.is_empty() {
-                e.categories
-                    .split(';')
-                    .find(|c| !c.is_empty() && !matches!(*c, "GTK" | "Qt" | "GNOME" | "KDE"))
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                e.generic.clone()
-            };
-            Cand {
-                row: Row {
-                    key: format!("app:{}", e.id),
-                    label: clean(&e.name, 100),
-                    trail: if kind_of.trim().is_empty() {
-                        "Applications".into()
-                    } else {
-                        clean(&format!("Applications > {kind_of}"), 80)
-                    },
-                    kind: "app".into(),
-                },
-                names: vec![e.name, e.id],
-                extra: format!("{} {} {}", e.generic, e.keywords, e.categories),
-                window: false,
-                hosted: false,
-            }
-        })
+        .filter_map(app_cand)
         .collect()
+}
+
+/// The row for one desktop entry, or `None` when it is not one (see [`apps_from_dirs`]).
+fn app_cand(e: friday_actions::adapters::apps::Entry) -> Option<Cand> {
+    if e.hidden
+        || !(is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
+            && exec_is_safe(&e.exec)
+            && try_exec_present(&e.try_exec)
+            && launchable_id(&e.id))
+    {
+        return None;
+    }
+    let kind_of = if e.generic.is_empty() {
+        e.categories
+            .split(';')
+            .find(|c| !c.is_empty() && !matches!(*c, "GTK" | "Qt" | "GNOME" | "KDE"))
+            .unwrap_or("")
+            .to_string()
+    } else {
+        e.generic.clone()
+    };
+    Some(Cand {
+        row: Row {
+            key: format!("app:{}", e.id),
+            label: clean(&e.name, 100),
+            trail: if kind_of.trim().is_empty() {
+                "Applications".into()
+            } else {
+                clean(&format!("Applications > {kind_of}"), 80)
+            },
+            kind: "app".into(),
+        },
+        names: vec![e.name, e.id],
+        extra: format!("{} {} {}", e.generic, e.keywords, e.categories),
+        window: false,
+        hosted: false,
+    })
+}
+
+/// The row for the app `id` as its file reads NOW (the first folder that has it), or
+/// `None` when it is gone, hidden, no longer safe or its `TryExec` program is missing.
+/// Read right before a launch, so nothing a cached list remembers can start an app that
+/// was removed or changed since.
+fn fresh_app(dirs: &[PathBuf], id: &str) -> Option<Cand> {
+    app_cand(friday_actions::adapters::apps::entry(dirs, id)?)
 }
 
 /// An id the launcher would accept as it is (the adapter's rule: ASCII letters,
@@ -668,6 +684,311 @@ fn try_exec_present(try_exec: &str) -> bool {
         return path.is_file();
     }
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(t).is_file()))
+}
+
+/// What the cache remembers of a folder: each `.desktop` file's name, modification time
+/// and size.
+type FolderStamp = Vec<(
+    PathBuf,
+    Vec<(std::ffi::OsString, Option<std::time::SystemTime>, u64)>,
+)>;
+
+/// How long after its newest change a folder is still read again on every call: two
+/// changes inside one timestamp tick cannot then be missed (the rule
+/// [`env_file_private_cached`] keeps for its file).
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn stamp_of(dirs: &[PathBuf]) -> (FolderStamp, Option<std::time::SystemTime>) {
+    #[cfg(test)]
+    if let Some(first) = dirs.first() {
+        *tests::STAMPS
+            .lock()
+            .unwrap()
+            .entry(first.clone())
+            .or_insert(0) += 1;
+    }
+    let mut newest: Option<std::time::SystemTime> = None;
+    let stamp = dirs
+        .iter()
+        .map(|dir| {
+            if let Ok(t) = std::fs::metadata(dir).and_then(|m| m.modified()) {
+                newest = newest.max(Some(t));
+            }
+            let mut files: Vec<_> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "desktop"))
+                .map(|e| {
+                    // Through a symlink (Flatpak and Nix entries are links): the file's own
+                    // time and size, not the link's.
+                    let meta = std::fs::metadata(e.path()).ok();
+                    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+                    newest = newest.max(mtime);
+                    (e.file_name(), mtime, meta.map_or(0, |m| m.len()))
+                })
+                .collect();
+            files.sort();
+            (dir.clone(), files)
+        })
+        .collect();
+    (stamp, newest)
+}
+
+/// The apps in `dirs`, read once and kept: the next call gets the same list until a file
+/// in a folder is added, removed or changed (name, modification time or size of each
+/// `.desktop` file: a `stat` each, no parsing), and never while the newest change is
+/// under [`SETTLE`] old. A program that disappears from `PATH` (a `TryExec`) is not seen
+/// here, so [`launch`] reads the entry again before it starts it. [`apps_from_dirs`] is
+/// the reading.
+pub fn apps_cached(dirs: &[PathBuf]) -> Arc<Vec<Cand>> {
+    type Index = HashMap<Vec<PathBuf>, (FolderStamp, Arc<Vec<Cand>>)>;
+    // One entry per list of folders (the daemon has one; a test has its own).
+    static INDEX: Mutex<Option<Index>> = Mutex::new(None);
+    let (stamp, newest) = stamp_of(dirs);
+    let settled = newest.is_none_or(|t| t.elapsed().is_ok_and(|age| age >= SETTLE));
+    if settled {
+        let slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, apps)) = slot.as_ref().and_then(|m| m.get(dirs)) {
+            if *seen == stamp {
+                return apps.clone();
+            }
+        }
+    }
+    // Read with no lock held: a miss reads every file.
+    let apps = Arc::new(apps_from_dirs(dirs));
+    if settled {
+        let mut slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        slot.get_or_insert_with(HashMap::new)
+            .insert(dirs.to_vec(), (stamp, apps.clone()));
+    }
+    apps
+}
+
+/// What "open X", "launch X" or "switch to X" names: the readings of X to try, most
+/// literal first ("Weather App" before "Weather").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenAsk {
+    /// "open X", "launch X": an installed app.
+    Open(Vec<String>),
+    /// "switch to X": an open window of the app.
+    Switch(Vec<String>),
+}
+
+/// The words in front of a command that change nothing.
+const OPEN_POLITE: [&str; 7] = [
+    "hey friday",
+    "friday",
+    "please",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+];
+
+/// `text` without `prefix` (any case, whole words), when it starts with it.
+fn open_strip<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = &text[prefix.len()..];
+    match rest.chars().next() {
+        None => Some(rest),
+        Some(c) if c.is_whitespace() || c == ',' => Some(rest.trim_start_matches([',', ' '])),
+        Some(_) => None,
+    }
+}
+
+/// `text` without `suffix` (any case), when it ends with it.
+fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = text.len().checked_sub(suffix.len())?;
+    (text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(suffix)).then(|| &text[..at])
+}
+
+/// The name in a short ask that is exactly "open X", "launch X" or "switch to X"
+/// (politeness, "the" and a trailing "app" taken off), else `None`. Anything longer
+/// or carrying an address, a path or a second sentence is not one (and a compound ask
+/// parses as a name no app has, so it launches nothing).
+///
+/// A trailing "?" makes it a question, which is answered, not done: "open firefox?" is
+/// `None`. "can you open firefox?" (also could, would, will you) is a polite request, so
+/// it is an open ask like "please open firefox". Mismatched quotes ("firefox') are not
+/// quotes.
+pub fn parse_open(goal: &str) -> Option<OpenAsk> {
+    let text = friday_goal_execution::planning::goal_segment(goal).trim();
+    if text.is_empty() || text.chars().count() > 80 || text.contains(['\n', '\r']) {
+        return None;
+    }
+    let question = text.trim_end_matches(['.', '!', ' ']).ends_with('?');
+    let mut s = text.trim_end_matches(['.', '!', '?', ' ']);
+    let mut request = false;
+    'again: loop {
+        for p in OPEN_POLITE {
+            if let Some(r) = open_strip(s, p) {
+                request |= matches!(p, "can you" | "could you" | "would you" | "will you");
+                s = r;
+                continue 'again;
+            }
+        }
+        break;
+    }
+    if question && !request {
+        return None;
+    }
+    let s = strip_suffix_ci(s, ", please")
+        .or_else(|| strip_suffix_ci(s, " please"))
+        .unwrap_or(s)
+        .trim();
+    let (switch, rest) = if let Some(r) = open_strip(s, "switch to") {
+        (true, r)
+    } else {
+        (
+            false,
+            open_strip(s, "open").or_else(|| open_strip(s, "launch"))?,
+        )
+    };
+    let mut name = rest.trim();
+    if let Some(r) = open_strip(name, "the") {
+        name = r.trim();
+    }
+    for quote in ['"', '\''] {
+        if let Some(inner) = name.strip_prefix(quote).and_then(|n| n.strip_suffix(quote)) {
+            name = inner.trim();
+            break;
+        }
+    }
+    if name.is_empty()
+        || name.chars().count() > 40
+        || name.contains(['.', '/', '\\', ':', '@', '\n', '"', '\'', '?'])
+        || squash(name).is_empty()
+    {
+        return None;
+    }
+    let mut names = vec![name.to_string()];
+    for kind in [" app", " application"] {
+        if let Some(r) = strip_suffix_ci(name, kind).filter(|r| !r.trim().is_empty()) {
+            names.push(r.trim().to_string());
+            break;
+        }
+    }
+    Some(if switch {
+        OpenAsk::Switch(names)
+    } else {
+        OpenAsk::Open(names)
+    })
+}
+
+/// Which of `rows` the readings name: the first reading with a match decides, and it
+/// must be exactly one row. Two or more, or none under every reading, is `None`: a
+/// guess or a choice is never made here.
+fn one_of<'a, T>(
+    names: &[String],
+    rows: &'a [T],
+    keys: impl Fn(&T) -> Vec<String>,
+) -> Option<&'a T> {
+    for name in names {
+        let wanted = squash(name);
+        let mut hits = rows
+            .iter()
+            .filter(|r| keys(r).iter().any(|k| squash(k) == wanted));
+        match (hits.next(), hits.next()) {
+            (Some(one), None) => return Some(one),
+            (Some(_), Some(_)) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The one installed app whose name or id is exactly one of `names` (spelling, case and
+/// spacing ignored), or `None` for none and for two or more. Linux only (the Windows
+/// host searches by itself: I2).
+pub fn exact_app(ctx: &Ctx, names: &[String]) -> Option<Row> {
+    let all = apps_cached(ctx.app_dirs.as_deref()?);
+    one_of(names, &all, |c| c.names.clone()).map(|c| c.row.clone())
+}
+
+/// The one open window of the app called exactly one of `names`, or `None` for none and
+/// for two or more. Linux only, like [`exact_app`].
+pub async fn exact_window(adapter: &dyn ActionAdapter, ctx: &Ctx, names: &[String]) -> Option<Row> {
+    ctx.app_dirs.as_ref()?;
+    let all = open_windows(adapter, ctx.private).await;
+    one_of(names, &all, |c| vec![c.names[0].clone()]).map(|c| c.row.clone())
+}
+
+/// Whether the goal's own words are exactly "open X", "launch X" or "switch to X" for one
+/// installed app X in `ctx`'s folders.
+fn exact_open_in(ctx: &Ctx, goal: &str) -> bool {
+    match parse_open(goal) {
+        Some(OpenAsk::Open(n) | OpenAsk::Switch(n)) => exact_app(ctx, &n).is_some(),
+        None => false,
+    }
+}
+
+/// What was settled for an ask, kept for a few seconds under the folders and the goal's own
+/// words (`goal_segment`: the same text whether the ask is the raw goal or the goal with
+/// earlier turns and memory added after it, and never the context: a remembered "open X"
+/// cannot make a later ask match).
+type MemoKey = (Option<Vec<PathBuf>>, String);
+static MEMO: Mutex<Option<HashMap<MemoKey, (std::time::Instant, bool)>>> = Mutex::new(None);
+const MEMO_LIFE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn memo_key(ctx: &Ctx, goal: &str) -> MemoKey {
+    (
+        ctx.app_dirs.clone(),
+        friday_goal_execution::planning::goal_segment(goal).to_string(),
+    )
+}
+
+fn memo_get(key: &MemoKey) -> Option<bool> {
+    let slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref()?
+        .get(key)
+        .filter(|(at, _)| at.elapsed() < MEMO_LIFE)
+        .map(|(_, known)| *known)
+}
+
+/// [`exact_open_known`] for a given context. `fresh` reads the folders now and keeps the
+/// answer; otherwise a kept answer for the same words is used.
+fn known_in(ctx: &Ctx, goal: &str, fresh: bool) -> bool {
+    let key = memo_key(ctx, goal);
+    if !fresh {
+        if let Some(known) = memo_get(&key) {
+            return known;
+        }
+    }
+    let known = exact_open_in(ctx, goal);
+    let mut slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = slot.get_or_insert_with(HashMap::new);
+    // Asks come one at a time: a few words at once is plenty, and the old go.
+    kept.retain(|_, (at, _)| at.elapsed() < MEMO_LIFE);
+    kept.insert(key, (std::time::Instant::now(), known));
+    known
+}
+
+/// Whether the goal is exactly "open X", "launch X" or "switch to X" for one installed app
+/// X. Settled ONCE per ask, off the async threads, by [`resolve_exact_open`] before the
+/// first question about the ask is put to the planner; this answers the later ones (from
+/// code that cannot wait) from that, whether they hold the raw goal or the goal with
+/// context added. Cold (no ask settled it), it reads the folders itself. A later ask for the
+/// same words reads again; the open step always checks for itself.
+pub fn exact_open_known(goal: &str) -> bool {
+    known_in(&Ctx::system(false, None), goal, false)
+}
+
+/// Settles [`exact_open_known`] for an ask on a thread made for blocking work (the folders
+/// are read there, not on the async runtime). `fresh` reads again even if the same words
+/// were settled a moment ago (the start of an ask); otherwise a kept answer is used.
+/// Words that are not an open ask (the usual case) cost one parse and no thread.
+pub async fn resolve_exact_open(goal: &str, fresh: bool) -> bool {
+    if parse_open(goal).is_none() {
+        return false;
+    }
+    let goal = goal.to_string();
+    tokio::task::spawn_blocking(move || known_in(&Ctx::system(false, None), &goal, fresh))
+        .await
+        .unwrap_or(false)
 }
 
 /// The apps the Windows host found for a query (`find_app`'s `apps`: names).
@@ -1056,7 +1377,12 @@ async fn open_windows(adapter: &dyn ActionAdapter, private: bool) -> Vec<Cand> {
 
 async fn apps(adapter: &dyn ActionAdapter, ctx: &Ctx, query: &str) -> Vec<Cand> {
     match &ctx.app_dirs {
-        Some(dirs) => apps_from_dirs(dirs),
+        Some(dirs) => {
+            let dirs = dirs.clone();
+            tokio::task::spawn_blocking(move || apps_cached(&dirs).to_vec())
+                .await
+                .unwrap_or_default()
+        }
         None => call(adapter, "find_app", json!({ "query": query }))
             .await
             .map(|found| apps_from_host(&found))
@@ -1112,9 +1438,14 @@ pub async fn launch(
         }
         Key::App(id) => {
             let known = match &ctx.app_dirs {
-                Some(dirs) => apps_from_dirs(dirs)
-                    .iter()
-                    .any(|c| c.row.key == format!("app:{id}")),
+                // Read again now, not from the list: an entry edited, hidden or removed (or
+                // whose `TryExec` program went) since the list was read must not start.
+                Some(dirs) => {
+                    let (dirs, id) = (dirs.clone(), id.clone());
+                    tokio::task::spawn_blocking(move || fresh_app(&dirs, &id).is_some())
+                        .await
+                        .unwrap_or(false)
+                }
                 // The host's own search must still hold this exact name.
                 None => apps(adapter, ctx, &id)
                     .await
@@ -1142,6 +1473,11 @@ pub async fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many times each list of folders was stamped (a folder read), by its first folder.
+    pub(super) static STAMPS: Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+        Mutex::new(std::collections::BTreeMap::new());
+
     use async_trait::async_trait;
     use friday_actions::ActionResult;
     use std::sync::Mutex;
@@ -2529,5 +2865,332 @@ mod tests {
         let kept: Value =
             serde_json::from_str(&filter_find_app_in(&all, &out.to_string())).unwrap();
         assert_eq!(kept, json!({"apps": [{"id": "fine", "name": "Fine"}]}));
+    }
+
+    fn names(of: &[&str]) -> Vec<String> {
+        of.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_short_open_or_switch_is_an_open_ask() {
+        let open = |n: &[&str]| Some(OpenAsk::Open(names(n)));
+        for (goal, want) in [
+            ("open firefox", open(&["firefox"])),
+            ("launch Files", open(&["Files"])),
+            ("Open the Firefox app.", open(&["Firefox app", "Firefox"])),
+            ("open the weather APP", open(&["weather APP", "weather"])),
+            (
+                "please launch \"Brave Web Browser\"",
+                open(&["Brave Web Browser"]),
+            ),
+            ("hey friday, could you open Files please", open(&["Files"])),
+            ("Please open Files, PLEASE", open(&["Files"])),
+            // A polite request in the form of a question is still a request.
+            ("can you open firefox?", open(&["firefox"])),
+            ("would you please launch Files?", open(&["Files"])),
+            (
+                "switch to firefox",
+                Some(OpenAsk::Switch(names(&["firefox"]))),
+            ),
+        ] {
+            assert_eq!(parse_open(goal), want, "{goal}");
+        }
+        for goal in [
+            "open",
+            "open firefox?",
+            "launch firefox ?",
+            "hey friday, open firefox?",
+            "switch to firefox?",
+            "open example.com",
+            "open https://example.org",
+            "open ~/notes/todo.txt",
+            "open README.md",
+            "open \"firefox'",
+            "open 'firefox\"",
+            "what does open mean",
+            "close firefox",
+        ] {
+            assert_eq!(parse_open(goal), None, "{goal}");
+        }
+        // A compound ask parses as a name no app has: nothing matches, nothing launches.
+        let Some(OpenAsk::Open(n)) = parse_open("open firefox and play music") else {
+            panic!("a compound ask is a (long) name");
+        };
+        assert_eq!(n, names(&["firefox and play music"]));
+    }
+
+    #[test]
+    fn exact_app_names_one_row_and_never_picks() {
+        let dir = temp("exact");
+        for (file, name) in [
+            ("firefox.desktop", "Firefox"),
+            ("firefox-dev.desktop", "Firefox Developer Edition"),
+            ("notepad-a.desktop", "Notepad"),
+            ("notepad-b.desktop", "Notepad"),
+            ("brave-browser.desktop", "Brave Web Browser"),
+            ("brave-beta.desktop", "Brave Beta"),
+            ("weather.desktop", "Weather"),
+            ("weather-app.desktop", "Weather App"),
+        ] {
+            std::fs::write(dir.join(file), entry(name, "Test", "true")).unwrap();
+        }
+        let ctx = linux(&dir, None, false);
+        let key = |n: &[&str]| exact_app(&ctx, &names(n)).map(|r| r.key);
+        // One exact name, however it is spelled; an id counts as a name.
+        assert_eq!(key(&["firefox"]).as_deref(), Some("app:firefox"));
+        assert_eq!(key(&["FIRE FOX"]).as_deref(), Some("app:firefox"));
+        assert_eq!(
+            key(&["brave web browser"]).as_deref(),
+            Some("app:brave-browser")
+        );
+        assert_eq!(key(&["brave-beta"]).as_deref(), Some("app:brave-beta"));
+        // "weather app" is an app called that; "weather" is another: the literal reading wins.
+        assert_eq!(
+            key(&["weather app", "weather"]).as_deref(),
+            Some("app:weather-app")
+        );
+        assert_eq!(
+            key(&["no such app", "weather"]).as_deref(),
+            Some("app:weather")
+        );
+        // Two entries with one name, a part of a name, a prefix of several, nothing.
+        assert_eq!(key(&["notepad"]), None);
+        assert_eq!(key(&["notepad", "firefox"]), None);
+        assert_eq!(key(&["fire"]), None);
+        assert_eq!(key(&["brave"]), None);
+        assert_eq!(key(&["developer edition"]), None);
+        assert_eq!(key(&["nothing like this"]), None);
+    }
+
+    /// The Windows shape of a context (no desktop entries): nothing is chosen here, for an
+    /// app or for a window, whatever the host would list (I2 owns Windows).
+    #[tokio::test]
+    async fn without_desktop_entries_nothing_is_chosen() {
+        let ctx = Ctx {
+            app_dirs: None,
+            private: false,
+            state: None,
+        };
+        let desk =
+            Desk::new(json!([{"app": "firefox", "title": "one", "workspace": "1", "id": "0xaa1"}]));
+        assert_eq!(exact_app(&ctx, &names(&["firefox"])), None);
+        assert_eq!(exact_window(&desk, &ctx, &names(&["firefox"])).await, None);
+        assert!(desk.calls().is_empty(), "no window list was even asked for");
+        // With entries the same window is found, and a second window of the app is not picked.
+        let dir = temp("win");
+        let ctx = linux(&dir, None, false);
+        let one = exact_window(&desk, &ctx, &names(&["firefox"])).await;
+        assert_eq!(one.map(|r| r.key).as_deref(), Some("win:0xaa1"));
+        let two = Desk::new(json!([
+            {"app": "firefox", "title": "a", "workspace": "1", "id": "0xaa1"},
+            {"app": "firefox", "title": "b", "workspace": "2", "id": "0xaa2"}
+        ]));
+        assert_eq!(exact_window(&two, &ctx, &names(&["firefox"])).await, None);
+    }
+
+    /// Sets a file's (or folder's) modification time `hours` ago.
+    #[cfg(unix)]
+    fn age(path: &Path, hours: u64) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_app_list_is_kept_until_a_file_changes() {
+        let dir = temp("cache");
+        let one = dir.join("one.desktop");
+        std::fs::write(&one, entry("One", "Test", "true")).unwrap();
+        age(&one, 1);
+        age(&dir, 1);
+        let dirs = vec![dir.clone()];
+        let first = apps_cached(&dirs);
+        assert!(Arc::ptr_eq(&first, &apps_cached(&dirs)), "read again");
+        // An entry edited IN PLACE (here: hidden) is seen, though the folder did not change.
+        std::fs::write(
+            &one,
+            format!("{}Hidden=true\n", entry("One", "Test", "true")),
+        )
+        .unwrap();
+        age(&one, 1);
+        age(&dir, 1);
+        let second = apps_cached(&dirs);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(second.is_empty(), "a hidden app is not a row");
+        // A new entry is seen.
+        std::fs::write(dir.join("two.desktop"), entry("Two", "Test", "true")).unwrap();
+        assert_eq!(apps_cached(&dirs).len(), 1);
+    }
+
+    #[test]
+    fn a_change_just_made_is_never_missed() {
+        // Inside the settle time the list is read on every call: a second change in the same
+        // timestamp tick, with the same size, still shows.
+        let dir = temp("settle");
+        let one = dir.join("one.desktop");
+        std::fs::write(&one, entry("One", "Test", "true")).unwrap();
+        let dirs = vec![dir.clone()];
+        assert_eq!(apps_cached(&dirs)[0].row.label, "One");
+        let was = std::fs::metadata(&one).unwrap().modified().unwrap();
+        std::fs::write(&one, entry("Uno", "Test", "true")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&one)
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        assert_eq!(apps_cached(&dirs)[0].row.label, "Uno");
+    }
+
+    /// An app whose file was edited, hidden or whose `TryExec` program went is not started,
+    /// whatever a list read earlier says.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_reads_the_entry_again_before_it_starts_it() {
+        let dir = temp("fresh");
+        let tool = dir.join("the-program");
+        std::fs::write(&tool, "").unwrap();
+        let write = |name: &str, extra: &str, exec: &str| {
+            std::fs::write(
+                dir.join(format!("{name}.desktop")),
+                format!("{}{extra}", entry(name, "Test", exec)),
+            )
+            .unwrap();
+        };
+        write("edited", "", "true");
+        write("hid", "", "true");
+        write("gone", &format!("TryExec={}\n", tool.display()), "true");
+        for f in ["edited", "hid", "gone"] {
+            age(&dir.join(format!("{f}.desktop")), 1);
+        }
+        age(&dir, 1);
+        let ctx = linux(&dir, None, false);
+        let desk = Desk::new(json!([]));
+        // The list is read and settled, so it is the cached one that would be asked.
+        let all = apps_cached(ctx.app_dirs.as_ref().unwrap());
+        assert_eq!(all.len(), 3);
+        assert!(Arc::ptr_eq(
+            &all,
+            &apps_cached(ctx.app_dirs.as_ref().unwrap())
+        ));
+        // The program a TryExec names is removed: the folder, its files and the list do not change.
+        std::fs::remove_file(&tool).unwrap();
+        age(&dir, 1);
+        // Edited in place to something unsafe, and hidden in place.
+        write("edited", "", "sh -c 'rm -rf ~'");
+        write("hid", "Hidden=true\n", "true");
+        for f in ["edited", "hid"] {
+            let said = launch(&desk, &ctx, &format!("app:{f}"), false, 1).await;
+            assert!(said.is_err(), "{f} was started: {said:?}");
+        }
+        let said = launch(&desk, &ctx, "app:gone", false, 1).await;
+        assert!(
+            said.is_err(),
+            "an app whose TryExec program is gone was started"
+        );
+        assert!(desk.started().is_empty(), "{:?}", desk.started());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editing_a_symlinked_entry_in_place_refreshes_the_list() {
+        // Flatpak and Nix entries are links to a file elsewhere.
+        let (dir, elsewhere) = (temp("links"), temp("targets"));
+        let target = elsewhere.join("real.desktop");
+        std::fs::write(&target, entry("Linked", "Test", "true")).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("linked.desktop")).unwrap();
+        age(&target, 1);
+        age(&dir, 1);
+        let dirs = vec![dir.clone()];
+        let first = apps_cached(&dirs);
+        assert_eq!(first.len(), 1);
+        assert!(Arc::ptr_eq(&first, &apps_cached(&dirs)), "read again");
+        std::fs::write(
+            &target,
+            format!("{}Hidden=true\n", entry("Linked", "Test", "true")),
+        )
+        .unwrap();
+        age(&target, 1);
+        assert!(apps_cached(&dirs).is_empty(), "the link's target changed");
+    }
+
+    #[cfg(unix)]
+    fn stamps_of(dir: &Path) -> usize {
+        *STAMPS.lock().unwrap().get(dir).unwrap_or(&0)
+    }
+
+    /// The folder is read once for an ask, whether later questions about it hold the raw
+    /// goal or the goal with earlier turns and memory after it; a remembered "open X" in
+    /// that context never makes another ask match.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ask_reads_the_folder_once_with_or_without_earlier_turns() {
+        let dir = temp("once");
+        std::fs::write(
+            dir.join("firefox.desktop"),
+            entry("Firefox", "Test", "true"),
+        )
+        .unwrap();
+        age(&dir.join("firefox.desktop"), 1);
+        age(&dir, 1);
+        let ctx = linux(&dir, None, false);
+        let ctx2 = ctx.clone();
+        let goal = "open Firefox";
+        let composed =
+            format!("{goal}\n\n[session context]\nEarlier: open Firefox\n\n[memory]\nopen Firefox");
+        // Settled once, on the blocking pool (the planner's later questions only recall it).
+        let before = stamps_of(&dir);
+        let settled = tokio::task::spawn_blocking(move || known_in(&ctx2, "open Firefox", true))
+            .await
+            .unwrap();
+        assert!(settled);
+        for text in [goal, composed.as_str(), goal, composed.as_str()] {
+            assert!(known_in(&ctx, text, false), "{text}");
+        }
+        assert_eq!(stamps_of(&dir) - before, 1, "the folder was read again");
+        // Context that mentions an earlier "open Firefox" does not turn another ask into one.
+        let other =
+            "what time is it\n\n[session context]\nEarlier: open Firefox\n\n[memory]\nopen Firefox";
+        assert_eq!(parse_open(other), None);
+        assert!(!known_in(&ctx, other, false));
+        // An ask that is not an open ask costs no thread and no read.
+        let before = stamps_of(&dir);
+        assert!(!resolve_exact_open("what time is it", true).await);
+        assert_eq!(stamps_of(&dir), before);
+    }
+
+    /// Not a test: the per-ask cost of the app list with 300 entries (`cargo test -p
+    /// friday-mobile --lib measure_300 -- --ignored --nocapture`).
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn measure_300_entries() {
+        let dir = temp("measure");
+        for i in 0..300 {
+            let f = dir.join(format!("app-{i}.desktop"));
+            std::fs::write(&f, entry(&format!("App Number {i}"), "Test", "true")).unwrap();
+            age(&f, 1);
+        }
+        age(&dir, 1);
+        let ctx = linux(&dir, None, false);
+        let t = std::time::Instant::now();
+        let first = exact_app(&ctx, &names(&["app number 7"]));
+        eprintln!("first ask (reads 300 files): {:?}", t.elapsed());
+        assert!(first.is_some());
+        let runs = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            assert!(exact_app(&ctx, &names(&["app number 7"])).is_some());
+        }
+        eprintln!(
+            "later ask (300 stats, no parse): {:?} each",
+            t.elapsed() / runs
+        );
+        let t = std::time::Instant::now();
+        let _ = fresh_app(ctx.app_dirs.as_ref().unwrap(), "app-7");
+        eprintln!("re-read of the one entry before launch: {:?}", t.elapsed());
     }
 }

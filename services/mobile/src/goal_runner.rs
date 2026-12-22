@@ -4011,11 +4011,14 @@ impl GoalRunnerHandle {
 /// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
 /// and only while the switch is on and a desktop can be driven (`enabled`).
 /// The same for a plain music command, which riff does with the person's own
-/// words (`music_on`): no model sees them.
+/// words (`music_on`): no model sees them. And for "open X", "launch X" or "switch to X"
+/// when exactly one installed app is called X (`exact_open_on`, switch `find-launch`):
+/// the desktop tool starts it itself.
 struct LocalCommandFirst {
     model: LlmInvestigationStrategy,
     enabled: Box<dyn Fn() -> bool + Send + Sync>,
     music_on: Box<dyn Fn() -> bool + Send + Sync>,
+    exact_open_on: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 #[async_trait]
@@ -4027,8 +4030,25 @@ impl InvestigationStrategy for LocalCommandFirst {
         if friday_goal_execution::planning::routes_to_music_control(goal) && (self.music_on)() {
             return InvestigationPlan::default();
         }
+        // Already settled for this ask, when it came through `run_goal_inner` (no read here).
+        if (self.exact_open_on)() && crate::find_launch::resolve_exact_open(goal, false).await {
+            return InvestigationPlan::default();
+        }
         self.model.investigate(goal).await
     }
+}
+
+/// Whether the desktop tool may start an exact "open X" itself: switch `find-launch` on
+/// and a desktop to drive.
+fn exact_open_on() -> bool {
+    crate::features::on("find-launch") && crate::desktop_tool::enabled()
+}
+
+/// Whether `goal` is exactly "open X", "launch X" or "switch to X" for one installed app
+/// X and the desktop tool can start it itself: the planner sends it there (whatever
+/// "file" or "web" word the app's name holds) and the investigation model is left out.
+fn exact_open_goal(goal: &str) -> bool {
+    exact_open_on() && crate::find_launch::exact_open_known(goal)
 }
 
 impl GoalRunner {
@@ -4071,6 +4091,7 @@ impl GoalRunner {
 
     /// The model-backed investigation both daemon constructors use.
     fn model_investigation(fabric: &Arc<InferenceFabric>) -> InvestigationEngine {
+        friday_goal_execution::planning::set_exact_open(exact_open_goal);
         InvestigationEngine::new(Box::new(LocalCommandFirst {
             model: LlmInvestigationStrategy::new(Box::new(crate::model_jobs::for_job(
                 fabric, "ask",
@@ -4080,6 +4101,7 @@ impl GoalRunner {
                     && crate::desktop_tool::enabled()
             }),
             music_on: Box::new(|| crate::features::on(crate::music::SWITCH)),
+            exact_open_on: Box::new(exact_open_on),
         }))
     }
 
@@ -5083,6 +5105,12 @@ impl GoalRunner {
         // no web search, MCP tool, page read or lesson goes with it, so
         // nothing about it leaves this computer or is kept for a model later
         // ("play news" is a song, not a question about the news).
+        // Whether the ask is exactly "open X" for one installed app is settled here, once, on a
+        // thread for blocking work, before the planner is asked anything about the ask: every
+        // later question (raw or with context added) is answered from it.
+        if crate::features::on("find-launch") {
+            crate::find_launch::resolve_exact_open(&goal, true).await;
+        }
         let local_music = crate::features::on(crate::music::SWITCH)
             && friday_goal_execution::planning::routes_to_music_control(&goal);
         // "How is the weather in Chennai?" needs the web even unasked; never
@@ -5446,6 +5474,14 @@ impl GoalRunner {
             }
         }
 
+        // A tool that already gave the whole answer itself (an exact open, a named click) leaves
+        // nothing for a web search, an MCP tool or a page read to add: none is made, whatever
+        // words the ask holds ("open Weather" is an app, not a question about the weather).
+        // Read from the tool's own result, once.
+        let local_done = self.confirmation_gate.lock().unwrap().local_answer
+            && report.result.as_ref().is_some_and(|r| r.success);
+        let web = web && !local_done;
+
         // Tools from MCP servers the person switched on (`friday mcp on`): the
         // model picks one or none, the person confirms the exact call, and its
         // result is what the answer is written from. Never in private mode.
@@ -5453,6 +5489,7 @@ impl GoalRunner {
         let mut mcp_note: Option<String> = None;
         if token_limit_error.is_none()
             && !local_music
+            && !local_done
             && crate::features::on("mcp-tools")
             && !self.sends_nothing()
             && crate::mcp_servers::has_servers_on()
@@ -5603,10 +5640,13 @@ impl GoalRunner {
         // the person's browser instead (the browser tool). Private mode
         // reads nothing.
         let mut page_note: Option<String> = None;
-        let page_url =
-            (token_limit_error.is_none() && !local_music && !web && !opens_a_page(&goal))
-                .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
-                .flatten();
+        let page_url = (token_limit_error.is_none()
+            && !local_music
+            && !local_done
+            && !web
+            && !opens_a_page(&goal))
+        .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
+        .flatten();
         let page_asked = page_url.is_some();
         if let Some(url) = page_url {
             if self.sends_nothing() {
