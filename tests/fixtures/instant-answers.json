@@ -1050,6 +1050,146 @@
    "expect": {
     "action": "none"
    }
+  },
+  {
+   "phrase": "1,5 + 2,5",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1.000 + 500",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "10,5% of 200",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "12,34 + 1",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "0.500 + 1",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1,000 + 5",
+   "expect": {
+    "action": "calc",
+    "expr": "1000 + 5"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1,00,000 + 50,000",
+   "expect": {
+    "action": "calc",
+    "expr": "100000 + 50000"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1,000.5 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": "1000.5 + 1"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1.5 + 2.25",
+   "expect": {
+    "action": "calc",
+    "expr": "1.5 + 2.25"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1.2345 * 2",
+   "expect": {
+    "action": "calc",
+    "expr": "1.2345 * 2"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "-2 ^ 2",
+   "expect": {
+    "action": "calc",
+    "expr": "-2 ^ 2"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "+5 + 2",
+   "expect": {
+    "action": "calc",
+    "expr": "+5 + 2"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "what’s 20% of 50?",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": "1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1"
+   },
+   "switch": "instant-answers",
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the tray reads only phrases up to 80 characters; a longer one goes to the model"
+    }
+   }
+  },
+  {
+   "phrase": "timer 0 min",
+   "expect": {
+    "action": "timer",
+    "seconds": 0,
+    "label": "0 minutes"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the tray sets no timer of 0"
+    }
+   }
+  },
+  {
+   "phrase": "timer 25 hours",
+   "expect": {
+    "action": "timer",
+    "seconds": 90000,
+    "label": "25 hours"
+   },
+   "except": {
+    "windows": {
+     "expect": {
+      "action": "none"
+     },
+     "reason": "the tray sets no timer over 24 hours"
+    }
+   }
   }
  ]
 }
