@@ -2034,17 +2034,31 @@ async fn main() -> std::process::ExitCode {
                 }
             },
             Some("record") => match raw.get(2) {
-                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_record(
-                    path,
-                    raw.iter()
-                        .position(|a| a == "--max")
-                        .and_then(|i| raw.get(i + 1))
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(friday_mobile::listen::HOLD_MAX_SECS),
-                    !raw.iter().any(|a| a == "--no-gap-check"),
-                )),
+                Some(path) => {
+                    let max = match raw.iter().position(|a| a == "--max") {
+                        None => Some(friday_mobile::listen::HOLD_MAX_SECS),
+                        Some(i) => raw.get(i + 1).and_then(|s| s.parse().ok()),
+                    };
+                    match max {
+                        Some(max) => {
+                            std::process::ExitCode::from(friday_mobile::listen::run_record(
+                                path,
+                                max,
+                                !raw.iter().any(|a| a == "--no-gap-check"),
+                                raw.iter()
+                                    .position(|a| a == "--stop-flag")
+                                    .and_then(|i| raw.get(i + 1))
+                                    .map(String::as_str),
+                            ))
+                        }
+                        None => {
+                            eprintln!("friday-ctl: --max needs a number of seconds");
+                            std::process::ExitCode::from(2)
+                        }
+                    }
+                }
                 None => {
-                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check]");
+                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check] [--stop-flag <file>]");
                     std::process::ExitCode::from(2)
                 }
             },
@@ -2120,7 +2134,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | file <wav> | answer | barge | hear | prefilter | setup"
+                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | record <wav> | file <wav> | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }

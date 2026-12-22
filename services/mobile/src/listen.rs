@@ -63,7 +63,7 @@ impl Default for Gaps {
 /// What a spoiled piece makes FRIDAY say, in the way each path already talks.
 pub const MISSED: &str = "I missed part of that.";
 
-/// The exit code of `listen hold`, `answer`, `barge` and `file` when audio went
+/// The exit code of `listen hold`, `record`, `answer` and `barge` when audio went
 /// missing (2 is "usage" in `friday-ctl`; 3 to 5 mean no voice, no microphone, a tap).
 pub const EXIT_MISSED: u8 = 7;
 
@@ -90,18 +90,43 @@ impl Gaps {
         self.judge(to.saturating_sub((len / FRAME * FRAME) as u64), to)
     }
 
-    /// The same for everything given so far (a whole hold), without the
-    /// lookback: nothing came before it.
+    /// Everything of a hold, `0..to` samples, without the lookback: nothing
+    /// came before it.
     #[cfg(unix)]
-    fn hit_all(&self) -> bool {
-        let to = self.0.borrow().served * FRAME as u64;
+    fn judge_to(&self, to: u64) -> bool {
         self.judge_with(0, to, 0.0)
     }
 
-    /// The frames read to settle a verdict that the consumer never took.
+    /// Takes every frame that is already here (read ahead, or waiting in the
+    /// source, none waited for) into `out`, each one counted by the meter on
+    /// the way: what goes into a recording has passed the detector.
     #[cfg(unix)]
-    fn take_ahead(&self) -> Vec<i16> {
-        self.0.borrow_mut().ahead.drain(..).flatten().collect()
+    fn drain_into(&self, out: &mut Vec<i16>) {
+        let mut sh = self.0.borrow_mut();
+        let Shared {
+            src,
+            meter,
+            ahead,
+            served,
+        } = &mut *sh;
+        while let Some(f) = ahead.pop_front() {
+            out.extend(f);
+            *served += 1;
+        }
+        while let Pull::Frame(t, f) = src(Some(0.0)) {
+            meter.arrive(t, f.len());
+            out.extend(f);
+            *served += 1;
+        }
+    }
+
+    /// `n` more samples (less than a frame) arrived now.
+    #[cfg(unix)]
+    fn arrive_partial(&self, n: usize) {
+        self.0
+            .borrow_mut()
+            .meter
+            .arrive(friday_sensors::gap::clock_secs(), n);
     }
 
     fn judge(&self, from: u64, to: u64) -> bool {
@@ -1117,21 +1142,30 @@ extern "C" fn on_stop(_: libc::c_int) {
     }
 }
 
+/// The exit code of `listen record` when the key came up before a single
+/// frame came in: a tap, nothing is written (the same as `listen hold`'s).
+pub const EXIT_TAP: u8 = 5;
+
 /// Hold to talk on Linux: records the microphone (`pw-record` through a pipe,
 /// the same frames and the same lost-audio check as the wake and answer
-/// paths) until SIGUSR1 (the key was let go; SIGTERM, `friday panic`'s way, ends it
-/// at once with nothing kept) or `max` seconds, then writes
-/// the recording to `path` (a 16 kHz mono WAV, only you can read it). When
-/// audio went missing while it listened nothing is written but an empty
-/// `path` + [`MISSED_SUFFIX`]: what was heard is not what was said. The check
-/// starts at the first frame received, so a slow start of the recorder (a
-/// Bluetooth headset switching profile) is not a loss. A clean hold is
-/// answered at once; one whose lag is raised at the release waits up to half
-/// a second to tell a late read from a loss. `check` off (voice typing, which
-/// types what was heard in front of you) skips it. Exit 0 with the file, 7
-/// missed, 4 when `pw-record` could not be started or gave nothing.
+/// paths) until SIGUSR1 or the `stop_flag` file (the key was let go; the flag is
+/// looked for once the handler is in place, so a release at any moment is seen,
+/// before, during or after start-up; SIGTERM, `friday panic`'s way, ends it at
+/// once with nothing kept, and the recorder dies with it) or `max` seconds,
+/// then writes the recording to `path` (a 16 kHz mono WAV, only you can read
+/// it). Everything in the recording has passed the detector, and it is judged
+/// once, at the end. When audio went missing while it listened nothing is
+/// written but an empty `path` + [`MISSED_SUFFIX`]: what was heard is not what
+/// was said. The check starts at the first frame received, so a slow start of
+/// the recorder (a Bluetooth headset switching profile) is not a loss. A clean
+/// hold is answered at once; one whose lag is raised at the release waits up to
+/// half a second to tell a late read from a loss. `check` off (voice typing,
+/// which types what was heard in front of you, even when the recorder dies
+/// part way) skips it. Exit 0 with the file, 7 missed, 5 when no frame came
+/// before the release (a tap), 4 when `pw-record` could not be started or gave
+/// nothing.
 #[cfg(unix)]
-pub fn run_record(path: &str, max_secs: usize, check: bool) -> u8 {
+pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&str>) -> u8 {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: a two-int array for pipe2 to fill in.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -1141,6 +1175,11 @@ pub fn run_record(path: &str, max_secs: usize, check: bool) -> u8 {
     // SAFETY: a handler that only writes one byte (see `on_stop`).
     unsafe {
         libc::signal(libc::SIGUSR1, on_stop as *const () as libc::sighandler_t);
+    }
+    // A release before the handler was in place was ignored (the caller starts
+    // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
+    if stop_flag.is_some_and(|f| Path::new(f).exists()) {
+        return EXIT_TAP;
     }
     let mut cmd = recorder();
     cmd.arg("-");
@@ -1161,22 +1200,28 @@ pub fn run_record(path: &str, max_secs: usize, check: bool) -> u8 {
     let stopped = feed.borrow().stopped;
     if !stopped && samples.len() < max {
         // The recorder ended by itself: nothing at all is no microphone;
-        // otherwise it stopped under the person's voice.
+        // otherwise it stopped under the person's voice (voice typing types
+        // what was heard, as it always did).
         if samples.is_empty() {
             return 4;
         }
-        return missed_file(path);
-    }
-    // Judged first, while the pipe can still be read for the closing reads;
-    // then the last syllable before the key came up (what the check read on
-    // and what the pipe still holds).
-    if check && gaps.hit_all() {
-        return missed_file(path);
+        if check {
+            return missed_file(path);
+        }
     }
     if stopped {
-        samples.extend(gaps.take_ahead());
-        let tail = feed.borrow_mut().leftover();
+        // Whatever the pipe holds at the release is part of the hold, and is
+        // counted like the rest.
+        gaps.drain_into(&mut samples);
+        let tail = feed.borrow_mut().take_partial();
+        gaps.arrive_partial(tail.len());
         samples.extend(tail);
+    }
+    if samples.is_empty() {
+        return EXIT_TAP;
+    }
+    if check && gaps.judge_to(samples.len() as u64) {
+        return missed_file(path);
     }
     samples.truncate(max);
     let mut opts = std::fs::OpenOptions::new();
@@ -1196,12 +1241,15 @@ pub fn run_record(path: &str, max_secs: usize, check: bool) -> u8 {
 
 #[cfg(unix)]
 fn missed_file(path: &str) -> u8 {
-    let _ = std::fs::write(format!("{path}{MISSED_SUFFIX}"), b"");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let _ = opts.open(format!("{path}{MISSED_SUFFIX}"));
     EXIT_MISSED
 }
 
 #[cfg(not(unix))]
-pub fn run_record(_path: &str, _max_secs: usize, _check: bool) -> u8 {
+pub fn run_record(_path: &str, _max_secs: usize, _check: bool, _stop_flag: Option<&str>) -> u8 {
     4
 }
 
@@ -1639,6 +1687,15 @@ impl PipeFeed {
         mut cmd: std::process::Command,
         stop: Option<std::os::fd::RawFd>,
     ) -> std::io::Result<Self> {
+        // The recorder never outlives this process, however it ends (a TERM
+        // from `friday panic` gives no chance to clean up).
+        // SAFETY: prctl between fork and exec touches nothing but this child.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
         let mut child = cmd
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1701,12 +1758,17 @@ impl PipeFeed {
             if n == 0 {
                 return Pull::Nothing;
             }
+            // Data first: what is in the pipe when the stop comes is read (and
+            // counted) before the stop is acted on.
+            if fds[0].revents != 0 {
+                self.fill();
+                continue;
+            }
             if fds[1].revents != 0 {
                 self.stopped = true;
                 self.stop = None;
                 return Pull::Nothing;
             }
-            self.fill();
         }
     }
 
@@ -1725,22 +1787,9 @@ impl PipeFeed {
         }
     }
 
-    /// After a stop: whatever else the pipe already holds, as samples (the
-    /// last syllable before the key came up), without waiting for more.
-    fn leftover(&mut self) -> Vec<i16> {
-        use std::os::fd::AsRawFd;
-        while !self.ended {
-            let mut fd = libc::pollfd {
-                fd: self.out.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd, a count of one, no wait.
-            if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
-                break;
-            }
-            self.fill();
-        }
+    /// The bytes of a frame that never completed, as samples (called after
+    /// everything ready has been read).
+    fn take_partial(&mut self) -> Vec<i16> {
         std::mem::take(&mut self.buf)
             .chunks_exact(2)
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
@@ -3185,24 +3234,59 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
 
     #[cfg(unix)]
     #[test]
-    fn the_stop_is_seen_without_a_timer_and_the_tail_is_kept() {
+    fn the_stop_is_seen_without_a_timer_and_what_is_in_the_pipe_is_read_first() {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: a two-int array for pipe2 to fill in.
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // Four frames and 100 bytes are in the pipe, then the recorder waits.
         let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", "head -c 3300 /dev/zero; exec sleep 5"]);
+        cmd.args(["-c", "head -c 12900 /dev/zero; exec sleep 5"]);
         let mut f = PipeFeed::spawn(cmd, Some(fds[0])).unwrap();
         assert!(matches!(f.pull(None), Pull::Frame(..)));
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // The stop is asked while three more frames are ready: all three come
+        // out before the stop is seen.
         // SAFETY: one byte written to the open write end.
         unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) };
+        for k in 0..3 {
+            assert!(matches!(f.pull(None), Pull::Frame(..)), "frame {k}");
+        }
+        assert!(!f.stopped);
         assert!(matches!(f.pull(None), Pull::Nothing));
         assert!(f.stopped);
-        assert_eq!(f.leftover().len(), 50, "the 100 bytes after the frame");
+        assert_eq!(
+            f.take_partial().len(),
+            50,
+            "the 100 bytes of a frame to come"
+        );
         // SAFETY: closing the two ends made above.
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn everything_taken_at_the_release_is_counted_by_the_detector() {
+        // Three frames the reader has not taken, 0.4 s of audio lost before
+        // them: draining them at the release counts them, so the hold is a gap.
+        let frames = vec![tone(20); 6];
+        let (iter, gaps) = simulated(frames, Some((3, 0.4)));
+        let mut got: Vec<i16> = Vec::new();
+        for f in iter.take(3) {
+            got.extend(f);
+        }
+        gaps.drain_into(&mut got);
+        assert_eq!(got.len(), 6 * FRAME);
+        assert!(gaps.judge_to(got.len() as u64));
+        // The same without the loss is clean.
+        let (iter, gaps) = simulated(vec![tone(20); 6], None);
+        let mut got: Vec<i16> = Vec::new();
+        for f in iter.take(3) {
+            got.extend(f);
+        }
+        gaps.drain_into(&mut got);
+        assert!(!gaps.judge_to(got.len() as u64));
     }
 }
