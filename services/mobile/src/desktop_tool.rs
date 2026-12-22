@@ -2444,7 +2444,7 @@ mod tests {
         ]);
         let stub = Arc::new(Stub::default());
         let t = tool(model.clone(), stub.clone(), Arc::default());
-        let r = run(&t, "open brave").await;
+        let r = run(&t, "launch brave for me").await;
         assert!(r.success, "{:?}", r.error);
         let launches = stub.calls().iter().filter(|c| c.contains("brave")).count();
         assert_eq!(launches, 1, "{:?}", stub.calls());
@@ -2498,7 +2498,7 @@ mod tests {
         ]);
         let stub = Arc::new(Stub::default());
         let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
-        let r = run(&t, "open the brave browser").await;
+        let r = run(&t, "open the brave browser for me").await;
         assert!(r.success, "{:?}", r.error);
         let launches: Vec<String> = stub
             .calls()
@@ -5322,26 +5322,58 @@ mod tests {
         let base = std::env::temp_dir().join(format!("friday-fast-open-{}", uuid::Uuid::new_v4()));
         let menu = base.join("menu");
         std::fs::create_dir_all(&menu).unwrap();
-        // With a program called Settings: the model path (launch) goes first.
+        // With ONE program called Settings: it is launched with no model asked, and said as
+        // requested, not as opened (K9).
         std::fs::write(
             menu.join("settings.desktop"),
             "[Desktop Entry]\nType=Application\nName=Settings\nExec=settings\n",
         )
         .unwrap();
-        let model = Script::new(&[r#"{"done":"Launched."}"#]);
+        let model = Script::new(&[]);
         let ui = all_buttons();
         let screens = screens_of(vec![window(&[("Button", "Settings")])]);
-        let mut t = guarded(
+        let stub = Arc::new(Stub::default());
+        let mut t = DesktopControlTool::new(
             model.clone(),
-            ui.clone(),
-            screens.clone(),
+            DesktopAdapter::with_exec(stub.clone()),
             Arc::default(),
             Arc::default(),
-        );
+            None,
+            Some(ui.clone()),
+        )
+        .with_stale_guard(Some(screens.clone()));
         t.find_dirs = Some(vec![menu.clone()]);
         let r = run(&t, "open Settings").await;
-        assert!(r.output.starts_with("Done: Launched."), "{}", r.output);
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, "Requested the launch of Settings.");
+        assert!(model.prompts.lock().unwrap().is_empty(), "no model call");
         assert!(ui.ran().is_empty(), "the control was not pressed");
+        assert!(
+            stub.calls().contains(&"gtk-launch -- settings".to_string()),
+            "{:?}",
+            stub.calls()
+        );
+        // Two programs with the name: nothing is chosen here, the model decides.
+        std::fs::write(
+            menu.join("settings-two.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Settings\nExec=settings-two\n",
+        )
+        .unwrap();
+        let model = Script::new(&[r#"{"done":"Which one?"}"#]);
+        let stub = Arc::new(Stub::default());
+        let mut t = DesktopControlTool::new(
+            model.clone(),
+            DesktopAdapter::with_exec(stub.clone()),
+            Arc::default(),
+            Arc::default(),
+            None,
+            Some(all_buttons()),
+        )
+        .with_stale_guard(Some(screens.clone()));
+        t.find_dirs = Some(vec![menu.clone()]);
+        let r = run(&t, "open Settings").await;
+        assert!(r.output.starts_with("Done: Which one?"), "{}", r.output);
+        assert!(!stub.calls().iter().any(|c| c.starts_with("gtk-launch")));
         // With none: the control is the thing to open.
         let empty = base.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
