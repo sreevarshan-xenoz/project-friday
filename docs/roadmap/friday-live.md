@@ -450,7 +450,10 @@ or read 0 for a command that failed. Each command is therefore preceded by
 `set ERRORLEVEL=` and `(call )`, and its last line is followed, on the same line, by
 ` & set ERRORLEVEL=& call echo <sentinel> %^errorlevel% %^cmdcmdline%`: `call` expands the
 level when it runs, and a line cmd cannot parse (a dangling `||`) runs none of it, so it
-prints no sentinel and the call ends `uncertain` instead of reading an old status. The shell is started
+prints no sentinel and the call ends `uncertain` instead of reading an old status.
+A command list whose last command is an internal command such as `echo` can report the
+status of an earlier command (`cmd /c exit 4 || echo yes` reads 4, since `echo` does not
+reset the level): the tool errs toward failure, never toward success. The shell is started
 as `cmd.exe /d /v:off /k rem <session word>`, and a sentinel line is believed only if it
 carries a number and that word (a nested `cmd` that took the line from the shared stdin
 prints another command line). A bare or non-numeric sentinel line is output, never a

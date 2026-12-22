@@ -605,7 +605,12 @@ mod windows_tests {
             ("echo a ^", 0),
             ("echo a & cmd /c exit 4", 4),
             ("cmd /c exit 4 && echo no", 4),
-            ("cmd /c exit 4 || echo yes", 0),
+            // `echo` is an internal command and does not reset ERRORLEVEL, so after the
+            // failing `cmd /c exit 4` the live level is still 4: a false failure, which is
+            // acceptable (never a false success).
+            ("cmd /c exit 4 || echo yes", 4),
+            ("cmd /c exit 0 && echo yes", 0),
+            ("cmd /c exit 4 || cmd /c exit 0", 0),
             ("cmd /c exit 0 && cmd /c exit 6", 6),
             ("echo \"a", 0),
             ("echo 100%", 0),
