@@ -28,15 +28,27 @@ const MOCK_SEARCH_BODY: &str = r#"<html><body>
     <a href="https://rust-lang.github.io/async-book/">The Rust Async Book</a>
 </body></html>"#;
 
-/// Spin up a hermetic mock search endpoint (no network). When `delay_ms` >
-/// 0 each response is parked that long, so a web goal is still mid-
-/// execution when a test's control command lands — deterministic control
-/// tests without timing races. Serves up to `max` requests, then exits
-/// after a short idle window.
 /// How long a test waits for the next event on a loaded CI runner (the
 /// Windows one is slow); a healthy run is well under a second.
 const SLOW_RUNNER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// An accepted connection that blocks on read. On Windows it inherits the listener's
+/// non-blocking mode (on Linux it does not): a request that had not arrived yet was then
+/// answered unread and the connection reset, which failed web goals now and then.
+fn blocking(stream: std::net::TcpStream) -> std::net::TcpStream {
+    stream.set_nonblocking(false).expect("blocking stream");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("read timeout");
+    stream
+}
+
+/// Spin up a hermetic mock search endpoint (no network). When `delay_ms` >
+/// 0 each response is parked that long, so a web goal is still mid-
+/// execution when a test's control command lands — deterministic control
+/// tests without timing races. Serves up to `max` requests, then exits
+/// after a short idle window (counted from the first request: a slow runner may take
+/// seconds to send it).
 fn mock_search_endpoint(delay_ms: u64, max: usize) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
@@ -50,9 +62,9 @@ fn mock_search_endpoint(delay_ms: u64, max: usize) -> (String, std::thread::Join
         let mut last_activity = std::time::Instant::now();
         while std::time::Instant::now() < deadline && served < max {
             let mut stream = match listener.accept() {
-                Ok((s, _)) => s,
+                Ok((s, _)) => blocking(s),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if last_activity.elapsed() > std::time::Duration::from_secs(2) {
+                    if served > 0 && last_activity.elapsed() > std::time::Duration::from_secs(5) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1957,10 +1969,10 @@ async fn web_goal_reaches_goal_completed_with_structured_results() {
         let mut last_activity = std::time::Instant::now();
         while std::time::Instant::now() < deadline && served < 5 {
             let mut stream = match listener.accept() {
-                Ok((s, _)) => s,
+                Ok((s, _)) => blocking(s),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    // Idle for 3s → the goal finished its requests.
-                    if last_activity.elapsed() > std::time::Duration::from_secs(3) {
+                    // Idle for 5s after a request → the goal finished its requests.
+                    if served > 0 && last_activity.elapsed() > std::time::Duration::from_secs(5) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -4797,9 +4809,9 @@ async fn runner_learns_and_reuses_a_web_workflow_policy() {
         let mut last_activity = std::time::Instant::now();
         while std::time::Instant::now() < deadline && served < 20 {
             let mut stream = match listener.accept() {
-                Ok((s, _)) => s,
+                Ok((s, _)) => blocking(s),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if last_activity.elapsed() > std::time::Duration::from_secs(2) {
+                    if served > 0 && last_activity.elapsed() > std::time::Duration::from_secs(5) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -6883,10 +6895,18 @@ fn counting_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
             match listener.accept() {
-                Ok((mut s, _)) => {
+                Ok((s, _)) => {
+                    let mut s = blocking(s);
                     seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let mut buf = [0u8; 1024];
-                    let _ = s.read(&mut buf);
+                    // The whole request head: closing with some of it unread resets the
+                    // connection on Windows.
+                    let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf) {
+                            Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                            _ => break,
+                        }
+                    }
                     let body = "<html><title>T</title><body><a href=\"https://example.com/\">Example</a> hello</body></html>";
                     let _ = s.write_all(
                         format!(
