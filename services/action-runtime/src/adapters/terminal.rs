@@ -7,14 +7,18 @@
 //! sentinel echo; the runtime reads merged stdout/stderr until the sentinel
 //! appears, marking the command's completion.
 //!
-//! On unix the sentinel line also carries the command's exit status (`$?`): a non-zero
+//! The sentinel line also carries the command's exit status (`$?` on unix, `%errorlevel%` in
+//! cmd on Windows): a non-zero
 //! status is a failed call, a zero status only means the shell took the command and it
 //! exited 0. Limits, all safe (the call times out as `uncertain` and the shell is replaced;
 //! none ever reports a success): a command that swallows the sentinel line (a trailing
 //! backslash or `&&`, an unclosed quote, an open heredoc) never finishes; `exit` ends the
 //! shell, which is reported as a closed session that may have run, with no status; a
 //! pipeline reports its last command's status (no `pipefail`); a command that reads its
-//! standard input takes the sentinel line itself. Windows (cmd) reports no status.
+//! standard input takes the sentinel line itself. On Windows each command is preceded by
+//! `(call )`, which sets the error level to 0, because cmd's own commands (`echo`, `cd`) do
+//! not reset it: without that a command could be blamed for an earlier one's failure. A
+//! command that ends the shell (`exit`) is reported as on unix.
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -138,21 +142,12 @@ impl TerminalSession {
                             .with_metadata("dispatch", json!("pre_dispatch"));
                     }
                 };
-                // On unix the sentinel line carries the command's exit status (`$?`, read
-                // before anything else runs) and always starts a line of its own: a leading
-                // newline ends output that had none (`printf hi`). The sentinel is a fresh
-                // random id, so output the command prints cannot pass for it, and a line
+                // The sentinel line carries the command's exit status and the sentinel is a
+                // fresh random id, so output the command prints cannot pass for it; a line
                 // that only contains it (a trailing backslash joined the sentinel line to
                 // the command's) is output, not the end: that command times out as
-                // `uncertain`, never as a success with someone else's status. The Windows
-                // shell is left as it was: `%errorlevel%` is not reset by cmd's own
-                // commands, so a status read there could blame this command for an
-                // earlier one.
-                let script = if cfg!(windows) {
-                    format!("{command}\r\necho {sentinel}\r\n")
-                } else {
-                    format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
-                };
+                // `uncertain`, never as a success with someone else's status.
+                let script = shell_script(command, &sentinel);
                 if let Err(e) = stdin.write_all(script.as_bytes()).await {
                     self.kill();
                     // Part of the command may have reached the shell.
@@ -202,7 +197,7 @@ impl TerminalSession {
                 .with_metadata("exit_code", json!(code)),
                 Some(code) => ActionResult::success(json!({ "stdout": out }))
                     .with_metadata("exit_code", json!(code)),
-                // The shell could not report a status (Windows): as before.
+                // The shell reported no status (a bare sentinel line): as before.
                 None => ActionResult::success(json!({ "stdout": out })),
             }
         };
@@ -232,6 +227,19 @@ impl TerminalSession {
                 ActionResult::error(error_msg).with_metadata("dispatch", json!("uncertain"))
             }
         }
+    }
+}
+
+/// What is written to the shell for one command. On unix the status is `$?` on a line of its
+/// own (a leading newline ends output that had none). On Windows (cmd) the error level is
+/// reset first with `(call )`, since cmd's own commands never reset it, and then read after
+/// the command with `%errorlevel%`, which cmd expands when that line runs. The echo of that
+/// line, if cmd prints one, starts with the prompt or `echo`, so it is not the sentinel line.
+fn shell_script(command: &str, sentinel: &str) -> String {
+    if cfg!(windows) {
+        format!("(call )\r\n{command}\r\necho {sentinel} %errorlevel%\r\n")
+    } else {
+        format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
     }
 }
 
@@ -408,6 +416,115 @@ impl ActionAdapter for TerminalAdapter {
 /// Capability record published to the Capability Intelligence registry.
 pub fn capabilities() -> Vec<friday_capabilities::model::Capability> {
     friday_capabilities::builtins::terminal()
+}
+
+/// The same contract on Windows (cmd): runs on the Windows CI job only.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    async fn run_cmd(adapter: &TerminalAdapter, command: &str) -> ActionResult {
+        adapter
+            .execute(ActionRequest::new(
+                "terminal",
+                "run",
+                json!({ "command": command, "timeout_ms": 30000 }),
+            ))
+            .await
+    }
+
+    /// K9 (V13) on Windows: the exit status is read; before, any command whose shell
+    /// survived was a success.
+    #[tokio::test]
+    async fn a_failing_exit_status_is_not_a_success_and_is_reported() {
+        let adapter = TerminalAdapter::new();
+        for (command, code) in [
+            ("cmd /c exit 3", 3),
+            ("cmd /c exit 1", 1),
+            ("dir C:\\friday-no-such-dir", 1),
+        ] {
+            let res = run_cmd(&adapter, command).await;
+            assert!(!res.success, "{command}: {res:?}");
+            let err = res.error.clone().unwrap_or_default();
+            assert!(
+                err.contains(&format!("exit status {code}")),
+                "{command}: the code is in the error: {err}"
+            );
+            assert_eq!(res.output["exit_code"], code, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], code, "{command}: {res:?}");
+            assert_eq!(res.metadata["dispatch"], "dispatched", "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zero_exit_status_is_a_success() {
+        let adapter = TerminalAdapter::new();
+        for command in ["cmd /c exit 0", "echo ok"] {
+            let res = run_cmd(&adapter, command).await;
+            assert!(res.success, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], 0, "{command}");
+        }
+        let res = run_cmd(&adapter, "echo ok").await;
+        assert!(
+            res.output["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("ok"),
+            "{res:?}"
+        );
+    }
+
+    /// cmd's own commands do not reset the error level: a success after a failure must
+    /// not carry the failure's status (the reason for `(call )`).
+    #[tokio::test]
+    async fn a_success_after_a_failure_does_not_inherit_its_status() {
+        let adapter = TerminalAdapter::new();
+        assert!(!run_cmd(&adapter, "cmd /c exit 7").await.success);
+        for command in ["echo clean", "cd .", "cmd /c exit 0"] {
+            let res = run_cmd(&adapter, command).await;
+            assert!(res.success, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], 0, "{command}: {res:?}");
+        }
+    }
+
+    /// A command cannot fake its own status: a line that only looks like the sentinel is
+    /// output, and the real status counts, both ways.
+    #[tokio::test]
+    async fn a_command_that_prints_a_sentinel_look_alike_cannot_fake_the_status() {
+        let adapter = TerminalAdapter::new();
+        let fake = format!("__friday_done_{}__", "0".repeat(32));
+        let res = run_cmd(&adapter, &format!("echo {fake} 0 & cmd /c exit 1")).await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["exit_code"], 1, "{res:?}");
+        let ok = run_cmd(&adapter, &format!("echo {fake} 7")).await;
+        assert!(ok.success, "{ok:?}");
+        assert_eq!(ok.metadata["exit_code"], 0);
+    }
+
+    /// `exit` ends the shell before any status: a failure that says it may have run, no
+    /// exit code, and the next command gets a new shell.
+    #[tokio::test]
+    async fn exit_ends_the_shell_and_says_the_command_may_have_run() {
+        let adapter = TerminalAdapter::new();
+        let res = run_cmd(&adapter, "exit 3").await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["dispatch"], "dispatched");
+        assert!(!res.metadata.contains_key("exit_code"));
+        assert!(run_cmd(&adapter, "echo again").await.success);
+    }
+
+    #[test]
+    fn the_script_resets_then_reads_the_error_level() {
+        let script = shell_script("echo hi", "__S__");
+        assert_eq!(script, "(call )\r\necho hi\r\necho __S__ %errorlevel%\r\n");
+        assert_eq!(sentinel_status("__S__ 3\r", "__S__"), Some(Some(3)));
+        assert_eq!(sentinel_status("C:\\>echo __S__ 3", "__S__"), None);
+        assert_eq!(sentinel_status("__S__ %errorlevel%", "__S__"), None);
+        assert_eq!(
+            sentinel_status("__S__ -1073741510", "__S__"),
+            Some(Some(-1073741510))
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
