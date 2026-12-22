@@ -55,7 +55,12 @@ surfaces = [
         "16/16, gating in CI",
         "`responsive.ps1`: 15/16 + scenario 3 unsupported (the declared gap), gating in CI",
     ),
-    ("Baseline numbers (`tests/e2e/baseline.sh`)", "yes", "`baseline.ps1` not built yet"),
+    (
+        "Baseline numbers (`tests/e2e/baseline.sh`)",
+        "yes",
+        "`baseline.ps1`, informational in CI; idle wakeups per second are unsupported "
+        "(no cheap count)",
+    ),
     (
         "Hardware scripts (`tests/hardware/`)",
         "`measure.sh`, `livebench.sh`; the run on a real machine is owed (gate G8)",
@@ -64,7 +69,8 @@ surfaces = [
     (
         "Approval ids (a yes counts for its own card, once, 30 minutes)",
         "CLI (also used by pet and voice) and phone answers pass the id",
-        "tray Run and Act pass the id; `hotkeys.ps1` check for it is owed; "
+        "the daemon round trip (card id, bare and unknown ids refused, replay refused) runs in "
+        "`ask.sh` on the installed binaries; the tray Run click is owed for the hardware pass; "
         "a terminal card is bound by its text only",
     ),
     (

@@ -444,6 +444,21 @@ jobs:
       - name: Responsiveness on the installed daemon (the controls answer while the provider is held or the machine is busy)
         timeout-minutes: 12
         run: pwsh tests/e2e/responsive.ps1
+      # Informational (FRIDAY Live B0, the Windows twin of baseline.sh): the numbers later PRs compare
+      # against; never a gate. What Windows cannot measure is written `unsupported` with its reason.
+      - name: "Baseline on the installed daemon (informational: stage times, model calls, idle, cancel after a held reply)"
+        timeout-minutes: 25
+        continue-on-error: true
+        run: |
+          $env:BASELINE_OUT = "$env:RUNNER_TEMP\baseline-windows.txt"
+          pwsh tests/e2e/baseline.ps1
+      - name: Upload the Windows baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-windows
+          path: ${{ runner.temp }}/baseline-windows.txt
+          if-no-files-found: ignore
       # Measured on this runner: 0% CPU, 17 MB; the budget is 0.5% and 150 MB.
       - name: Idle budget on the installed daemon (CPU and memory at rest)
         timeout-minutes: 10
