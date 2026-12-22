@@ -317,14 +317,15 @@ from the release page.
       logic and the daemon's side are). Ask by voice (hold Win+Y, say
       "what is a haiku", let go, **(audio)**) and also type a question into
       the pet's box, then run `friday-ctl timings`: the `press` and `react`
-      rows are there (`react` is the press to the "Thinking" card, normally
-      a few tens of milliseconds) and the daemon's own stages
-      (admission, context, first acknowledgement) follow. A question typed
-      into the Win+Y box adds no press or react row (the typing is yours).
-      Then turn `ask-timings` off in Settings, ask by voice again and check
-      no new row appears; the same in private mode and while panic is on.
-      Note whether `press` looks sane (under about a second) after the PC
-      has slept and woken. No window title or text may be in
+      rows are there (`press` is the tray handing the ask on to the daemon,
+      `react` is the hand-off to the "Thinking" card's show call returning,
+      not the pixel; both normally tens of milliseconds, and a PC that slept
+      in between adds the sleep) and the daemon's own stages (admission,
+      context, first acknowledgement) follow. A question typed into the Win+Y
+      box, a screen ask and a wake-word ask add no press or react row. Then
+      turn `ask-timings` off in Settings (no restart), ask by voice again and
+      check no new row appears; the same in private mode and while panic is
+      on. No window title or text may be in
       `%LOCALAPPDATA%\friday\timings.jsonl`.
 - [ ] Type with an input method on (Japanese, Hindi or Tamil, whichever
       you have) into the ask box: the composed text arrives and is asked.

@@ -70,6 +70,9 @@ internal static class Ctl
             psi.ArgumentList.Add(a);
         foreach (var (k, v) in install.ChildEnvironment())
             psi.Environment[k] = v;
+        // Only this ask's own stamps: none inherited from the tray's own environment.
+        psi.Environment.Remove(PressStamp.PressEnv);
+        psi.Environment.Remove(PressStamp.ShownEnv);
         if (extraEnv is not null)
             foreach (var (k, v) in extraEnv)
                 psi.Environment[k] = v;

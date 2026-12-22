@@ -1,8 +1,19 @@
 using FridayTray.Core;
 using Xunit;
 
-public class PressStampTests
+public class PressStampTests : IDisposable
 {
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "friday-press-" + Guid.NewGuid().ToString("N"));
+
+    public PressStampTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+
+    private Paths P => Paths.FromEnvironment(_dir, _dir, _ => null);
+
     private static readonly Dictionary<string, string> On = [];
     private static readonly Dictionary<string, string> Off = new() { ["FRIDAY_FEATURES_OFF"] = "ask-timings" };
 
@@ -87,5 +98,38 @@ public class PressStampTests
         Assert.Equal(
             Asking.CtlArguments(AskKind.Plain, "q", "q", null, new AskOptions()),
             Asking.CtlArguments(AskKind.Plain, "q", "q", null, new AskOptions(PressMs: 9_900)));
+    }
+
+    [Fact]
+    public void TakeFor_stamps_with_no_file_and_nothing_in_the_way()
+    {
+        Assert.Equal(7_000, PressStamp.TakeFor(P, 7_000));
+        Directory.CreateDirectory(Path.GetDirectoryName(P.EnvFile)!);
+        File.WriteAllText(P.EnvFile, "FRIDAY_NOTE=settings\n");
+        Assert.Equal(7_000, PressStamp.TakeFor(P, 7_000));
+    }
+
+    [Fact]
+    public void TakeFor_stamps_nothing_with_the_switch_off_in_friday_env_in_private_mode_or_with_panic_on()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(P.EnvFile)!);
+        File.WriteAllText(P.EnvFile, "FRIDAY_FEATURES_OFF=trace,ask-timings\n");
+        Assert.Null(PressStamp.TakeFor(P, 7_000));
+        File.WriteAllText(P.EnvFile, "FRIDAY_PRIVATE=1\n");
+        Assert.Null(PressStamp.TakeFor(P, 7_000));
+        File.WriteAllText(P.EnvFile, "");
+        Directory.CreateDirectory(P.StateDir);
+        File.WriteAllText(PanicSwitch.Marker(P), "");
+        Assert.Null(PressStamp.TakeFor(P, 7_000));
+    }
+
+    [Fact]
+    public void TakeFor_never_throws_out_of_an_ask_when_friday_env_cannot_be_read()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(P.EnvFile)!);
+        File.WriteAllText(P.EnvFile, "FRIDAY_NOTE=settings\n");
+        // Held open exclusively, as a save or a scan can: reading it fails, and no stamp is taken.
+        using var held = new FileStream(P.EnvFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.Null(PressStamp.TakeFor(P, 7_000));
     }
 }

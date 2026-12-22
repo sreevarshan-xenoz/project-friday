@@ -420,9 +420,6 @@ internal sealed class TrayContext : ApplicationContext
     /// <param name="typed">A question already typed (into the pet's box): asked through the rest of this path as the ask box's Send would, without opening the box.</param>
     private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null, string? dropText = null, bool dropFile = false)
     {
-        // A question typed into the pet's box is in hand now: from here the time is FRIDAY's (timings press).
-        // A question typed into the ask box is not: the person's typing is no stage of FRIDAY's.
-        var pressMs = typed is not null ? TakePress() : null;
         // One ask box at a time. A running ask is left alone: a new question replaces it only once it is
         // really sent to the model (RunRequestAsync begins a new AskRun token), never by opening this box,
         // pressing Esc or getting a local answer.
@@ -674,6 +671,10 @@ internal sealed class TrayContext : ApplicationContext
             }
             // The box phase is over: a newer ask may open its own box while this one is answered.
             stage.Dispose();
+            // A question typed into the pet's box (or a confirmed drop) is stamped now, with the tray's own reading and
+            // lookups done: the time from here is FRIDAY's (timings press). A question typed into the ask box is not:
+            // the person's typing is no stage of FRIDAY's. A screen ask is no goal.
+            var pressMs = typed is not null && kind == AskKind.Plain ? TakePress() : null;
             await RunRequestAsync(kind, asked, context, request, confirm: null, answer: null, new AskOptions(Web: web, Region: area?.Arg, PressMs: pressMs));
         }
         finally
@@ -1075,8 +1076,6 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task AskTextAsync(string question, bool spoken = false, bool scheduled = false)
     {
-        // The talk key's words are ready: from here the time is FRIDAY's (timings press). Not a standing task.
-        var pressMs = spoken && !scheduled ? TakePress() : null;
         // A standing task never replaces a person's ask; any other question is the newest and replaces it.
         if (scheduled && _run.Busy)
             return;
@@ -1086,17 +1085,16 @@ internal sealed class TrayContext : ApplicationContext
         if (!PanicSwitch.On(_install.Paths))
             _log.Remember(question);
         var (asked, web) = Asking.WebQuestion(question);
+        // The talk key's words are ready and this is the hand-off: from here the time is FRIDAY's (timings press). Not a standing task.
+        var pressMs = spoken && !scheduled ? TakePress() : null;
         await RunRequestAsync(AskKind.Plain, asked, null, Asking.BuildRequest(asked, null), confirm: null, answer: null, new AskOptions(Web: web, Spoken: spoken, Scheduled: scheduled, PressMs: pressMs));
     }
 
     /// <summary>
-    /// The timing stamp for words in hand now (<see cref="PressStamp"/>): a number, and none when
-    /// <c>ask-timings</c> is off, private mode is on or panic is on.
+    /// The timing stamp for an ask being handed on now (<see cref="PressStamp"/>): a number, and none when
+    /// <c>ask-timings</c> is off, private mode is on, panic is on or <c>friday.env</c> cannot be read.
     /// </summary>
-    private long? TakePress() =>
-        PressStamp.Take(
-            PressStamp.Allowed(EnvFile.Load(_install.Paths.EnvFile), PrivateModeOn(), PanicSwitch.On(_install.Paths)),
-            PressStamp.Now());
+    private long? TakePress() => PressStamp.TakeFor(_install.Paths, PressStamp.Now());
 
     /// <summary>
     /// Answers a question this PC can answer itself, before anything is sent. The time, a sum, the battery,

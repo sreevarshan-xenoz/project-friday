@@ -15,12 +15,17 @@
 #   2 bad-stamps-are-ignored              a stamp that is not a number, from the future, older than a
 #                                         minute, or a card stamp from before its press: the ask runs and is
 #                                         timed (admission) but has no press line (or no react line)
-#   3 switch-off-writes-nothing           with ask-timings off, an ask with a stamp writes no line
+#   3 switch-off-through-friday-env       the switch is turned off by writing friday.env the way Settings and the presets do
+#                                         (FRIDAY_FEATURES_OFF, a new file renamed over the old one) under the RUNNING
+#                                         daemon: the next stamped ask writes no line; written back on, the next one is
+#                                         timed again (the barrier)
 #   4 private-writes-nothing              with the private marker written after the daemon started, an ask
 #                                         with a stamp writes no line, and a later ask outside private
 #                                         mode is timed again (the barrier that shows the writer works)
 # Prints "Windows N/4 pass" and a table (also to $env:GITHUB_STEP_SUMMARY); exits non-zero unless all pass.
-# The tray's own off cases (switch, private mode, panic) are PressStampTests: it stamps nothing then.
+# The tray's own off cases (switch, private mode, panic, an unreadable friday.env) are PressStampTests: it
+# stamps nothing then. What press and react measure: from the tray handing the ask on to the daemon getting it
+# (press), and to the first card's show call returning (react); this script sends the stamps with friday-ctl.
 #
 # Hermetic, as requests.ps1: a temp LOCALAPPDATA, APPDATA, profile and TEMP, a dead proxy, no real
 # network, no audio, never the machine's own FRIDAY state. Every process it starts is stopped by pid.
@@ -166,6 +171,14 @@ function Ask([string]$text, [hashtable]$stamps = @{}) {
     $null = $p.WaitForExit()
     return [pscustomobject]@{ Rc = $p.ExitCode; Json = (Json-Of $o.Result); Out = ($o.Result + $e.Result); TimedOut = $false }
 }
+# friday.env written the way the tray does (a new file renamed over the old one), under the running daemon.
+function Write-Env([string]$text) {
+    $dir = Join-Path (Join-Path $script:P 'roaming') 'friday'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $tmp = Join-Path $dir 'friday.env.tmp'
+    [IO.File]::WriteAllText($tmp, $text, $utf8)
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'friday.env') -Force
+}
 # The lines of timings.jsonl, as objects (a line being written is skipped).
 function Timing-Lines {
     @(Lines-Of (PP 'timings.jsonl') | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } })
@@ -271,14 +284,19 @@ function Check-1 {
     $script:Detail = "press $press_ms ms, react $react_ms ms, admission $a <= context $c <= feedback $f; ids and numbers only"
 }
 function Check-2 {
+    # A stamp older than a minute needs a machine that has been up for a minute: wait for that (bounded).
+    if (-not (Wait-Until 70 { (Tick) -gt 62000 })) { Bad 'the machine has not been up for 62 s'; return }
     $now = Tick
     $cases = [ordered]@{
         'not a number' = @{ FRIDAY_PRESS_BOOT_MS = 'abc' }
         'from the future' = @{ FRIDAY_PRESS_BOOT_MS = ($now + 3600000) }
+        'older than a minute' = @{ FRIDAY_PRESS_BOOT_MS = ($now - 61000) }
         'card before its press' = @{ FRIDAY_PRESS_BOOT_MS = ($now - 50); FRIDAY_SHOWN_BOOT_MS = ($now - 200) }
+        'card from the future' = @{ FRIDAY_PRESS_BOOT_MS = ($now - 50); FRIDAY_SHOWN_BOOT_MS = ($now + 3600000) }
+        'card without a press' = @{ FRIDAY_SHOWN_BOOT_MS = ($now - 20) }
     }
-    # Older than a minute, only when the machine has been up long enough for such a stamp to exist.
-    if ($now -gt 130000) { $cases['older than a minute'] = @{ FRIDAY_PRESS_BOOT_MS = ($now - 120000) } }
+    # The two cases with a good press keep it; every other stamp is refused whole.
+    $keepsPress = 'card before its press', 'card from the future'
     $seen = @()
     foreach ($name in $cases.Keys) {
         $r = Ask "TIMING-BAD $name" $cases[$name]
@@ -286,38 +304,54 @@ function Check-2 {
         $id = [string]$r.Json.request_id
         if (-not (Wait-Until 15 { $null -ne (Stage $id 'feedback') })) { Bad "$name`: the ask was not timed"; continue }
         if ($null -ne (Stage $id 'react')) { Bad "$name`: a react line was made up" }
-        # Only the card-before-press case has a good press: every other stamp is refused whole.
-        if ($name -eq 'card before its press') {
-            if ($null -eq (Stage $id 'press')) { Bad "$name`: the good press was dropped too" }
-        } elseif ($null -ne (Stage $id 'press')) { Bad "$name`: a press line was made up from the stamp" }
+        $hasPress = $null -ne (Stage $id 'press')
+        if ($keepsPress -contains $name) {
+            if (-not $hasPress) { Bad "$name`: the good press was dropped too" }
+        } elseif ($hasPress) { Bad "$name`: a press line was made up from the stamp" }
         $seen += $name
     }
     $script:Detail = "ignored: $($seen -join ', '); the asks still ran and were timed"
 }
 function Check-3 {
+    # The daemon looks at the switch at most every 2 s, so each change waits 2.5 s.
+    $t = Tick
+    $a = Ask 'TIMING-SW-A switch on' @{ FRIDAY_PRESS_BOOT_MS = ($t - 20); FRIDAY_SHOWN_BOOT_MS = ($t - 10) }
+    if ($a.TimedOut -or $a.Rc -ne 0 -or -not $a.Json) { Bad "ask A failed (exit $($a.Rc)): $($a.Out.Trim())"; return }
+    $ida = [string]$a.Json.request_id
+    if (-not (Wait-Until 15 { $null -ne (Stage $ida 'press') -and $null -ne (Stage $ida 'feedback') })) { Bad 'with the switch on the stamped ask was not timed, so the check proves nothing'; return }
+    Write-Env "FRIDAY_NOTE=settings`nFRIDAY_FEATURES_OFF=ask-timings`n"
+    Start-Sleep -Milliseconds 2500
     $before = Calls-Count 'answer '
-    $r = Ask 'TIMING-OFF ask' @{ FRIDAY_PRESS_BOOT_MS = (Tick - 20); FRIDAY_SHOWN_BOOT_MS = (Tick - 10) }
-    if ($r.TimedOut -or $r.Rc -ne 0) { Bad "the ask did not end (exit $($r.Rc)): $($r.Out.Trim())"; return }
-    if ((Calls-Count 'answer ') -le $before) { Bad 'the ask never reached the model, so "nothing written" would prove nothing'; return }
-    Start-Sleep -Milliseconds 1000
-    $n = @(Lines-Of (PP 'timings.jsonl')).Count
-    if ($n -ne 0) { Bad "timings.jsonl has $n line(s) with ask-timings off" }
-    $script:Detail = 'a stamped ask that reached the model left no line'
+    $t = Tick
+    $b = Ask 'TIMING-SW-B switch off' @{ FRIDAY_PRESS_BOOT_MS = ($t - 20); FRIDAY_SHOWN_BOOT_MS = ($t - 10) }
+    if ($b.TimedOut -or $b.Rc -ne 0 -or -not $b.Json) { Bad "ask B failed (exit $($b.Rc)): $($b.Out.Trim())"; return }
+    if ((Calls-Count 'answer ') -le $before) { Bad 'ask B never reached the model, so "not timed" would prove nothing'; return }
+    $idb = [string]$b.Json.request_id
+    Write-Env "FRIDAY_NOTE=settings`n"
+    Start-Sleep -Milliseconds 2500
+    $t = Tick
+    $c = Ask 'TIMING-SW-C switch on again' @{ FRIDAY_PRESS_BOOT_MS = ($t - 20) }
+    if ($c.TimedOut -or $c.Rc -ne 0 -or -not $c.Json) { Bad "ask C failed (exit $($c.Rc)): $($c.Out.Trim())"; return }
+    $idc = [string]$c.Json.request_id
+    # C is the barrier: the writer keeps order, so once C is timed a line for B would be there too.
+    if (-not (Wait-Until 15 { $null -ne (Stage $idc 'press') -and $null -ne (Stage $idc 'feedback') })) { Bad 'written back on in friday.env, the next ask was not timed'; return }
+    $n = @(Lines-For $idb).Count
+    if ($n -ne 0) { Bad "ask B was timed ($n line(s)) after ask-timings was written off in friday.env" }
+    $script:Detail = 'off then on through friday.env under the running daemon: A timed, B not (it reached the model), C timed'
 }
 function Check-4 {
     $marker = Join-Path (Join-Path (Join-Path $script:P 'roaming') 'friday') 'friday.env'
     New-Item -ItemType Directory -Force (Split-Path $marker) | Out-Null
     [IO.File]::WriteAllText($marker, "FRIDAY_PRIVATE=1`n", $utf8)
     $before = Calls-Count 'answer '
-    $r = Ask 'TIMING-PRIVATE ask' @{ FRIDAY_PRESS_BOOT_MS = (Tick - 20); FRIDAY_SHOWN_BOOT_MS = (Tick - 10) }
+    $t = Tick
+    $r = Ask 'TIMING-PRIVATE ask' @{ FRIDAY_PRESS_BOOT_MS = ($t - 20); FRIDAY_SHOWN_BOOT_MS = ($t - 10) }
     if ($r.TimedOut) { Bad 'the private ask did not end in 90 s'; return }
     if ((Calls-Count 'answer ') -le $before) { Bad "the private ask never reached the model (exit $($r.Rc)): $($r.Out.Trim())"; return }
-    Start-Sleep -Milliseconds 1000
-    $n = @(Lines-Of (PP 'timings.jsonl')).Count
-    if ($n -ne 0) { Bad "private mode left $n line(s)"; return }
     Remove-Item -LiteralPath $marker -Force
     # The barrier: once a later ask outside private mode has its lines, a private ask's would be there too.
-    $r2 = Ask 'TIMING-AFTER ask' @{ FRIDAY_PRESS_BOOT_MS = (Tick - 20) }
+    $t = Tick
+    $r2 = Ask 'TIMING-AFTER ask' @{ FRIDAY_PRESS_BOOT_MS = ($t - 20) }
     if ($r2.TimedOut -or $r2.Rc -ne 0 -or -not $r2.Json) { Bad "the ask after private mode failed (exit $($r2.Rc)): $($r2.Out.Trim())"; return }
     $id = [string]$r2.Json.request_id
     if (-not (Wait-Until 15 { $null -ne (Stage $id 'feedback') -and $null -ne (Stage $id 'press') })) { Bad 'the ask after private mode was not timed'; return }
@@ -353,8 +387,7 @@ function Scenario([string]$dir, [hashtable]$vars, [string[]]$names, [scriptblock
 $ok = $false
 try {
     Write-Host 'timings: the timing contract with host stamps, Windows'
-    Scenario 'on' @{} @('1-stages-ordered-with-a-press-stamp', '2-bad-stamps-are-ignored') @({ Check-1 }, { Check-2 })
-    Scenario 'off' @{ FRIDAY_FEATURES_OFF = 'ask-timings' } @('3-switch-off-writes-nothing') @({ Check-3 })
+    Scenario 'on' @{} @('1-stages-ordered-with-a-press-stamp', '2-bad-stamps-are-ignored', '3-switch-off-through-friday-env') @({ Check-1 }, { Check-2 }, { Check-3 })
     Scenario 'private' @{} @('4-private-writes-nothing') @({ Check-4 })
     $rows = @(Lines-Of $RESULTS | ForEach-Object { $f = $_ -split "`t"; [pscustomobject]@{ Name = $f[0]; Result = $f[1]; Ms = $f[2]; Detail = $f[3] } })
     $pass = @($rows | Where-Object { $_.Result -eq 'pass' }).Count

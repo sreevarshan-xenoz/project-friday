@@ -235,8 +235,9 @@ pub fn mark(id: &str, stage: &str) {
     }
 }
 
-/// How long the hotkey took to reach the daemon: the host said when it fired, in
-/// milliseconds since boot on the clock of [`boot_ms_now`], which only goes forward.
+/// How long the host's stamp took to reach the daemon: the host said when it handed the ask on
+/// (Linux: `friday ask` with its words in hand; Windows: the tray's send, after its own
+/// reading), in milliseconds since boot on the clock of [`boot_ms_now`], which only goes forward.
 pub fn press(id: &str, press_boot_ms: u64) {
     if !live() || !lock(&OPEN).contains_key(id) {
         return;
@@ -246,10 +247,10 @@ pub fn press(id: &str, press_boot_ms: u64) {
     }
 }
 
-/// How long the host took from the press to the first card it drew (the "Thinking" card or the
-/// first words), both stamps from the host's own clock (that of [`boot_ms_now`]). Written only
-/// when both are of now and the card came after the press: a host that drew nothing, or has no
-/// press stamp, leaves no `react` line (nothing is made up).
+/// How long the host took from its press stamp (it handed the ask on) to the call that shows
+/// its first card returning (the tray's "Thinking" card; not the pixel), both stamps from the
+/// host's own clock (that of [`boot_ms_now`]). Written only when both are of now and the card
+/// came after the press: a host with no card stamp or no press stamp leaves no `react` line.
 pub fn react(id: &str, press_boot_ms: u64, shown_boot_ms: u64) {
     if !live() || !lock(&OPEN).contains_key(id) {
         return;
@@ -721,8 +722,8 @@ fn secs(ms: u64) -> String {
 
 /// The stages of the timing contract that `report` shows, by their line's stage name.
 const CONTRACT_ROWS: [(&str, &str); 10] = [
-    ("press", "the hotkey to the daemon"),
-    ("react", "the hotkey to the first card drawn (Windows host)"),
+    ("press", "the host's stamp to the daemon"),
+    ("react", "the host's stamp to its first card shown"),
     ("admission", "admission, from the ask"),
     ("context", "collecting context"),
     ("feedback", "first acknowledgement, from the ask"),
