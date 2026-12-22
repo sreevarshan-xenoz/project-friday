@@ -449,13 +449,16 @@ expands `%var%` when it parses a line, so a naive read can blame a command for a
 or read 0 for a command that failed. Each command is therefore preceded by
 `@echo off`, `set ERRORLEVEL=` and `(call )`; the command's lines run as written except the
 last, which is put in parentheses on its own line and followed on the same line by
-` & echo.& set ERRORLEVEL=& set CMDCMDLINE=& call echo <sentinel> %^errorlevel%
+` & echo(& set ERRORLEVEL=& set CMDCMDLINE=& call echo <sentinel> %^errorlevel%
 %^cmdcmdline%`: the parentheses make a `for` or `if` end before the status read, so it runs
 once and nothing is added after the user's text; `call` expands the level when it runs; a line
 cmd cannot parse (a dangling `||`, an unmatched `)`) runs none of it, so it prints no
 sentinel and the call ends `uncertain` instead of reading an old status; a last line that
-starts with `)` (the end of a block the command opened) is not wrapped. `echo.` ends a line
-that has no end (cmd's `More? ` prompt), so the sentinel line starts a line. The shell is
+is only `)` (the end of a block the command opened) is not wrapped (any other line starting
+with `)` is wrapped, so it is a syntax error and ends `uncertain`). `echo(` ends a line
+that has no end (cmd's `More? ` prompt), so the sentinel line starts a line (`echo.` would look
+for a program named `echo` first). The second-sentinel check is a backstop only (it sees lines
+already waiting); the single status read is the real guard. The shell is
 started as `cmd.exe /q /d /v:off /k rem <session word>`, and a sentinel line is believed only
 if it carries a number and that word (a nested `cmd` that took the line from the shared stdin
 prints another command line). A bare or non-numeric sentinel line is output, never a

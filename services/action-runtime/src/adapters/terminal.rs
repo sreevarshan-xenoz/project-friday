@@ -253,7 +253,9 @@ impl TerminalSession {
 /// Read the shell's output up to this call's sentinel line: the lines before it, the status
 /// it carried, and whether another sentinel line was already waiting behind it. `None` when
 /// the shell's output ended without one: a success needs a sentinel line that carries a
-/// number (and, on Windows, the session word), nothing else ends a call.
+/// number (and, on Windows, the session word), nothing else ends a call. The check for a
+/// second sentinel line is a backstop and a race (it sees only lines already waiting): the
+/// real guard is that the status read runs once, which `shell_script` arranges.
 async fn read_status(
     rx: &mut mpsc::Receiver<String>,
     sentinel: &str,
@@ -282,15 +284,16 @@ async fn read_status(
 /// written, except the last, which is put in parentheses on its own line, `(<last>) & ...`,
 /// so the status read runs ONCE after it, also after a `for` loop or an `if` (whose body
 /// would otherwise take it), and nothing follows the user's text (`set A=b` would keep a
-/// trailing space). A last line that starts with `)` closes a block the command opened: it
+/// trailing space). A last line that is only `)` closes a block the command opened: it
 /// is not wrapped and the read follows it. If cmd cannot parse the line (a dangling `||`, an
 /// unmatched `)`) it runs none of it and prints nothing, so the status of an earlier command
 /// is never read for this one, and the call ends as `uncertain`. The status is read by
 /// `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not when the line is
 /// parsed, after `set ERRORLEVEL=` again (and a `set CMDCMDLINE=`), since the command may
 /// have set a variable of that name. The line also prints cmd's own command line, which
-/// carries the session word. `echo.` first ends a line that has no end (cmd's `More? `
-/// prompt has none), so the sentinel line always starts a line, as on unix.
+/// carries the session word. `echo(` first ends a line that has no end (cmd's `More? `
+/// prompt has none), so the sentinel line always starts a line, as on unix (`echo.` would
+/// look for a program named `echo` in the folder first, and could change the status).
 fn shell_script(command: &str, sentinel: &str) -> String {
     if cfg!(windows) {
         let command = command.trim_end_matches(['\r', '\n']);
@@ -300,13 +303,16 @@ fn shell_script(command: &str, sentinel: &str) -> String {
             .collect();
         let last = lines.pop().unwrap_or_default();
         let head: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
-        let body = if last.trim_start().starts_with(')') {
+        // Only the bare closing line of a block the command opened is left as it is. Any other
+        // line that starts with `)` (`) & for ...`, `) else for ...`) would put the status read
+        // into a loop or branch body; wrapped, it is a syntax error and the call is `uncertain`.
+        let body = if last.trim() == ")" {
             last.to_string()
         } else {
             format!("({last})")
         };
         format!(
-            "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo.& set ERRORLEVEL=& \
+            "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n{head}{body} & echo(& set ERRORLEVEL=& \
              set CMDCMDLINE=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
@@ -334,7 +340,7 @@ fn sentinel_status(line: &str, sentinel: &str, session: &str) -> Option<i32> {
 }
 
 /// The command's output from the lines read before the sentinel. The script's leading newline
-/// (`echo.` on Windows) makes the last line empty when the output ended with a newline
+/// (`echo(` on Windows) makes the last line empty when the output ended with a newline
 /// (dropped), and leaves a non-empty last line when it did not (kept, with no newline added),
 /// so the text is exactly what the command printed.
 fn assemble_output(mut lines: Vec<String>) -> String {
@@ -760,6 +766,17 @@ mod windows_tests {
             ("if 1==1 cmd /c exit 7", 7),
             ("if 1==0 cmd /c exit 7", 0),
             ("if 1==1 (echo a) else (echo b)", 0),
+            // A last line that starts with `)` but is not the bare `)` is wrapped, which cmd
+            // cannot parse: no status, never a success for the first iteration.
+            (
+                "if 1==1 (\r\necho a\r\n) & for %i in (0 5) do cmd /c exit %i",
+                5,
+            ),
+            (
+                "if 1==0 (\r\necho a\r\n) else for %i in (0 5) do cmd /c exit %i",
+                5,
+            ),
+            ("if 1==0 (\r\necho a\r\n) else (\r\ncmd /c exit 6\r\n)", 6),
             // A block the command opens itself: the last line is its `)`.
             ("if 1==1 (\r\necho a\r\n)", 0),
             ("echo before\r\nif 1==1 (\r\ncmd /c exit 5\r\n)", 5),
@@ -849,6 +866,24 @@ mod windows_tests {
         );
     }
 
+    /// A program named `echo` in the shell's folder must not be run by the status read (as
+    /// `echo.` would): it would overwrite the command's status.
+    #[tokio::test]
+    async fn a_program_named_echo_in_the_folder_does_not_change_the_status() {
+        let dir = std::env::temp_dir().join(format!("friday-echo-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("echo.bat"), "@exit /b 0\r\n").unwrap();
+        let adapter = TerminalAdapter::new();
+        let moved = run_cmd(&adapter, &format!("cd /d \"{}\"", dir.display())).await;
+        let failed = run_cmd(&adapter, "cmd /c exit 5").await;
+        let ok = run_cmd(&adapter, "cmd /c exit 0").await;
+        drop(adapter);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(moved.success, "{moved:?}");
+        assert_eq!(failed.metadata["exit_code"], 5, "{failed:?}");
+        assert!(ok.success, "{ok:?}");
+    }
+
     /// A nested `cmd` reads the rest of the shared stdin, the sentinel line included: that is
     /// never a success, the call ends as `uncertain`, and the next command gets a new shell.
     #[tokio::test]
@@ -876,7 +911,7 @@ mod windows_tests {
     #[test]
     fn the_script_resets_then_reads_the_error_level() {
         let tail =
-            "& echo.& set ERRORLEVEL=& set CMDCMDLINE=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n";
+            "& echo(& set ERRORLEVEL=& set CMDCMDLINE=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n";
         let pre = "@echo off\r\nset ERRORLEVEL=\r\n(call )\r\n";
         assert_eq!(
             shell_script("echo hi", "__S__"),
@@ -886,6 +921,11 @@ mod windows_tests {
         assert_eq!(
             shell_script("echo a\r\necho b\r\n", "__S__"),
             format!("{pre}echo a\r\n(echo b) {tail}")
+        );
+        // Only the bare `)` is left alone; any other line starting with `)` is wrapped.
+        assert_eq!(
+            shell_script("if 1==1 (\necho a\n) & echo b", "__S__"),
+            format!("{pre}if 1==1 (\r\necho a\r\n() & echo b) {tail}")
         );
         // A last line that closes the command's own block is not wrapped.
         assert_eq!(
