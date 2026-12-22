@@ -2,6 +2,10 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.5
+- "Open Firefox", "launch Firefox" and "switch to Firefox" now happen right away on Linux, without asking an AI model, when exactly one app (or, for a switch, one open window) has that name. A name that fits several apps, or none, still goes to the model, and FRIDAY never guesses. `friday feature find-launch off` turns it off.
+- On Windows, a command FRIDAY runs in the terminal now reports whether it worked: a failed command is no longer taken for a success, and when FRIDAY cannot tell, it says so.
+- `friday-ctl timings` shows where the time went in each ask, from accepting it to finishing or cancelling. It records only times, never your words, and nothing in private mode. `friday feature ask-timings off` turns it off.
 ## 0.33.4
 - Private mode now blocks the cloud from the very first moment: `friday private on` and the tray toggle switch the block on first, cancel what is running, and only then set up the local model, so no new question goes to a cloud model while that takes minutes. If the setup fails, the block stays until you turn private mode off yourself, and FRIDAY says so plainly. Data already sent cannot be taken back.
 - When FRIDAY says it did something it now says only what it saw: a step that was sent but not checked is reported as requested or started, not done; a terminal command reports its real exit status; and a step that may already have run is never quietly run a second time ("It may already have run; I did not retry it.").
