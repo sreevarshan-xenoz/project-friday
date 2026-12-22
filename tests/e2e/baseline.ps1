@@ -5,7 +5,8 @@
 # model reply is held 30 s (FAKE_MODEL_DELAY_<stage>), then `friday-ctl cancel`, timing the ack and
 # how long the goal takes to end; then cancel by id, and cancel while queued.
 # Informational: it writes the numbers and exits 0 unless it could not run at all (no binaries,
-# no Python). Counts and milliseconds only; lines are "key: value". A number this script cannot
+# no Python) or its own hermetic check failed (a hosted request succeeded, or a coding-agent CLI was
+# started): then it exits 1 after writing the file. Counts and milliseconds only; lines are "key: value". A number this script cannot
 # measure honestly on Windows is written `unsupported (<reason>)`, never a made-up value; one that
 # could not be taken this time is `unknown (<reason>)`.
 #
@@ -17,16 +18,26 @@
 #                 idle.wakeups_per_s is `unsupported`.
 #   ask / core-eval / zero-poll   run with bash (Git for Windows) exactly as the CI steps do; with
 #                 no bash they are `unsupported`, not zero.
+#   core_eval     on Windows core-eval.sh runs only its plain, selection and page cases (the screen
+#                 and private cases fake grim and hyprctl and are skipped there), so core_eval.total
+#                 is that subset, not the file's 32 cases; core_eval.subset says how many of the
+#                 file's cases that is.
+#   idle          this script runs idle.ps1 for 20 s (its own default is 45 s; IDLE_SECS or
+#                 -IdleSecs changes it), so the memory and CPU are of a shorter window.
 #
-# Hermetic: a temp LOCALAPPDATA, APPDATA, profile and TEMP per daemon, a dead proxy set before any
-# daemon starts (a held provider cannot fall back to a hosted free tier), no real network, never the
-# machine's own FRIDAY state. Every process it starts is stopped by its pid (taskkill /T /F), with
+# Hermetic, for the daemons this script starts itself (timings, open Firefox, the cancel runs): a
+# temp LOCALAPPDATA, APPDATA, profile and TEMP per daemon, a dead proxy set before any daemon
+# starts (a held provider cannot fall back to a hosted free tier), no real network, never the
+# machine's own FRIDAY state. The neighbours (ask.sh, core-eval.sh, zero-poll.sh, idle.ps1) get a
+# temp profile and the dead proxy here too, but they reuse their own isolation: ask.sh and
+# core-eval.sh strip the proxy variables and set their own HOME and state folders, and idle.ps1
+# sets its own state folder and drops the proxies; the same scripts already gate in CI. Every process it starts is stopped by its pid (taskkill /T /F), with
 # a final sweep. Nothing here runs `friday panic`, a lock, a power or an input command.
 #
 # Usage (PowerShell 7 only, as responsive.ps1; needs Python for the fake model):
 #   pwsh tests/e2e/baseline.ps1 [-Bin <folder with friday-daemon.exe and friday-ctl.exe>]
 #     (default: the MSI's folder)
-#   BASELINE_OUT=<file> writes there (default: a temp file, printed); IDLE_SECS as idle.ps1 (default 20);
+#   BASELINE_OUT=<file> writes there (default: a temp file, printed); IDLE_SECS (default 20 s here; idle.ps1's own default is 45);
 #   the table goes to $env:GITHUB_STEP_SUMMARY.
 param(
     [string]$Bin = '',
@@ -168,6 +179,22 @@ function Put-Unsupported([string]$key, [string]$why) { Put $key "unsupported ($w
 function Put-Unknown([string]$key, [string]$why) { Put $key "unknown ($why)" }
 
 # ---- the neighbours, through bash and idle.ps1 --------------------------------------------
+# A temp profile and a dead proxy for the neighbour processes (their own scripts may override it).
+function Set-Neighbour-Env {
+    $n = Join-Path $W 'nbr'
+    foreach ($d in 'home', 'local', 'roaming', 'tmp') { New-Item -ItemType Directory -Force (Join-Path $n $d) | Out-Null }
+    $dead = 'http://127.0.0.1:9'
+    if ($onWin) {
+        Set-Env 'USERPROFILE' (Join-Path $n 'home'); Set-Env 'LOCALAPPDATA' (Join-Path $n 'local'); Set-Env 'APPDATA' (Join-Path $n 'roaming')
+        Set-Env 'TEMP' (Join-Path $n 'tmp'); Set-Env 'TMP' (Join-Path $n 'tmp')
+    }
+    foreach ($k in 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy') { Set-Env $k $dead }
+    Set-Env 'NO_PROXY' '127.0.0.1,localhost'; Set-Env 'no_proxy' '127.0.0.1,localhost'
+}
+# Put-Timeout <keys...> <label>: every key of a neighbour that did not finish in time.
+function Put-Timeout([string[]]$keys, [string]$label) {
+    foreach ($k in $keys) { Put-Unknown $k "$label did not finish in $NEIGHBOUR_CAP_S s and was stopped" }
+}
 # Run-Neighbour <file> <args...>: stdout and stderr to a file under $W; returns exit code, text, ms.
 function Run-Neighbour([string]$file, [string[]]$argv, [string]$tag) {
     $log = Join-Path $W "$tag.out"
@@ -183,6 +210,10 @@ function Run-Neighbour([string]$file, [string[]]$argv, [string]$tag) {
 function Bash-Path([string]$p) { ($p -replace '\\', '/') }
 
 function Neighbours {
+    Set-Neighbour-Env
+    try { Neighbours-Run } finally { Restore-Env }
+}
+function Neighbours-Run {
     if (-not $bashExe) {
         foreach ($k in 'ask.checks_ok', 'ask.checks_failed', 'ask.exit', 'ask.wall_ms',
             'core_eval.passed', 'core_eval.total', 'core_eval.own_path_p50_ms', 'core_eval.own_path_p95_ms',
@@ -190,39 +221,58 @@ function Neighbours {
             Put-Unsupported $k 'no Git for Windows bash on this machine'
         }
     } else {
-        $binB = Bash-Path $Bin
+        $binB = Q (Bash-Path $Bin)
         Write-Host 'ask.sh'
         $r = Run-Neighbour $bashExe @('tests/e2e/ask.sh', $binB) 'ask'
-        Put 'ask.checks_ok' @($r.Text -split "`n" | Where-Object { $_ -match '^  ok' }).Count
-        Put 'ask.checks_failed' @($r.Text -split "`n" | Where-Object { $_ -match 'FAIL' }).Count
-        Put 'ask.exit' $r.Rc
+        if ($r.TimedOut) { Put-Timeout @('ask.checks_ok', 'ask.checks_failed', 'ask.exit') 'ask.sh' }
+        else {
+            # Case-sensitive, as baseline.sh's grep: "fails plainly" and a question with "Why" are not failures.
+            Put 'ask.checks_ok' @($r.Text -split "`n" | Where-Object { $_ -cmatch '^  ok' }).Count
+            Put 'ask.checks_failed' @($r.Text -split "`n" | Where-Object { $_ -cmatch 'FAIL' }).Count
+            Put 'ask.exit' $r.Rc
+        }
         Put 'ask.wall_ms' $r.Ms
 
         Write-Host 'core-eval.sh'
         $r = Run-Neighbour $bashExe @('tests/e2e/core-eval.sh', $binB) 'eval'
-        $m = [regex]::Match($r.Text, '(?m)^core ask: (\d+)/(\d+) passed')
-        if ($m.Success) { Put 'core_eval.passed' $m.Groups[1].Value; Put 'core_eval.total' $m.Groups[2].Value }
-        else { Put 'core_eval.passed' 'unknown'; Put 'core_eval.total' 'unknown' }
-        $m = [regex]::Match($r.Text, '(?m)^latency.*p50 (\d+) ms, p95 (\d+) ms')
-        if ($m.Success) { Put 'core_eval.own_path_p50_ms' $m.Groups[1].Value; Put 'core_eval.own_path_p95_ms' $m.Groups[2].Value }
-        else { Put 'core_eval.own_path_p50_ms' 'unknown'; Put 'core_eval.own_path_p95_ms' 'unknown' }
-        Put 'core_eval.exit' $r.Rc
+        if ($r.TimedOut) {
+            Put-Timeout @('core_eval.passed', 'core_eval.total', 'core_eval.own_path_p50_ms', 'core_eval.own_path_p95_ms', 'core_eval.exit') 'core-eval.sh'
+        } else {
+            $m = [regex]::Match($r.Text, '(?m)^core ask: (\d+)/(\d+) passed')
+            if ($m.Success) { Put 'core_eval.passed' $m.Groups[1].Value; Put 'core_eval.total' $m.Groups[2].Value }
+            else { Put-Unknown 'core_eval.passed' 'no "core ask: N/M passed" line in the output'; Put-Unknown 'core_eval.total' 'same' }
+            $m = [regex]::Match($r.Text, '(?m)^latency.*p50 (\d+) ms, p95 (\d+) ms')
+            if ($m.Success) { Put 'core_eval.own_path_p50_ms' $m.Groups[1].Value; Put 'core_eval.own_path_p95_ms' $m.Groups[2].Value }
+            else { Put-Unknown 'core_eval.own_path_p50_ms' 'no latency line in the output'; Put-Unknown 'core_eval.own_path_p95_ms' 'same' }
+            Put 'core_eval.exit' $r.Rc
+        }
+        # The cases Windows runs: not screen, not private (core-eval.sh skips those there).
+        $tsv = Join-Path $PSScriptRoot 'core-eval.tsv'
+        $kinds = @(Lines-Of $tsv | Where-Object { $_ -notmatch '^#' } | ForEach-Object { ($_ -split "`t")[0] -replace '\+.*$', '' })
+        $runs = @($kinds | Where-Object { $_ -ne 'screen' -and $_ -ne 'private' }).Count
+        Put 'core_eval.subset' "Windows runs $runs of the file's $($kinds.Count) cases (the screen and private cases are skipped there)"
         Put 'core_eval.wall_ms' $r.Ms
 
         Write-Host 'zero-poll.sh'
         $r = Run-Neighbour $bashExe @('tests/zero-poll.sh') 'zp'
-        $m = [regex]::Match($r.Text, '(?m)^zero-poll ok: (\d+) short timers')
-        if ($m.Success) { Put 'zero_poll.short_timers' $m.Groups[1].Value } else { Put 'zero_poll.short_timers' 'unknown' }
-        Put 'zero_poll.exit' $r.Rc
+        if ($r.TimedOut) { Put-Timeout @('zero_poll.short_timers', 'zero_poll.exit') 'zero-poll.sh' }
+        else {
+            $m = [regex]::Match($r.Text, '(?m)^zero-poll ok: (\d+) short timers')
+            if ($m.Success) { Put 'zero_poll.short_timers' $m.Groups[1].Value } else { Put-Unknown 'zero_poll.short_timers' 'no "zero-poll ok" line in the output' }
+            Put 'zero_poll.exit' $r.Rc
+        }
     }
 
     Write-Host 'idle.ps1'
     $r = Run-Neighbour $psExe @('-NoProfile', '-File', (Q (Join-Path $PSScriptRoot 'idle.ps1')), '-Bin', (Q $Bin), '-Secs', "$IdleSecs") 'idle'
-    $m = [regex]::Match($r.Text, 'cpu ([\d.]+)%.*memory (\d+) MB')
-    if ($m.Success) { Put 'idle.cpu_percent' $m.Groups[1].Value; Put 'idle.memory_mb' $m.Groups[2].Value }
-    else { Put 'idle.cpu_percent' 'unknown'; Put 'idle.memory_mb' 'unknown' }
+    if ($r.TimedOut) { Put-Timeout @('idle.cpu_percent', 'idle.memory_mb', 'idle.exit') 'idle.ps1' }
+    else {
+        $m = [regex]::Match($r.Text, 'cpu ([\d.]+)%.*memory (\d+) MB')
+        if ($m.Success) { Put 'idle.cpu_percent' $m.Groups[1].Value; Put 'idle.memory_mb' $m.Groups[2].Value }
+        else { Put-Unknown 'idle.cpu_percent' "no idle line in the output (exit $($r.Rc))"; Put-Unknown 'idle.memory_mb' 'same' }
+        Put 'idle.exit' $r.Rc
+    }
     Put-Unsupported 'idle.wakeups_per_s' 'Windows exposes no cheap per-second wakeup count; idle.ps1 prints the thread count only'
-    Put 'idle.exit' $r.Rc
 }
 
 # ---- the stand-in Windows host (the desktop adapter's other end, as in responsive.ps1) -----
@@ -387,7 +437,10 @@ $QUESTION = 'What does the Rust error E0308 mean?'
 # ---- timings and model calls ---------------------------------------------------------------
 function Timings {
     Write-Host 'timings and model calls'
-    if (-not (Up 'main')) { Put-Unknown 'timings.first_word_p50_ms' 'the daemon never started'; Down; return }
+    if (-not (Up 'main')) {
+        foreach ($k in 'first_word_p50_ms', 'first_word_p95_ms', 'whole_answer_p50_ms', 'whole_answer_p95_ms') { Put-Unknown "timings.$k" 'the daemon never started' }
+        Down; return
+    }
     foreach ($q in $QUESTION, 'Summarise this text: the quick brown fox.', 'What does chmod 700 do?') {
         $null = Ctl @('goal', '--wait', $q) 90000
     }
@@ -401,14 +454,17 @@ function Timings {
             Put "timings.$($pair[1])_p95_ms" ([int]([double]$m.Groups[2].Value * 1000))
         } else {
             Put-Unknown "timings.$($pair[1])_p50_ms" "friday-ctl timings gave no such line (exit $($r.Rc))"
-            Put-Unknown "timings.$($pair[1])_p95_ms" 'same'
+            Put-Unknown "timings.$($pair[1])_p95_ms" "friday-ctl timings gave no such line (exit $($r.Rc))"
         }
     }
     Down
 }
 function Open-Firefox {
     Write-Host 'open Firefox'
-    if (-not (Up 'open' 'desk')) { Put-Unknown 'open_firefox.model_calls_total' 'the daemon never started'; Down; return }
+    if (-not (Up 'open' 'desk')) {
+        foreach ($k in 'investigation', 'step', 'locate', 'answer', 'total') { Put-Unknown "open_firefox.model_calls_$k" 'the daemon (or its stand-in host) never started' }
+        Down; return
+    }
     $null = Ctl @('goal', '--wait', 'open Firefox') 120000
     foreach ($stage in 'investigation', 'step', 'locate', 'answer') { Put "open_firefox.model_calls_$stage" (Calls-Count "$stage ") }
     Put 'open_firefox.model_calls_total' @(Lines-Of (PP 'calls')).Count
@@ -485,7 +541,7 @@ try {
     Cancel-Queued
     # A coding-agent CLI started by anything here is a failure of its own.
     if ((Test-Path $agentCalls) -and (Read-Text $agentCalls).Trim()) {
-        Write-Host "FAIL: a coding-agent CLI was started: $(((Lines-Of $agentCalls) | Select-Object -First 3) -join ' ')"
+        Write-Host "FAIL: a coding-agent CLI was started ($(@(Lines-Of $agentCalls).Count) call(s) recorded; FRIDAY_BASELINE_KEEP=1 keeps the log)"
         $script:Hermetic = $false
     }
     $lines = @($script:Rows | ForEach-Object { "$($_.Key): $($_.Value)" })

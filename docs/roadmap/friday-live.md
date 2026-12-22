@@ -634,7 +634,7 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
-| T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, a draft until reviewed) | none |
+| T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, merged) | none |
 | R1 documents and checks | this branch | docs only | none |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
