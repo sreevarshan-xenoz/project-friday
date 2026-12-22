@@ -804,7 +804,8 @@ mod windows_tests {
             Some("[bar]\n"),
             "{shown:?}"
         );
-        let piped = run_cmd(&adapter, "echo a | findstr \"^a$\"").await;
+        // No space before the `|`: cmd's `echo` would pipe it as part of the text.
+        let piped = run_cmd(&adapter, "echo a| findstr \"^a$\"").await;
         assert!(piped.success, "{piped:?}");
         assert_eq!(piped.output["stdout"].as_str(), Some("a\n"), "{piped:?}");
         let multi = run_cmd(&adapter, "echo one\r\necho two\r\ncmd /c exit 3").await;
@@ -825,7 +826,8 @@ mod windows_tests {
         // The first call may carry what cmd prints at start; the checks are on later ones.
         run_cmd(&adapter, "echo warm up").await;
         let ok = run_cmd(&adapter, "echo ok").await;
-        let failed = run_cmd(&adapter, "echo before & cmd /c exit 3").await;
+        // No space before the `&`: cmd's `echo` would print it as part of the text.
+        let failed = run_cmd(&adapter, "echo before& cmd /c exit 3").await;
         for res in [&ok, &failed] {
             let seen = format!("{} {}", res.output, res.error.clone().unwrap_or_default());
             for noise in [
