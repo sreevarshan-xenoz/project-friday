@@ -1214,11 +1214,11 @@ PanelWindow {
   }
   function ringRun(id) {
     pet.ringOpen = false;
-    if (id === "screen") Quickshell.execDetached(["friday", "ask", "--screen", "What is on my screen, in short?"]);
-    else if (id === "selection") Quickshell.execDetached(["friday", "ask", "--selection", "Summarise this in a few sentences."]);
-    else if (id === "mute") Quickshell.execDetached(["friday", "mute", "pet", "--for", "1h"]);
-    else if (id === "private") Quickshell.execDetached(["friday", "private", Friday.privateMode ? "off" : "on"]);
-    else if (id === "panic") Quickshell.execDetached(["friday", "panic"]);
+    if (id === "screen") Launch.run(["friday", "ask", "--screen", "What is on my screen, in short?"]);
+    else if (id === "selection") Launch.run(["friday", "ask", "--selection", "Summarise this in a few sentences."]);
+    else if (id === "mute") Launch.run(["friday", "mute", "pet", "--for", "1h"]);
+    else if (id === "private") Launch.run(["friday", "private", Friday.privateMode ? "off" : "on"]);
+    else if (id === "panic") Launch.run(["friday", "panic"]);
     else if (id === "poke") { pet.rouse(false); pet.life(["touch", "poke"]); }
   }
   // A click away closes either card.
@@ -1442,7 +1442,7 @@ PanelWindow {
     const cmd = ["friday", "ask"].concat(what);
     if (verb !== "ask") cmd.push(q[verb]);
     pet.unstage();
-    Quickshell.execDetached(cmd);
+    Launch.run(cmd);
   }
   // The card: beside the pet, away from the pointer, nothing but what was
   // caught and what can be done with it.
@@ -1670,7 +1670,7 @@ PanelWindow {
     const q = t.trim();
     if (q === "" || !pet.askShown) return;
     pet.askOpen = false;
-    Quickshell.execDetached(["friday", "ask", q.startsWith("-") ? " " + q : q]);
+    Launch.run(["friday", "ask", q.startsWith("-") ? " " + q : q]);
   }
   // The microphone opens only for a press that is still held when voice is
   // known to be set up; every stop goes through stopTalk.
@@ -1684,7 +1684,7 @@ PanelWindow {
     pet.talking = false;
     // After `hold start` has returned, so the end cannot overtake the start.
     if (holdStart.running) pet.endPending = true;
-    else Quickshell.execDetached(["friday", "hold", "end"]);
+    else Launch.run(["friday", "hold", "end"]);
   }
   Process {
     id: voiceCmd
@@ -1707,7 +1707,7 @@ PanelWindow {
     command: ["friday", "hold", "start"]
     environment: ({ FRIDAY_HOLD_DELAY: "0" })
     onExited: {
-      if (pet.endPending) { pet.endPending = false; Quickshell.execDetached(["friday", "hold", "end"]); }
+      if (pet.endPending) { pet.endPending = false; Launch.run(["friday", "hold", "end"]); }
     }
   }
   // The listening look: a small microphone on a dimmed pose, still.
@@ -1829,7 +1829,7 @@ PanelWindow {
         MouseArea {
           anchors.fill: parent
           cursorShape: Qt.PointingHandCursor
-          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "private", "off"]); }
+          onClicked: { pet.menuOpen = false; Launch.run(["friday", "private", "off"]); }
         }
       }
       Label {
@@ -1841,7 +1841,7 @@ PanelWindow {
         MouseArea {
           anchors.fill: parent
           cursorShape: Qt.PointingHandCursor
-          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "panic"]); }
+          onClicked: { pet.menuOpen = false; Launch.run(["friday", "panic"]); }
         }
       }
     }
@@ -2071,7 +2071,7 @@ PanelWindow {
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }
       else if (pet.bubbleOn && !pet.bubbleBlocked) pet.toggleAsk(m.x);
-      else Quickshell.execDetached(["friday", "ask"]);
+      else Launch.run(["friday", "ask"]);
     }
   }
 
@@ -2093,7 +2093,7 @@ PanelWindow {
       const u = d.urls.length ? String(d.urls[0]) : "";
       if (!u.startsWith("file://")) return;
       const path = decodeURIComponent(u.slice(7));
-      Quickshell.execDetached(["friday", "ask", "@file \"" + path + "\" What is this, in short?"]);
+      Launch.run(["friday", "ask", "@file \"" + path + "\" What is this, in short?"]);
       d.acceptProposedAction();
     }
   }

@@ -82,7 +82,7 @@ Item {
     const q = t.trim();
     if (q === "" || !box.open) return;
     box.askOpen = false;
-    Quickshell.execDetached(["friday", "ask", q.startsWith("-") ? " " + q : q]);
+    Launch.run(["friday", "ask", q.startsWith("-") ? " " + q : q]);
   }
   // The microphone opens only for a press that is still held when voice is
   // known to be set up; every stop goes through stopTalk.
@@ -96,7 +96,7 @@ Item {
     box.talking = false;
     // After `hold start` has returned, so the end cannot overtake the start.
     if (holdStart.running) box.endPending = true;
-    else Quickshell.execDetached(["friday", "hold", "end"]);
+    else Launch.run(["friday", "hold", "end"]);
   }
   Process {
     id: voiceCmd
@@ -119,7 +119,7 @@ Item {
     command: ["friday", "hold", "start"]
     environment: ({ FRIDAY_HOLD_DELAY: "0" })
     onExited: {
-      if (box.endPending) { box.endPending = false; Quickshell.execDetached(["friday", "hold", "end"]); }
+      if (box.endPending) { box.endPending = false; Launch.run(["friday", "hold", "end"]); }
     }
   }
 

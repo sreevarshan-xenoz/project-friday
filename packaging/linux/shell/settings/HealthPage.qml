@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.common
 import qs.components
+import qs.link
 
 ColumnLayout {
   id: page
@@ -28,7 +29,7 @@ ColumnLayout {
   Flow {
     Layout.fillWidth: true
     spacing: 8
-    Chip { primary: true; text: "How is my computer doing?"; onClicked: Quickshell.execDetached(["friday", "ask", "How is my computer doing?"]) }
+    Chip { primary: true; text: "How is my computer doing?"; onClicked: Launch.run(["friday", "ask", "How is my computer doing?"]) }
     Chip { text: net.running ? "Checking…" : "My internet doesn't work"; onClicked: net.run() }
     Chip { text: slow.running ? "Looking…" : "Why is it slow?"; onClicked: slow.run() }
     Chip { text: check.running ? "Checking…" : "Check FRIDAY itself"; onClicked: check.run() }

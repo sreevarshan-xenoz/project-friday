@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.common
 import qs.components
+import qs.link
 
 ColumnLayout {
   id: page
@@ -17,7 +18,7 @@ ColumnLayout {
   readonly property bool free: provider === "opencode"
 
   function inTerminal(title, cmd) {
-    Quickshell.execDetached(["foot", "-T", "FRIDAY · " + title, "bash", "-c",
+    Launch.run(["foot", "-T", "FRIDAY · " + title, "bash", "-c",
       cmd + "; echo; read -rsn1 -p 'Press any key to close.'"]);
   }
 

@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The wallpaper picker (Super+Ctrl+T, `friday shell wallpaper`): FRIDAY's
 // wallpapers on an arc, the middle one large and tilting toward you, the
@@ -50,7 +51,7 @@ PanelWindow {
   }
   function apply(path) {
     if (!path) return;
-    Quickshell.execDetached(["friday", "wallpaper", path]);
+    Launch.run(["friday", "wallpaper", path]);
     open = false;
   }
   function label(path) {

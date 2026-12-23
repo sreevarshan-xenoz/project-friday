@@ -6,6 +6,7 @@ import Quickshell.WindowManager
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Workspace slots for this bar's monitor: the active one is a wide ember
 // bar, occupied ones a solid dot, empty ones a faint dot. Click to go there,
@@ -96,7 +97,7 @@ Item {
   implicitHeight: ring ? ringItem.implicitHeight : vertical ? row.implicitHeight + 16 : 24
 
   function go(target) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + target + "\" })"]);
+    Launch.run(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + target + "\" })"]);
   }
 
   // Not Hyprland: step to the neighbouring workspace.

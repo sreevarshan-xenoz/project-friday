@@ -7,6 +7,7 @@ import Quickshell.Services.Mpris
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Quick settings and the notification history. Tiles toggle (right click on
 // Wi-Fi opens network settings); sliders drag or scroll.
@@ -143,7 +144,7 @@ FocusScope {
               onClicked: {
                 Config.set("style", modelData.style);
                 Config.set("palette", modelData.palette);
-                Quickshell.execDetached(["friday", "shell", "preset", modelData.name]);
+                Launch.run(["friday", "shell", "preset", modelData.name]);
               }
             }
           }
@@ -163,7 +164,7 @@ FocusScope {
               // window gaps, rounding and borders to it.
               onClicked: {
                 Config.set("style", modelData);
-                Quickshell.execDetached(["friday", "shell", "style", modelData]);
+                Launch.run(["friday", "shell", "style", modelData]);
               }
             }
           }
@@ -277,7 +278,7 @@ FocusScope {
               // window gaps, rounding and borders to it.
               onClicked: {
                 Config.set("palette", modelData);
-                Quickshell.execDetached(["friday", "shell", "palette", modelData]);
+                Launch.run(["friday", "shell", "palette", modelData]);
               }
             }
           }

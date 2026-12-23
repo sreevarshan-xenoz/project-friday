@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.link
 
 // The first backlight in /sys/class/backlight, read from sysfs and set with
 // brightnessctl. `ready` is false on machines without one (desktops, VMs).
@@ -74,6 +75,6 @@ Singleton {
     root.setting = true;
     settle.restart();
     root.raw = Math.round(pct / 100 * max);
-    Quickshell.execDetached(["brightnessctl", "-q", "-d", device, "set", pct + "%"]);
+    Launch.run(["brightnessctl", "-q", "-d", device, "set", pct + "%"]);
   }
 }
