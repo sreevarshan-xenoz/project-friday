@@ -26,9 +26,15 @@ public static class WatchWindow
             var p = frame.Message.Payload;
             var id = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("id", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
             var cancel = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("cancel", out var c) && c.ValueKind == JsonValueKind.True;
+            // {live: true}: how many watches are open now, for the end-to-end rest check.
+            var live = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("live", out var l) && l.ValueKind == JsonValueKind.True;
             var watch = WindowWatch.Find(id);
             BridgeResponse response;
-            if (watch is null || cancel)
+            if (live)
+            {
+                response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { live = WindowWatch.Live }) };
+            }
+            else if (watch is null || cancel)
             {
                 if (cancel) watch?.Cancel();
                 response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { seen = false, watching = false }) };

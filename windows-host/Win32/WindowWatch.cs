@@ -48,9 +48,25 @@ public sealed class WindowWatch
     /// <summary>Milliseconds from the start of the watch to the window seen.</summary>
     public long SeenAtMs => Interlocked.Read(ref _seenAtMs);
 
+    /// <summary>The latest watch if it has this id, finished or not: a window seen before its answer
+    /// was asked for is still the answer (the finished watch holds only its result: no hook, no
+    /// thread, no timer).</summary>
     public static WindowWatch? Find(string id)
     {
         lock (Gate) return _current is { } w && w._id == id ? w : null;
+    }
+
+    /// <summary>How many watches are open now (hooked, with a thread): 0 at rest. For the
+    /// end-to-end test that nothing listens at rest.</summary>
+    public static int Live
+    {
+        get
+        {
+            WindowWatch? w;
+            lock (Gate) w = _current;
+            if (w is null) return 0;
+            lock (w._lock) return w._ended ? 0 : 1;
+        }
     }
 
     /// <summary>Subscribes and takes the baseline for <paramref name="programPath"/>; null when
@@ -102,7 +118,6 @@ public sealed class WindowWatch
         if (seen) Interlocked.Exchange(ref _seenAtMs, _clock.ElapsedMilliseconds);
         _timer?.Dispose();
         _timer = null;
-        lock (Gate) { if (ReferenceEquals(_current, this)) _current = null; }
         // Stops the message loop; the thread unhooks as it leaves.
         if (_threadId != 0) Api.PostThreadMessage(_threadId, Api.WM_QUIT, UIntPtr.Zero, IntPtr.Zero);
         _done.TrySetResult(seen);
