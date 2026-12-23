@@ -119,6 +119,11 @@ s = open(sys.argv[1]).read()
 for old, new in [
     ('FRIDAY_SPOKEN=1 exec bash "$0" ask "$text"', 'echo "ask $text" >>"$HOME/calls"; return 0'),
     ('exec bash "$0" ask\n', '{ echo tap >>"$HOME/calls"; return 0; }\n'),
+    # A shell timer that is late (a busy machine): the delay's sleep takes FAKE_TIMER_LATE more.
+    ('        sleep "$delay"\n        if $early; then', '        sleep "$delay"; sleep "${FAKE_TIMER_LATE:-0}"\n        if $early; then'),
+    # What a press folder holds when it is taken away: a recording written for a tap is found
+    # here, whoever wrote it and whenever (no poller needed).
+    ('friday_hold_rm() { rm -rf "$1";', 'friday_hold_rm() { ls -d "$1"/rec.wav* >>"$HOME/written" 2>/dev/null || true; rm -rf "$1";'),
     (
         '  pill() { command -v quickshell >/dev/null 2>&1 && timeout 3 bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }\n',
         '  pill() { sleep "${FAKE_CARD_SLOW:-0}"; echo "$*" >>"$HOME/card"; }\n',
@@ -127,12 +132,21 @@ for old, new in [
         '  hold)\n    shift\n    friday_hold "$@"\n    ;;\n',
         '  hold)\n    shift\n    friday_hold "$@"\n    ;;\n'
         '  holdrace) friday_hold start; [ -z "${2:-}" ] || sleep "$2"; friday_hold end ;;\n'
-        '  holdtwo) friday_hold start; ( friday_hold end ) & sleep 0.03; friday_hold start;'
-        ' sleep "${2:-1.2}"; friday_hold end; wait ;;\n'
+        # The second press comes once the first's stop flag is down (or its folder is gone): the
+        # first is closing when the second begins.
+        '  holdtwo) friday_hold start; ( friday_hold end ) &'
+        ' for _ in $(seq 200); do compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/press-*/stop" >/dev/null && break;'
+        ' compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/press-*" >/dev/null || break; sleep 0.01; done;'
+        ' friday_hold start; sleep "${2:-1.2}"; friday_hold end; wait ;;\n'
         # The recorder is up first: on a busy machine a release before it is a tap, and rightly so.
         '  holdcancel) rm -f "$HOME/rec-started"; friday_hold start; for _ in $(seq 100); do [ -s "$HOME/rec-started" ] && break;'
         ' sleep 0.05; done; sleep "${2:-0.3}"; ( friday_hold end ) & friday_hold cancel; wait ;;\n'
         '  holdtimed) friday_hold start; sleep 0.6; t0=$(date +%s%N); friday_hold end; echo $(( ($(date +%s%N) - t0) / 1000000 )) >>"$HOME/end-ms" ;;\n'
+        # Super+Y held, then Super+Shift+Y pressed: the first press is still open. How many
+        # recorders are alive 0.3 s after the second press, then the second is released.
+        '  holdsuper) friday_hold start; sleep "${2:-0.8}"; friday_hold start; sleep 0.3; n=0;'
+        ' for p in $(cat "$HOME/ctl-pids" 2>/dev/null); do st=X; read -r _ _ st _ <"/proc/$p/stat" 2>/dev/null || true; case "${st:-X}" in Z|X) ;; *) n=$((n + 1)) ;; esac; done;'
+        ' echo $n >"$HOME/ctl-alive"; sleep 0.7; friday_hold end ;;\n'
         '  holdcancel2) friday_hold start; sleep 0.1; friday_hold cancel; sleep "${2:-0.5}"; friday_hold end ;;\n'
         '  holdrm) friday_hold start; sleep 0.5; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*; sleep "${2:-0.5}" ;;\n'
         # Record at press: the fake microphone has been on since the press (T0).
@@ -240,7 +254,15 @@ answer_stalled() {
   else no "answer stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")]"; fi
 }
 # Whether a process runs: one that was killed and not yet collected (a zombie) does not.
-running() { [[ -r "/proc/$1/stat" && "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)" != [ZX] && -n "$(cat "/proc/$1/comm" 2>/dev/null)" ]]; }
+# (Bash builtins only, so a busy machine is not made busier by asking.)
+alive() {
+  local st
+  [[ -r "/proc/$1/stat" ]] || return 1
+  { st=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+  st=${st##*) }
+  [[ -n $st && ${st:0:1} != [ZX] ]]
+}
+running() { alive "$1"; }
 # The same, but a process that was just told to stop has a moment to go.
 gone_soon() { local _; for _ in $(seq 20); do running "$1" || return 0; sleep 0.05; done; return 1; }
 barge() { # clean|stalled
@@ -295,13 +317,13 @@ hold() { # name plan seconds-held
 }
 # Nothing of a scenario's recorders may still be alive, and no press folder left.
 quiet_after() {
-  local pid alive=0 left
+  local pid up=0 left
   for pid in $(cat "$HOME/rec-pids" 2>/dev/null); do
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    kill -0 "$pid" 2>/dev/null && alive=$((alive + 1))
+    for _ in 1 2 3 4 5 6 7 8 9 10; do alive "$pid" || break; sleep 0.1; done
+    ! alive "$pid" || up=$((up + 1))
   done
   left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null | wc -l)
-  [[ $alive -eq 0 && $left -eq 0 ]] || { echo "left over: $alive recorder(s), $left press folder(s) $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; return 1; }
+  [[ $up -eq 0 && $left -eq 0 ]] || { echo "left over: $up recorder(s), $left press folder(s) $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; return 1; }
 }
 hold_clean() {
   local t0 t1
@@ -462,14 +484,16 @@ latched_then_super_y() {
 # Cancelled during the hold delay (and released before or after it): never opens the ask box.
 cancel_in_delay() {
   local rel=$1 i bad=0
+  ctl_wrap
   for i in $(seq 20); do
     : >"$HOME/calls"
     FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:5.0" \
       timeout 30 bash "$W/friday-hold-copy" holdcancel2 "$rel" >/dev/null 2>&1 || true
     [[ ! -s "$HOME/calls" ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
   done
-  # (The microphone was open from the press: most of the 20 recorders were up before the cancel.)
-  [[ $(wc -l <"$HOME/rec-pids") -ge 10 ]] || { bad=$((bad + 1)); echo "recorders started: $(wc -l <"$HOME/rec-pids") of 20"; }
+  # (The microphone was open from the press: a recorder was started by every one of the 20 presses,
+  # whether or not it got as far as pw-record before the cancel.)
+  [[ $(wc -l <"$HOME/ctl-pids") -eq 20 ]] || { bad=$((bad + 1)); echo "recorders started: $(wc -l <"$HOME/ctl-pids") of 20"; }
   if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: cancelled 0.1 s into the delay, released ${rel} s after: the microphone was open, nothing asked or said, no recorder or folder left"
   else no "cancel in the delay (release $rel): bad=$bad notes=[$(cat "$HOME/notes")]"; fi
 }
@@ -540,71 +564,65 @@ cue_env() {
   export PATH="$HOME/cuebin:$PATH" FRIDAY_SOUNDS_DIR="$HOME/sounds"
 }
 switch_off() { mkdir -p "$XDG_CONFIG_HOME/friday"; echo listen-at-press >>"$XDG_CONFIG_HOME/friday/features-off"; }
-# Anything written for a press while it runs: a poller that notes any recording file (or its
-# .part or .missed) in a press folder. A tap must never make one.
-watch_writes() {
-  ( while [[ ! -e "$HOME/watch-stop" ]]; do
-      for f in "$XDG_RUNTIME_DIR"/friday-hold-*/press-*/rec.wav*; do [[ -e $f ]] && echo "$f" >>"$HOME/written"; done
-      sleep 0.004
-    done ) &
-  WATCH=$!
-}
-unwatch() { : >"$HOME/watch-stop"; wait "$WATCH" 2>/dev/null || true; }
-# friday-ctl and the last pw-record started are gone, and no press folder is left, within MAX
-# tenths of a second... (default 0.5 s) of now.
-gone_in_half_second() {
-  local last ctl _ left
-  last=$(tail -1 "$HOME/rec-pids" 2>/dev/null); ctl=$(tail -1 "$HOME/ctl-pids" 2>/dev/null)
-  for _ in $(seq $(( ${1:-25} ))); do
-    left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null | wc -l)
-    { [[ -z "$last" ]] || ! kill -0 "$last" 2>/dev/null; } && { [[ -z "$ctl" ]] || ! kill -0 "$ctl" 2>/dev/null; } \
-      && [[ $left -eq 0 ]] && return 0
-    sleep 0.02
-  done
-  return 1
-}
-# Every friday-ctl the hold starts is noted (its pid, kept by exec): the recorder a press starts.
+# (A recording a tap wrote would be found when its press folder is taken away: the copy of
+# the hold script logs what a folder holds then, in $HOME/written. No poller.)
+# Every friday-ctl the hold starts is noted (its pid, kept by exec, and its arguments): the
+# recorder a press starts. FAKE_CTL_LATE makes a recorder start that many seconds late.
 ctl_wrap() {
   mkdir -p "$HOME/ctlbin"
-  printf '#!/bin/sh\necho $$ >>"%s/ctl-pids"\nexec "%s" "$@"\n' "$HOME" "$CTL" >"$HOME/ctlbin/friday-ctl"
-  chmod +x "$HOME/ctlbin/friday-ctl"; : >"$HOME/ctl-pids"
+  printf '#!/bin/sh\necho $$ >>"%s/ctl-pids"\necho "$*" >>"%s/ctl-args"\n[ -z "$FAKE_CTL_LATE" ] || sleep "$FAKE_CTL_LATE"\nexec "%s" "$@"\n' \
+    "$HOME" "$HOME" "$CTL" >"$HOME/ctlbin/friday-ctl"
+  chmod +x "$HOME/ctlbin/friday-ctl"; : >"$HOME/ctl-pids"; : >"$HOME/ctl-args"
   export PATH="$HOME/ctlbin:$PATH"
 }
-# Every pid in a file is gone.
-all_gone() { local pid; for pid in $(cat "$1" 2>/dev/null); do kill -0 "$pid" 2>/dev/null && return 1; done; return 0; }
+# Every pid in a file is gone (a zombie is gone).
+all_gone() { local pid; for pid in $(cat "$1" 2>/dev/null); do ! alive "$pid" || return 1; done; return 0; }
+# Every recorder a press started (friday-ctl and pw-record) is gone within REC steps of 20 ms, and
+# no press folder is left within FOLDER steps (a tap's folder goes when its timer is over).
+settle() { # REC FOLDER
+  local rec=${1:-25} fold=${2:-25} i rec_ok="" fold_ok=""
+  for ((i = 0; i <= fold || i <= rec; i++)); do
+    [[ -n $rec_ok ]] || { all_gone "$HOME/rec-pids" && all_gone "$HOME/ctl-pids" && rec_ok=$i; }
+    [[ -n $fold_ok ]] || { compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/press-*" >/dev/null || fold_ok=$i; }
+    [[ -n $rec_ok && -n $fold_ok ]] && break
+    sleep 0.02
+  done
+  [[ -n $rec_ok && $rec_ok -le $rec && -n $fold_ok && $fold_ok -le $fold ]]
+}
+# Everything a round leaves behind, cleared before the next: no round can pass on another's marks.
+clear_round() { : >"$HOME/calls"; : >"$HOME/card"; : >"$HOME/notes"; rm -f "$HOME/tap-ms" "$HOME/cue" "$HOME/music" "$HOME/written" "$HOME/whisper-calls" "$HOME/whisper-files"; }
 # Twenty taps, each released MS after its press (a driver in one process, so the release lands
-# on time; a round the machine made too slow to be a tap is done again). Never heard, never
-# shown: no card, no cue, no music command, no file in the press folder, the recorder gone and
-# the folder gone within 0.5 s, the ask box opened for each.
+# on time). The hold delay is long (1.5 s, as in the cli group) so that a slow machine can never
+# turn a tap into a hold; a round that was one anyway is done again. Every round is on its own
+# (everything it leaves is cleared before the next): never heard, never shown (no card, no cue,
+# no music command), no recording in the press folder, the recorder gone within 0.5 s and the folder
+# gone when the timer is over, the ask box opened.
 taps_at() { # MS [--type]
-  local ms=$1 kind=${2:-} tries=0 taps=0 bad=0 late=0 secs el
+  local ms=$1 kind=${2:-} tries=0 taps=0 bad=0 late=0 secs el n0 n1
   secs=$(awk -v ms="$ms" 'BEGIN { printf "%.3f", ms / 1000 }')
-  cue_env; ctl_wrap; : >"$HOME/rec-pids"; watch_writes
+  cue_env; ctl_wrap; : >"$HOME/rec-pids"
   while [[ $taps -lt 20 && $tries -lt 60 ]]; do
-    tries=$((tries + 1)); : >"$HOME/calls"; rm -f "$HOME/tap-ms"
-    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:3.0" \
+    tries=$((tries + 1)); clear_round; n0=$(wc -l <"$HOME/ctl-pids")
+    FRIDAY_HOLD_DELAY=1.5 FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:3.0" \
       timeout 30 bash "$W/friday-hold-copy" holdtapt "$secs" $kind >/dev/null 2>&1 || true
     el=$(awk '{print $1}' "$HOME/tap-ms" 2>/dev/null || echo 9999)
-    if [[ ${el:-9999} -gt 360 ]]; then   # too slow to be a tap: it was a hold; its card and cue are its own
-      late=$((late + 1)); sleep 0.6; : >"$HOME/card"; rm -f "$HOME/cue" "$HOME/music"; continue
+    if [[ ${el:-9999} -gt 1400 ]]; then   # too slow to be a tap: it was a hold, its own business
+      late=$((late + 1)); settle 100 200 || true; continue
     fi
     taps=$((taps + 1))
     if [[ -z $kind ]]; then [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); echo "round $tries: calls=[$(cat "$HOME/calls")]"; }
     else [[ ! -s "$HOME/calls" ]] && ls "$XDG_RUNTIME_DIR"/friday-hold-*/lasttap >/dev/null 2>&1 || { bad=$((bad + 1)); echo "round $tries: voice typing tap calls=[$(cat "$HOME/calls")]"; }; fi
-    gone_in_half_second || { bad=$((bad + 1)); echo "round $tries: a recorder or folder was left for 0.5 s"; }
-    # Each round on its own: a tap shows no card, plays no cue, runs no music command.
+    settle 25 150 || { bad=$((bad + 1)); echo "round $tries: a recorder was left for 0.5 s or a folder for 3 s"; }
+    n1=$(wc -l <"$HOME/ctl-pids")
+    [[ $((n1 - n0)) -eq 1 ]] || { bad=$((bad + 1)); echo "round $tries: $((n1 - n0)) recorders started"; }
+    [[ ! -s "$HOME/written" && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
+      || { bad=$((bad + 1)); echo "round $tries: written=[$(cat "$HOME/written" 2>/dev/null)] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes) notes=[$(cat "$HOME/notes")]"; }
     [[ ! -s "$HOME/card" && ! -e "$HOME/cue" && ! -e "$HOME/music" ]] \
       || { bad=$((bad + 1)); echo "round $tries: card=[$(cat "$HOME/card" 2>/dev/null)] cue=[$(cat "$HOME/cue" 2>/dev/null)] music=[$(cat "$HOME/music" 2>/dev/null)]"; }
   done
-  unwatch
-  local started; started=$(wc -l <"$HOME/ctl-pids")
-  # Every press started exactly one recorder (friday-ctl) and each ended; at 150 ms and later some
-  # got as far as pw-record (before that, friday-ctl may see the release first).
-  if [[ $taps -eq 20 && $bad -eq 0 && ! -e "$HOME/written" && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" \
-        && $started -eq $((taps + late)) ]] && all_gone "$HOME/ctl-pids" && all_gone "$HOME/rec-pids" \
-     && [[ $(wc -l <"$HOME/rec-pids") -ge $(( ms >= 150 ? 1 : 0 )) ]] && quiet_after; then
-    ok "taps: 20 released $ms ms after the press${kind:+ ($kind)}: a recorder was started at each press ($started friday-ctl, $(wc -l <"$HOME/rec-pids") of them reached pw-record) and every one ended, the ask box opened every time, nothing written, nothing heard, no card, cue or music command in any round, recorder and folder gone within 0.5 s ($late too slow to be a tap, done again)"
-  else no "taps at $ms ms $kind: taps=$taps bad=$bad late=$late started=$started written=[$(cat "$HOME/written" 2>/dev/null)] whisper=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) recorders=$(wc -l <"$HOME/rec-pids") notes=[$(cat "$HOME/notes")]"; fi
+  if [[ $taps -eq 20 && $bad -eq 0 ]] && all_gone "$HOME/ctl-pids" && all_gone "$HOME/rec-pids" && quiet_after; then
+    ok "taps: 20 released $ms ms after the press${kind:+ ($kind)}: one recorder started at each press, every one ended within 0.5 s, the ask box opened every time, in no round anything written, heard, said, shown (card), played (cue) or run (music command), no folder left ($late too slow to be a tap, done again)"
+  else no "taps at $ms ms $kind: taps=$taps bad=$bad late=$late recorders=$(wc -l <"$HOME/ctl-pids") notes=[$(cat "$HOME/notes")]"; fi
 }
 tap_0() { taps_at 0; }
 tap_50() { taps_at 50; }
@@ -682,16 +700,17 @@ panic_no_mic() {
     ok "panic on: 3 taps and 3 holds of a second open no microphone at all (no friday-ctl, no pw-record), each says FRIDAY is stopped, no card, no cue"
   else no "panic hold: bad=$bad held=[$held] recorders=[$(cat "$HOME/rec-pids" 2>/dev/null)] ctl=[$(cat "$HOME/ctl-pids" 2>/dev/null)] notes=$(grep -c "The panic switch is on" "$HOME/notes")"; fi
 }
-# A press folder that cannot be written (a full or read-only runtime folder), and one whose decision file
-# stays empty: the release still ends the recorder (the flag cannot be made, so by signal or, with no pid
-# kept either, because the recorder gives up by itself 0.6 s after the press), the ask box opens for a tap,
-# and no folder is left. FAKE_PRESS says how: ro (the folder is made read-only) or empty (an empty mode file).
+# A press folder that cannot be written (a full or read-only runtime folder): the microphone is not
+# opened at the press at all (the mark that tells the release cannot be made), the press is today's;
+# and one whose decision file stays empty (a folder that takes the mark): the recorder is open from
+# the press, no word ever comes, and everything ends as a tap, keeping nothing. Either way the ask box
+# opens for a tap and no recorder or folder is left.
 bad_folder() { # ro|empty
   local kind=$1 i bad=0 rounds=0 secs
   ctl_wrap; : >"$HOME/rec-pids"
   mkdir -p "$HOME/fakebin"
   printf '#!/bin/sh\n"%s" "$@"; rc=$?\nfor a; do case "$a" in */press-*) %s ;; esac; done\nexit $rc\n' "$(command -v mkdir)" \
-    "$([[ $kind == ro ]] && echo ': >"$a/early"; chmod 500 "$a"' || echo ': >"$a/mode"')" >"$HOME/fakebin/mkdir"
+    "$([[ $kind == ro ]] && echo 'chmod 500 "$a"' || echo ': >"$a/mode"')" >"$HOME/fakebin/mkdir"
   chmod +x "$HOME/fakebin/mkdir"
   for secs in 0.05 1.0; do
     for i in 1 2 3 4 5; do
@@ -707,23 +726,29 @@ bad_folder() { # ro|empty
     note="the read-only folders are taken away by the test"
     sleep 1.2; chmod -R u+w "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*
   else
-    gone_in_half_second 60 || { bad=$((bad + 1)); echo "a recorder or folder was left for 1.2 s: $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; }
+    settle 60 80 || { bad=$((bad + 1)); echo "a recorder or folder was left for 1.2 s: $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; }
   fi
-  if [[ $bad -eq 0 && $(wc -l <"$HOME/ctl-pids") -eq $rounds && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
+  local want=$rounds; [[ $kind == ro ]] && want=0
+  if [[ $bad -eq 0 && $(wc -l <"$HOME/ctl-pids") -eq $want && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
      && all_gone "$HOME/ctl-pids" && all_gone "$HOME/rec-pids" && quiet_after; then
-    ok "press folder ($kind): $rounds presses (50 ms and 1 s) each started a recorder, each opened the ask box, every recorder ended within 1.2 s, nothing heard, $note"
+    ok "press folder ($kind): $rounds presses (50 ms and 1 s) each opened the ask box, $want recorders started (none for a folder that cannot take the mark), every recorder ended within 1.2 s, nothing heard, $note"
   else no "bad press folder ($kind): bad=$bad started=$(wc -l <"$HOME/ctl-pids") of $rounds notes=[$(cat "$HOME/notes")]"; fi
 }
 bad_folder_ro() { bad_folder ro; }
 bad_folder_empty() { bad_folder empty; }
 # The recorder's memory is not dumped: /proc/PID/environ of a process that may not dump belongs to root.
 recorder_not_dumpable() {
-  local pid owner plain
+  local pid owner plain _
+  : >"$HOME/rec-pids"
   FAKE_MIC_PLAN="tone:5.0" "$CTL" listen record "$HOME/d.wav" --max 5 --stop-flag "$HOME/d.stop" --decide "$HOME/d.mode" & pid=$!
-  sleep 0.3; owner=$(stat -c %u "/proc/$pid/environ" 2>/dev/null || echo none)
+  # (Until the recorder has been going: its own recorder child is up, so its set-up is long done.)
+  for _ in $(seq 150); do [[ -s "$HOME/rec-pids" ]] && break; sleep 0.02; done
+  owner=$(stat -c %u "/proc/$pid/environ" 2>/dev/null || echo none)
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+  : >"$HOME/rec-pids"
   FAKE_MIC_PLAN="tone:5.0" "$CTL" listen record "$HOME/d2.wav" --max 5 & pid=$!
-  sleep 0.3; plain=$(stat -c %u "/proc/$pid/environ" 2>/dev/null || echo none)
+  for _ in $(seq 150); do [[ -s "$HOME/rec-pids" ]] && break; sleep 0.02; done
+  plain=$(stat -c %u "/proc/$pid/environ" 2>/dev/null || echo none)
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
   if [[ "$owner" == 0 && "$plain" == "$(id -u)" ]]; then ok "listen record with a decision file may not be core-dumped (its /proc files belong to root); a plain one is as before"
   else no "dumpable: with --decide the owner is [$owner], without [$plain]"; fi
@@ -756,13 +781,34 @@ wp_cases() {
   rm -f "$etc/wireplumber.conf.d/10-fast.conf"
   printf 'wireplumber.settings = {\n  bluetooth.autoswitch-switch-timeout = 2000\n}\n' >"$etc/wireplumber.conf.d/10-slow.conf"
   expect "raised to 2000 ms" 3
+  rm -f "$etc/wireplumber.conf.d/10-slow.conf"
+  printf '# bluetooth.autoswitch-switch-timeout = 100\n  // bluetooth.autoswitch-switch-timeout = { default = 5 }\n' >"$mine/60-commented.conf"
+  expect "the low value only in comments" 3
+  printf 'wireplumber.settings.schema = {\n  bluetooth.autoswitch-switch-timeout = { default = 100 }\n}\n' >"$mine/60-commented.conf"
+  expect "a drop-in that sets the default to 100 (one line)" 0
+  printf 'wireplumber.settings.schema = {\n  bluetooth.autoswitch-switch-timeout = {\n    default = 100\n  }\n}\n' >"$mine/60-commented.conf"
+  expect "a drop-in that sets the default to 100 (a block)" 0
+  printf 'wireplumber.settings.schema = {\n  bluetooth.autoswitch-switch-timeout = {\n    min = 0\n  }\n  other = {\n    default = 100\n  }\n}\n' >"$mine/60-commented.conf"
+  expect "a 100 that belongs to another setting after its block closed" 3
+  rm -f "$mine/60-commented.conf"
+  mkdir -p "$XDG_STATE_HOME/wireplumber"; printf '[sm-settings]\nbluetooth.autoswitch-switch-timeout=300\n' >"$XDG_STATE_HOME/wireplumber/sm-settings"
+  expect "saved with wpctl at 300 ms (sm-settings)" 0
+  printf '[sm-settings]\nbluetooth.autoswitch-switch-timeout=900\n' >"$XDG_STATE_HOME/wireplumber/sm-settings"
+  expect "saved with wpctl at 900 ms" 3
+  rm -f "$XDG_STATE_HOME/wireplumber/sm-settings"
+  expect "the saved setting removed again" 3
+  mkdir -p "$W/wp-new-$$/wireplumber.conf.d"; printf 'wireplumber.settings = {\n  bluetooth.autoswitch-switch-timeout = 0\n}\n' >"$W/wp-new-$$/wireplumber.conf.d/90-fast.conf"
+  expect "lowered in the shipped wireplumber.conf.d" 0
+  rm -f "$W/wp-new-$$/wireplumber.conf.d/90-fast.conf"
+  expect "that shipped drop-in removed" 3
+  ! compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/wp-wait.*" >/dev/null || { bad=$((bad + 1)); echo "a temporary answer file was left"; }
   wp_conf "$W/wp-old-$$" none; export FRIDAY_WP_SHARE="$W/wp-old-$$"
   expect "an old WirePlumber (no such wait)" 0
   export FRIDAY_WP_SHARE="$W/wp-missing-$$"
   expect "no WirePlumber (no settings file)" 0
   sleep 0.6   # (today's order takes the folder of a tap when its 0.4 s are over)
   if [[ $bad -eq 0 ]] && quiet_after; then
-    ok "record at press needs a WirePlumber that waits: new yes, kept answer (awk ran once), lowered in the person's file or /etc no, raised yes, old no, missing no; no folder or recorder left"
+    ok "record at press needs a WirePlumber that waits: new yes, kept answer (awk ran once), lowered in the person's file, /etc, the shipped drop-ins, a schema drop-in or the saved sm-settings no (commented lines and other settings do not count), raised yes, old no, missing no; no folder or recorder left"
   else no "WirePlumber cases: bad=$bad"; fi
 }
 # What a tap costs: the release's own time (the ask box opens when it returns), the switch on and
@@ -781,6 +827,75 @@ tap_latency() {
   local mon=${on%/*} moff=${off%/*}
   if [[ $mon -le $((moff + 10)) ]]; then ok "taps: the ask box opens no later with the microphone open from the press (median ${mon} ms against ${moff} ms with the switch off)"
   else no "tap latency: on $on, off $off"; fi
+}
+
+# A hold is never lost or cut because the machine is slow. The shell's timer is late (the delay's
+# sleep takes TL more seconds), the recorder starts late (CL), or both; the key is held HOLD s.
+# Only a release says tap, and it does by its own clock, so each of these is a hold that asks, with
+# what was heard from the recorder's start to the release in the recording; and a tap through a late
+# timer is still a tap, heard by nothing.
+slow_hold() { # TL CL HOLD
+  local tl=$1 cl=$2 hold=$3 i bad=0 want got
+  ctl_wrap; cue_env
+  want=$(awk -v h="$hold" -v c="$cl" 'BEGIN { printf "%d", (h - c - 0.3) * 16000 }')
+  for i in 1 2 3; do
+    clear_round
+    FAKE_TIMER_LATE=$tl FAKE_CTL_LATE=$cl FAKE_WHISPER_REPORT=1 FAKE_MIC_PLAN="tone:6.0" \
+      timeout 40 bash "$W/friday-hold-copy" holdrace "$hold" >/dev/null 2>&1 || true
+    got=$(sed -n 's/^ask heard samples=\([0-9]*\) .*/\1/p' "$HOME/calls")
+    [[ -n $got && $got -ge $want && $(wc -l <"$HOME/whisper-calls") -eq 1 && ! -s "$HOME/notes" ]] \
+      || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")] wanted at least $want samples, notes=[$(cat "$HOME/notes")]"; }
+    settle 50 100 || { bad=$((bad + 1)); echo "round $i: something was left"; }
+  done
+  # And a tap released before the delay is over is a tap, whoever is late.
+  clear_round
+  FAKE_TIMER_LATE=$tl FAKE_CTL_LATE=$cl FRIDAY_HOLD_DELAY=1.5 FAKE_MIC_PLAN="tone:6.0" \
+    timeout 40 bash "$W/friday-hold-copy" holdrace 0.1 >/dev/null 2>&1 || true
+  [[ "$(cat "$HOME/calls")" == tap && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
+    || { bad=$((bad + 1)); echo "tap: calls=[$(cat "$HOME/calls")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no)"; }
+  settle 100 200 || { bad=$((bad + 1)); echo "tap: something was left"; }
+  if [[ $bad -eq 0 ]] && quiet_after; then
+    ok "a hold of ${hold} s with the timer ${tl} s late and the recorder ${cl} s late: asked, at least $((want / 16)) ms of it heard, three times; a tap with the same lateness is a tap, nothing heard"
+  else no "slow hold (timer $tl late, recorder $cl late, hold $hold): bad=$bad"; fi
+}
+slow_timer() { slow_hold 1.0 0 0.7; }
+slow_recorder() { slow_hold 0 0.2 1.2; }
+slow_recorder_after_delay() { slow_hold 0 1.0 2.0; }
+slow_both() { slow_hold 1.0 0.3 0.8; }
+# One microphone: Super+Y held, then Super+Shift+Y pressed. The first press is ended at once (nothing
+# of it kept), only one recorder is alive 0.3 s after the second press, and the second, a hold,
+# asks what it heard; the first is never asked.
+one_microphone() {
+  local i bad=0 n
+  ctl_wrap
+  for i in 1 2 3; do
+    clear_round; rm -f "$HOME/ctl-alive"
+    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" \
+      timeout 40 bash "$W/friday-hold-copy" holdsuper 0.8 >/dev/null 2>&1 || true
+    n=$(cat "$HOME/ctl-alive" 2>/dev/null || echo none)
+    [[ "$n" == 1 && "$(cat "$HOME/calls")" == "ask what time is it" && ! -s "$HOME/notes" && $(wc -l <"$HOME/whisper-calls") -eq 1 ]] \
+      || { bad=$((bad + 1)); echo "round $i: recorders alive 0.3 s after the second press: $n, calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; }
+    settle 50 100 || { bad=$((bad + 1)); echo "round $i: something was left"; }
+  done
+  if [[ $bad -eq 0 && $(grep -c '^listen record' "$HOME/ctl-args") -eq 6 ]] && quiet_after; then
+    ok "one microphone: a second press while the first is still down ends the first at once (one recorder alive 0.3 s later, 3 of 3), the second asks, nothing left"
+  else no "one microphone: bad=$bad"; fi
+}
+# A delay that is not a plain positive number does not open the microphone at the press (negative,
+# words, zero): today's order, with no decision file given to the recorder. (These delays are
+# not ones `sleep` takes, so their folders are the test's to take away.)
+odd_delays() {
+  local d bad=0
+  ctl_wrap
+  for d in -1 -0.4 abc 0 0.0 .; do
+    FRIDAY_HOLD_DELAY=$d FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdtapt 0.05 >/dev/null 2>&1 || true
+  done
+  sleep 1
+  if grep -q -- "--decide" "$HOME/ctl-args"; then bad=1; echo "args: $(cat "$HOME/ctl-args")"; fi
+  all_gone "$HOME/rec-pids" && all_gone "$HOME/ctl-pids" || bad=1
+  rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*
+  if [[ $bad -eq 0 ]]; then ok "FRIDAY_HOLD_DELAY of -1, -0.4, abc, 0, 0.0 or . opens no microphone at the press (no decision file given), nothing left running"
+  else no "odd delays"; fi
 }
 
 # The release lands around the end of the 0.4 s delay, where the timer and the release race for
@@ -832,6 +947,12 @@ scenario hold-quiet hold_quiet
 scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
 scenario hold-two-presses-early two_presses_early
+scenario hold-slow-timer slow_timer
+scenario hold-slow-recorder slow_recorder
+scenario hold-slow-recorder-after-delay slow_recorder_after_delay
+scenario hold-slow-both slow_both
+scenario hold-one-microphone one_microphone
+scenario taps-odd-delays odd_delays
 scenario taps-0 tap_0
 scenario taps-50 tap_50
 scenario taps-150 tap_150
