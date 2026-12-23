@@ -2049,6 +2049,10 @@ async fn main() -> std::process::ExitCode {
                                     .position(|a| a == "--stop-flag")
                                     .and_then(|i| raw.get(i + 1))
                                     .map(String::as_str),
+                                raw.iter()
+                                    .position(|a| a == "--decide")
+                                    .and_then(|i| raw.get(i + 1))
+                                    .map(String::as_str),
                             ))
                         }
                         None => {
@@ -2058,7 +2062,7 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
                 None => {
-                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check] [--stop-flag <file>]");
+                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check] [--stop-flag <file>] [--decide <file>]");
                     std::process::ExitCode::from(2)
                 }
             },

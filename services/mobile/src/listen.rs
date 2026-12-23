@@ -1171,8 +1171,21 @@ pub const EXIT_CANCEL: u8 = 6;
 /// comes), so a release or a cancel is seen whether or not the signal came:
 /// the stop flag is a release, a `cancel` mark in the folder, or the folder
 /// gone, is a cancel (nothing kept, `pw-record` ended).
+///
+/// `decide` (record at press, `listen-at-press`): the microphone is opened at the
+/// key press, before anyone knows whether it is a hold or a tap. Everything heard
+/// stays in memory. The file names who decides: the hold timer claims "hold" with
+/// it once the delay is over; the release claims "tap" if it comes first. A
+/// release that finds "tap" (its own claim, or the shell's) returns [`EXIT_TAP`]
+/// with nothing written and nothing transcribed.
 #[cfg(unix)]
-pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&str>) -> u8 {
+pub fn run_record(
+    path: &str,
+    max_secs: usize,
+    check: bool,
+    stop_flag: Option<&str>,
+    decide: Option<&str>,
+) -> u8 {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: a two-int array for pipe2 to fill in.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -1191,7 +1204,10 @@ pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&s
     // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
     match watch.as_ref().map(PressWatch::state) {
         Some(PressState::Cancelled) => return EXIT_CANCEL,
-        Some(PressState::Stopped) => return EXIT_TAP,
+        Some(PressState::Stopped) => {
+            release_is_tap(decide);
+            return EXIT_TAP;
+        }
         _ => {}
     }
     let mut cmd = recorder();
@@ -1225,6 +1241,11 @@ pub fn run_record(path: &str, max_secs: usize, check: bool, stop_flag: Option<&s
         if check {
             return missed_file(path);
         }
+    }
+    if stopped && release_is_tap(decide) {
+        // A tap: what was heard in its first moments is dropped from memory;
+        // it was never written, and is never heard by anything.
+        return EXIT_TAP;
     }
     if stopped {
         // Whatever the pipe holds at the release is part of the hold, and is
@@ -1265,8 +1286,43 @@ fn missed_file(path: &str) -> u8 {
     EXIT_MISSED
 }
 
+/// Whether the release that was just seen is a tap, by `decide`'s file (made
+/// with `create_new`, so exactly one claim wins and the loser reads its word):
+/// the release claims "tap" if nobody has; "hold" is the hold timer's. Without a
+/// file every release is a hold's. A file that cannot be made or read keeps nothing.
+#[cfg(unix)]
+fn release_is_tap(decide: Option<&str>) -> bool {
+    let Some(path) = decide else { return false };
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    match opts.open(path) {
+        Ok(mut f) => {
+            let _ = std::io::Write::write_all(&mut f, b"tap\n");
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // The one that made it writes its word at once; wait for it.
+            for _ in 0..50 {
+                match std::fs::read_to_string(path) {
+                    Ok(word) if !word.is_empty() => return !word.starts_with("hold"),
+                    _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+                }
+            }
+            true
+        }
+        Err(_) => true,
+    }
+}
+
 #[cfg(not(unix))]
-pub fn run_record(_path: &str, _max_secs: usize, _check: bool, _stop_flag: Option<&str>) -> u8 {
+pub fn run_record(
+    _path: &str,
+    _max_secs: usize,
+    _check: bool,
+    _stop_flag: Option<&str>,
+    _decide: Option<&str>,
+) -> u8 {
     4
 }
 
@@ -2778,6 +2834,27 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         );
         // Three reads while held, one more for what came in meanwhile.
         assert_eq!(got.len(), 400);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_is_a_tap_only_when_the_tap_claim_is_first() {
+        let dir = std::env::temp_dir().join(format!("friday-decide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("mode");
+        let mark = mark.to_str().unwrap();
+        // No file given: every release is a hold's.
+        assert!(!release_is_tap(None));
+        // Nobody decided: the release is a tap, and says so for whoever asks next.
+        assert!(release_is_tap(Some(mark)));
+        assert_eq!(std::fs::read_to_string(mark).unwrap(), "tap\n");
+        assert!(release_is_tap(Some(mark)));
+        // The hold timer was first: this release is a hold's.
+        std::fs::write(mark, "hold\n").unwrap();
+        assert!(!release_is_tap(Some(mark)));
+        // A folder that is gone keeps nothing.
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(release_is_tap(Some(mark)));
     }
 
     #[test]
