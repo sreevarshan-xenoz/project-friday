@@ -2,6 +2,10 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.7
+- On Windows, "open Notepad", "launch Notepad" and "switch to Notepad" now happen right away, without asking an AI model, when exactly one program in the Start menu (or, for a switch, one open window) has that name. Only ordinary installed programs count; Store apps, uninstallers, anything that runs as administrator and unclear names still go to the model. Settings, Features: find-launch.
+- On Windows, FRIDAY's status changes to "Notepad opened." once a new window of that program has really appeared; if it cannot tell, it keeps saying it only asked for it. Window titles are never read, and nothing watches when no program is being opened.
+- With no internet, FRIDAY says it cannot reach your AI provider much sooner: a provider it could not connect to is not tried again in every step of the same question. The next question starts fresh.
 ## 0.33.6
 - FRIDAY no longer acts on something it only partly heard: when the computer stalls and words are lost while you speak, it does nothing, says "I missed part of that", and a "yes" with a gap in it never counts as a yes. It covers "hey Friday", hold to talk, spoken answers and talking over FRIDAY.
 - After "open Firefox" on Hyprland, FRIDAY's status changes to "Firefox opened." once its window has really appeared; if it cannot tell, it keeps saying it only asked for it.

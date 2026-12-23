@@ -630,6 +630,7 @@ try {
     # (not that nothing came before the bound).
     if (Wait-Until 40 { (Log-Count $main 'private mode began') -gt $n0 }) { Pass 'private mode began during the wait: the window that came after was seen by the host and not reported' } else { Fail 'the window was never seen, or was reported' }
     Remove-Item (Join-Path $cfg 'friday.env') -Force
+    $null = Wait-Until 30 { (Shown-Count 'Seen Flip') -gt $s0 }     # the program notes its window just after the host has seen it
     if ((Shown-Count 'Seen Flip') -gt $s0 -and (State-Field $main $flip 'effect') -eq 'dispatched') { Pass '(the window did open, and the answer stays dispatched)' } else { Fail "flip: shown $(Shown-Count 'Seen Flip'), effect=$(State-Field $main $flip 'effect')" }
 
     Write-Host 'a cancel by id ends the wait and the host''s watch'
