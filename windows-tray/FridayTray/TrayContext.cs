@@ -948,12 +948,16 @@ internal sealed class TrayContext : ApplicationContext
         }
         // The old order: nothing listens until the delay is over. It is the open press too, so a lock, sleep, panic
         // or a new press ends it the same way, and nothing heard meanwhile is worked out.
-        using var discard = new CancellationTokenSource();
+        // Not disposed: a lock or sleep on the system's own thread may still cancel it as this press ends.
+        var discard = new CancellationTokenSource();
         var entry = _open.Begin(discard.Cancel);
         try
         {
             try { await Task.Delay(Listening.HoldDelay, discard.Token); }
             catch (OperationCanceledException) { return; }
+            // Ended in the very moment the delay was over.
+            if (discard.IsCancellationRequested)
+                return;
             if (!AskKeyHeld())
             {
                 entry.End();

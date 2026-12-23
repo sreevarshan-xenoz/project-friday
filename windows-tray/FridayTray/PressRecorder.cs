@@ -252,7 +252,7 @@ internal sealed class PressRecorder : IDisposable
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         if (afterHold && id != 0)
-            _ = Task.Run(() => RemoveRecordings(p, id));
+            _ = Task.Run(() => RemoveRecordings(id));
         // A process nobody took (a tap) is finished with here.
         if (!_taken)
         {
@@ -261,9 +261,15 @@ internal sealed class PressRecorder : IDisposable
     }
 
     /// <summary>After a tree kill: waits (bounded, off the calling thread) until the process is really gone, then deletes the recordings it may have left.</summary>
-    private static void RemoveRecordings(Process p, int id)
+    private static void RemoveRecordings(int id)
     {
-        try { p.WaitForExit(3000); }
+        // Its own handle: the caller's is disposed meanwhile.
+        try
+        {
+            using var gone = Process.GetProcessById(id);
+            gone.WaitForExit(3000);
+        }
+        catch (ArgumentException) { } // already gone
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { Thread.Sleep(500); }
         foreach (var name in new[] { $"friday-listen-{id}.wav", $"friday-hear-{id}.wav" })
         {
