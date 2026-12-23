@@ -21,6 +21,10 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     public static partial short GetAsyncKeyState(int vKey);
 
+    /// <summary>When the message being handled was posted, in milliseconds on the same clock as a keyboard hook's <c>Time</c>.</summary>
+    [LibraryImport("user32.dll")]
+    public static partial int GetMessageTime();
+
     [LibraryImport("user32.dll")]
     public static partial uint GetClipboardSequenceNumber();
 
@@ -28,7 +32,7 @@ internal static partial class Native
 
     // The input hook of pause-on-touch (TouchHook): low-level mouse and keyboard, installed only while FRIDAY drives.
     public const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
-    public const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
+    public const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_KEYUP = 0x0101, WM_SYSKEYUP = 0x0105;
     public const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_RBUTTONDOWN = 0x0204, WM_MBUTTONDOWN = 0x0207, WM_MOUSEWHEEL = 0x020A, WM_XBUTTONDOWN = 0x020B;
     // LLMHF_INJECTED and LLMHF_LOWER_IL_INJECTED; LLKHF_INJECTED and LLKHF_LOWER_IL_INJECTED.
     public const uint LLMHF_INJECTED = 0x1, LLMHF_LOWER_IL_INJECTED = 0x2, LLKHF_INJECTED = 0x10, LLKHF_LOWER_IL_INJECTED = 0x2;

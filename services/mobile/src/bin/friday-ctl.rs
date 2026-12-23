@@ -2025,7 +2025,20 @@ async fn main() -> std::process::ExitCode {
                 raw.iter().any(|a| a == "--record"),
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
-            Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
+            Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold(
+                raw.iter().any(|a| a == "--at-press"),
+            )),
+            Some("bus") => {
+                // What the hardware pass asks: how the default microphone is joined to this PC.
+                let bus = friday_sensors::audio::capture_bus();
+                let kind = match bus.as_deref() {
+                    Some(b) if friday_sensors::audio::bus_is_wired(b) => "wired",
+                    Some(b) if friday_sensors::audio::bus_is_bluetooth(b) => "bluetooth",
+                    _ => "unknown",
+                };
+                println!("{} {kind}", bus.as_deref().unwrap_or("-"));
+                std::process::ExitCode::SUCCESS
+            }
             Some("file") => match raw.get(2) {
                 Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(path)),
                 None => {

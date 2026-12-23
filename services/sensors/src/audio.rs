@@ -811,6 +811,68 @@ impl Mic {
     }
 }
 
+/// How the default microphone is joined to this PC, by its endpoint's enumerator name
+/// (`USB`, `HDAUDIO`, `BTHENUM` ...), read through the audio API's property store: no
+/// stream is opened and no process is started. `None` when it cannot be read (no
+/// microphone, no such property, any COM failure) and always off Windows.
+#[cfg(target_os = "windows")]
+pub fn capture_bus() -> Option<String> {
+    use windows::core::GUID;
+    use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDeviceEnumerator};
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+        STGM_READ,
+    };
+    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return None;
+        }
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(
+            &GUID::from_u128(0xbcde0395e52f467c_8e3dc4579291692e),
+            None,
+            CLSCTX_ALL,
+        )
+        .ok()?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .ok()?;
+        let store = device.OpenPropertyStore(STGM_READ).ok()?;
+        // PKEY_Device_EnumeratorName.
+        let key = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+            pid: 24,
+        };
+        let value = store.GetValue(&key).ok()?;
+        let text = PropVariantToStringAlloc(&value).ok()?;
+        let name = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const _));
+        name.filter(|n| !n.is_empty())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn capture_bus() -> Option<String> {
+    None
+}
+
+/// An enumerator name of a Bluetooth microphone (`BTHENUM`, `BTHHFENUM`, `BTHLEENUM` ...).
+pub fn bus_is_bluetooth(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("BTH")
+}
+
+/// An enumerator name that is positively not Bluetooth: a short list on purpose, so a
+/// name nobody has seen (a virtual device, a driver that reports the endpoint's own
+/// enumerator) counts as not known, and not known is treated like Bluetooth.
+pub fn bus_is_wired(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_uppercase().as_str(),
+        "USB" | "HDAUDIO" | "INTELAUDIO" | "PCI" | "ACPI"
+    )
+}
+
 /// Linear-interpolation resample of i16 mono `from`→`to` Hz. Speech-grade: it
 /// keeps the amplitude continuous so the VAD and whisper.cpp (both 16 kHz)
 /// see the same signal regardless of the capture endpoint's native rate. The
@@ -947,6 +1009,20 @@ impl WasapiCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bluetooth_microphone_is_told_from_a_wired_one_and_the_unknown() {
+        for bt in ["BTHENUM", "BTHHFENUM", "bthleenum", " BTH "] {
+            assert!(bus_is_bluetooth(bt) && !bus_is_wired(bt), "{bt}");
+        }
+        for wired in ["USB", "HDAUDIO", "intelaudio", "PCI"] {
+            assert!(bus_is_wired(wired) && !bus_is_bluetooth(wired), "{wired}");
+        }
+        // Not known is neither: the caller keeps today's order for it.
+        for other in ["MMDEVAPI", "SWD", "", "ROOT"] {
+            assert!(!bus_is_wired(other) && !bus_is_bluetooth(other), "{other}");
+        }
+    }
 
     /// A sine tone at `freq` Hz — deterministic "speech-like" energy.
     fn tone(frames: usize, freq: f64, sample_rate: u32) -> Vec<i16> {

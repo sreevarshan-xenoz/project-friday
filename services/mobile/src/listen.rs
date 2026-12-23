@@ -1418,27 +1418,185 @@ pub fn record_with(
     all
 }
 
+/// What `listen hold` hears through: the microphone, or (a test hook, the way
+/// `FAKE_MIC_T0` is on Linux) a WAV that "plays" in real time. `FRIDAY_MIC_WAV` names
+/// the file (any rate, first channel); `FRIDAY_MIC_T0` is the moment it began, in
+/// microseconds since 1970 (default: now). A recorder that opens later hears only what
+/// comes after it opens, like a real microphone, so a recorder that started late has
+/// lost the start of the WAV. A file that cannot be read is a microphone that cannot be opened.
+enum HoldMic {
+    Real(friday_sensors::audio::Mic),
+    Fake(FakeMic),
+}
+
+struct FakeMic {
+    samples: Vec<i16>,
+    origin: std::time::SystemTime,
+    next: std::cell::Cell<usize>,
+}
+
+impl FakeMic {
+    fn from_env() -> Option<Option<Self>> {
+        let path = std::env::var_os("FRIDAY_MIC_WAV")?;
+        Some(Self::open(Path::new(&path)))
+    }
+
+    fn open(path: &Path) -> Option<Self> {
+        let pcm = crate::speech::read_wav(&std::fs::read(path).ok()?).ok()?;
+        let samples = if pcm.rate as usize == RATE {
+            pcm.samples
+        } else {
+            // Linear, speech-grade: the same shape the real microphone is brought to.
+            let n = pcm.samples.len() * RATE / pcm.rate as usize;
+            (0..n)
+                .map(|i| {
+                    let at = i as f64 * f64::from(pcm.rate) / RATE as f64;
+                    let (a, f) = (at as usize, at.fract());
+                    let x = |k: usize| f64::from(*pcm.samples.get(k).unwrap_or(&0));
+                    (x(a) + (x(a + 1) - x(a)) * f) as i16
+                })
+                .collect()
+        };
+        let origin = std::env::var("FRIDAY_MIC_T0")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map_or_else(std::time::SystemTime::now, |us| {
+                std::time::UNIX_EPOCH + std::time::Duration::from_micros(us)
+            });
+        let mic = FakeMic {
+            samples,
+            origin,
+            next: std::cell::Cell::new(0),
+        };
+        mic.next.set(mic.due());
+        Some(mic)
+    }
+
+    /// How many samples the microphone has made since the WAV began.
+    fn due(&self) -> usize {
+        let t = std::time::SystemTime::now()
+            .duration_since(self.origin)
+            .unwrap_or_default();
+        (t.as_micros() * RATE as u128 / 1_000_000) as usize
+    }
+
+    /// What came in since the last read; after the WAV's end, silence (so the count keeps up with the clock).
+    fn read(&self) -> Vec<i16> {
+        let (from, to) = (self.next.get(), self.due());
+        self.next.set(to.max(from));
+        (from..to)
+            .map(|i| self.samples.get(i).copied().unwrap_or(0))
+            .collect()
+    }
+}
+
+impl HoldMic {
+    fn open() -> Option<Self> {
+        match FakeMic::from_env() {
+            Some(fake) => fake.map(HoldMic::Fake),
+            None => friday_sensors::audio::Mic::open().map(HoldMic::Real),
+        }
+    }
+
+    fn read(&self) -> Option<Vec<i16>> {
+        match self {
+            HoldMic::Real(m) => m.read(),
+            HoldMic::Fake(m) => Some(m.read()),
+        }
+    }
+}
+
+/// Whether `listen hold --at-press` may open the microphone before it is told the key
+/// is still down: only when the default microphone is positively not a Bluetooth one
+/// (Windows moves a headset to its call profile the moment a capture stream opens on it,
+/// with no wait, so that would turn every tap into a switch). Not known: wait, as before.
+/// `FRIDAY_MIC_BUS` (`bluetooth` or `wired`) stands in for the answer with the fake microphone.
+fn opens_before_the_hold() -> bool {
+    if let (Some(_), Ok(bus)) = (
+        std::env::var_os("FRIDAY_MIC_WAV"),
+        std::env::var("FRIDAY_MIC_BUS"),
+    ) {
+        return bus == "wired";
+    }
+    friday_sensors::audio::capture_bus().is_some_and(|b| friday_sensors::audio::bus_is_wired(&b))
+}
+
+/// What the tray has said over `listen hold`'s stdin: none yet, "hold" (the key is held past
+/// the delay), or nothing more will come (stdin closed without it: a tap, or the tray is gone).
+#[derive(Default)]
+struct HoldSignal {
+    said: std::sync::Mutex<Option<bool>>,
+    changed: std::sync::Condvar,
+}
+
+impl HoldSignal {
+    fn set(&self, hold: bool) {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        // "hold" stays: it was said before stdin closed.
+        if said.is_none() {
+            *said = Some(hold);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Waits until it is known; true: a hold.
+    fn wait(&self) -> bool {
+        let said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let said = self
+            .changed
+            .wait_while(said, |s| s.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        *said == Some(true)
+    }
+}
+
 /// Hold-to-talk: records until stdin closes (the tray closes it when the key
 /// is let go), then prints what was said. Exit 0 with the text; 1 when
 /// nothing was caught; 7 when audio went missing while it listened (nothing
 /// is heard: the tray says so); 3 when voice isn't set up; 4 with no
 /// microphone; 5 when the key was let go almost at once (a tap: the tray opens
 /// the box).
-pub fn run_hold() -> u8 {
+///
+/// `at_press` (record at press, `listen-at-press`): the tray starts this at the key press,
+/// before it knows a tap from a hold. Everything heard stays in memory. The tray says
+/// "hold" on stdin when the delay is over with the key still down; stdin closing without
+/// that is a tap (or the tray is gone): exit 5, nothing transcribed. The tray also
+/// ends a tap by killing this process. A hold that heard under a quarter of a second
+/// is not a tap: exit 1. With a Bluetooth or unknown microphone the stream is not opened
+/// before "hold" (see [`opens_before_the_hold`]).
+pub fn run_hold(at_press: bool) -> u8 {
     let Some((whisper, model)) = find_whisper() else {
         eprintln!("friday-ctl: voice isn't set up yet: friday-ctl listen setup");
         return 3;
     };
-    let Some(mic) = friday_sensors::audio::Mic::open() else {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal = std::sync::Arc::new(HoldSignal::default());
+    {
+        let (stopped, said) = (stop.clone(), signal.clone());
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut input = std::io::stdin().lock();
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match input.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if line.trim_ascii() == b"hold" => said.set(true),
+                    Ok(_) => {}
+                }
+            }
+            // The hold word, if it came, is already in: closing says nothing more.
+            said.set(false);
+            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    if at_press && !opens_before_the_hold() && !signal.wait() {
+        return EXIT_TAP;
+    }
+    let Some(mic) = HoldMic::open() else {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 4;
     };
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopped = stop.clone();
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-        stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
     // The time it ran is counted from the first sound the microphone gave, as
     // on Linux (the check starts at the first frame): a driver that is slow to
     // deliver its first packet is not a loss.
@@ -1454,6 +1612,10 @@ pub fn run_hold() -> u8 {
         || stop.load(std::sync::atomic::Ordering::SeqCst),
         RATE * HOLD_MAX_SECS,
     );
+    // Nothing is judged, written or transcribed before it is a hold.
+    if at_press && !signal.wait() {
+        return EXIT_TAP;
+    }
     // The whole recording against the time it ran: what a stall took is
     // missing from the total however it fell. Judged first: a stall that
     // leaves almost nothing is not a tap of the key.
@@ -1463,9 +1625,10 @@ pub fn run_hold() -> u8 {
     if friday_sensors::gap::file_gap(samples.len(), ran, friday_sensors::gap::OPEN_SLACK_SECS) {
         return EXIT_MISSED;
     }
-    // Under a quarter of a second is a tap of the key, not speech.
+    // Under a quarter of a second is a tap of the key, not speech; with record at press
+    // the tray has already said hold, so it is a hold that heard nothing.
     if samples.len() < RATE / 4 {
-        return 5;
+        return if at_press { 1 } else { EXIT_TAP };
     }
     match transcribe(&whisper, &model, &samples) {
         Some(text) => {
@@ -2998,6 +3161,50 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         assert!(matches!(w.state(), PressState::Stopped));
         assert!(!mode.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_fake_microphone_plays_in_real_time_and_misses_what_came_before_it_opened() {
+        let dir = std::env::temp_dir().join(format!("friday-fakemic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A second of a constant at 8 kHz: brought to 16 kHz, twice as long as it has samples.
+        let wav = dir.join("a.wav");
+        let pcm = crate::speech::Pcm {
+            rate: 8_000,
+            samples: vec![1_000; 8_000],
+        };
+        std::fs::write(&wav, crate::speech::write_wav(&pcm)).unwrap();
+        // Began 300 ms ago: a recorder that opens now has missed those 300 ms.
+        let t0 = std::time::SystemTime::now() - std::time::Duration::from_millis(300);
+        let us = t0
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        std::env::set_var("FRIDAY_MIC_T0", us.to_string());
+        let mic = FakeMic::open(&wav).unwrap();
+        std::env::remove_var("FRIDAY_MIC_T0");
+        assert_eq!(mic.samples.len(), 16_000);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let got = mic.read();
+        // About 100 ms of it (1600 samples), all of it the tone, none of the first 300 ms twice.
+        assert!((1_000..=2_800).contains(&got.len()), "{}", got.len());
+        assert!(got.iter().all(|s| *s == 1_000));
+        assert!(mic.read().len() < 800);
+        let _ = std::fs::remove_dir_all(&dir);
+        // A file that cannot be read is a microphone that cannot be opened.
+        assert!(FakeMic::open(&dir.join("none.wav")).is_none());
+    }
+
+    #[test]
+    fn hold_is_said_once_and_closing_says_nothing_more() {
+        let a = HoldSignal::default();
+        a.set(true);
+        a.set(false);
+        assert!(a.wait());
+        let b = HoldSignal::default();
+        b.set(false);
+        b.set(true);
+        assert!(!b.wait());
     }
 
     #[test]
