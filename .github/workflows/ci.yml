@@ -460,6 +460,11 @@ jobs:
       - name: Exact open and switch on the installed daemon (0 model calls for the exact names; made-up Start menu, stand-in host)
         timeout-minutes: 10
         run: pwsh tests/e2e/open.ps1
+      # I13 (gate G5): after the exact open the host's window watch says "X opened." only for a new
+      # window of the started program (fixture program, real host and daemon, made-up Start menu).
+      - name: Window evidence for an exact open on the installed daemon (the real host's window watch; fixture program)
+        timeout-minutes: 10
+        run: pwsh tests/e2e/launch-seen.ps1
       # K3/K11 on Windows: every ask gets a request id, `result <id>` finds it, an unknown id is exit 6,
       # and two clients never see each other's text.
       - name: Request ids and results by id on the installed daemon

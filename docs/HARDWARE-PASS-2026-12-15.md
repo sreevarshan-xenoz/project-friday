@@ -457,6 +457,30 @@ CI proves the asks on made-up menu folders, with the real host starting a record
 - [ ] Time from the key to the program starting, with the stopwatch: write it next to the row for
       "Exact open dispatch" in section 20.
 
+### B6c. "X opened." from the window watch (I13)
+
+CI proves the rule with a fixture program that opens plain windows. Owed on the real machine
+(`friday feature evidence-labels` on, private mode off); read the answer in the shell or with
+`friday-ctl result <id>` (`friday-ctl goal --wait` may show either wording, depending on how quickly the window came):
+
+- [ ] "open Notepad", "open Paint", "open Calculator": at once "Requested the launch of X.", then
+      within a second or two the same request says "X opened.".
+- [ ] A program with a splash screen (Visual Studio Code, Firefox, a Java or Qt app): the answer
+      says "opened" only once the real window shows (a splash that is a captionless popup is not
+      counted, so a program whose only window looks like one stays "Requested", which is
+      acceptable; "opened" at the splash alone is a failure to report).
+- [ ] A program already running that is single-instance (Notepad with a tab open, Firefox):
+      "open Firefox" with Firefox open and only raised: stays "Requested"; with a new window
+      opened by it: "opened".
+- [ ] A launcher that starts the real app and exits (Steam, a Store shortcut that is a stub): stays
+      "Requested" (the window belongs to another program file).
+- [ ] A program that asks for administrator rights or shows a SmartScreen prompt: no "opened" from
+      the prompt, and the answer is honest.
+- [ ] Private mode on, or `evidence-labels` off: never "opened". `friday panic` during the wait:
+      nothing is said after it.
+- [ ] Task Manager or Process Explorer: with no open in progress the host has no extra thread for
+      this (a watch exists only for a few seconds after an open).
+
 ### B7. Private mode, panic and the hard stops
 
 - [ ] Settings, Privacy: turn private mode on; ask "summarize

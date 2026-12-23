@@ -340,13 +340,34 @@ public class OpenStartHandler : IActionHandler
         var (refusal, app) = StartMenu.Check(Text("name"), Text("key"), Text("target"));
         if (refusal is not null || app is null)
             return new BridgeResponse { Ok = false, Error = refusal ?? "StartChanged" };
+        // The window watch (I13), when the daemon asked for one: subscribed and its baseline taken
+        // BEFORE the program starts, so a window it opens cannot be missed or counted from before.
+        var watchId = Text("watch");
+        var bound = TimeSpan.FromMilliseconds(payload.TryGetProperty("bound_ms", out var b) && b.TryGetInt32(out var ms)
+            ? Math.Clamp(ms, 100, 10_000) : 8_000);
+        var watch = watchId.Length == 0 ? null : WindowWatch.Begin(watchId, app.Target, bound);
         // Started as the program it is, with no arguments and no shell; the answer is only that it was
-        // asked to start (seeing its window is another feature).
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Target)
+        // asked to start (the window is a second verb, `watchwindow`, on its own connection).
+        try
         {
-            UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(app.Target) ?? "",
-        });
-        return new BridgeResponse { Ok = true, Output = Serde.ToElement(new { started = app.Name }) };
+            // The handle goes to the watch, which keeps it until it ends (its id cannot be reused meanwhile).
+            var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Target)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(app.Target) ?? "",
+            });
+            if (watch is not null)
+            {
+                if (process is null) watch.Cancel();
+                else watch.Started(process);
+            }
+            else process?.Dispose();
+        }
+        catch
+        {
+            watch?.Cancel();
+            throw;
+        }
+        return new BridgeResponse { Ok = true, Output = Serde.ToElement(new { started = app.Name, watching = watch is not null }) };
     }
 }

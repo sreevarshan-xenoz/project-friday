@@ -127,6 +127,17 @@ surfaces = [
         "Windows are owed to the hardware pass",
     ),
     (
+        'Launch evidence ("Firefox opened." only when a new window of that app was seen)',
+        "Hyprland's window events (I7, #1085); `tests/e2e/launch-seen.sh` with a fake event "
+        'socket, gating in CI; other compositors stay "Requested"',
+        "the host's window watch (I13): subscribed and baselined before the program starts, a "
+        "new normal window of the started program, or of another process of the same program "
+        "file, counts; `tests/e2e/launch-seen.ps1` (real host and daemon, a fixture program "
+        "that opens windows) and the decision rule in `windows-host.Tests`, gating in the "
+        "Windows job; real programs (splash screens, launchers, Store apps) are owed to the "
+        "hardware pass",
+    ),
+    (
         "Terminal command reports its exit status",
         "yes",
         "yes (the cmd error level, read after a reset; the cases run on the Windows job)",

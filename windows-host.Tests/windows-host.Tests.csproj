@@ -14,5 +14,8 @@
     <!-- The one rule for which Start menu shortcuts the exact open may start. It uses no Windows API,
          so it is tested here on any OS; the host itself is Windows-only. -->
     <Compile Include="../windows-host/Start/StartEligibility.cs" Link="Start/StartEligibility.cs" />
+    <!-- And the rule for which window event counts as the program's new window (I13), also with no
+         Windows API: it runs here on recorded events. -->
+    <Compile Include="../windows-host/Win32/WindowSeen.cs" Link="Win32/WindowSeen.cs" />
   </ItemGroup>
 </Project>

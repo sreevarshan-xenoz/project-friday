@@ -3483,7 +3483,6 @@ pub struct GoalRunner {
     /// a shell (K5): the cancel's state and the next dispatch's wait read it.
     hold: Arc<crate::hold::Hold>,
     /// The window watches of exact opens (I7): started when their request has ended.
-    #[cfg(unix)]
     watches: crate::launch_seen::Watches,
     /// Every ask the runner admitted, by request id: the one running, those waiting
     /// (bounded) and the recently ended. The control subscriber matches
@@ -3817,7 +3816,6 @@ pub struct ControlHandle {
     pause: Arc<std::sync::atomic::AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
     hold: Arc<crate::hold::Hold>,
-    #[cfg(unix)]
     watches: crate::launch_seen::Watches,
     bus: EventBus,
     /// The issued approvals: the control lane tells them about private mode (K10).
@@ -3846,7 +3844,6 @@ impl ControlHandle {
         // Private mode beginning ends every window watch of a launch (I7). (Only a cancel that
         // reaches the daemon does it here; a watch otherwise sees the marker when an event
         // comes or its bound runs out, and says nothing after it.)
-        #[cfg(unix)]
         if private {
             self.watches.end_all();
         }
@@ -3879,7 +3876,6 @@ impl ControlHandle {
         // the watch of its launch: a stale or unknown one is `Unknown` and touches nothing. It
         // comes after the cancel clock started, and it keeps the ask's timing entry for the
         // cancel stages.
-        #[cfg(unix)]
         if !matches!(found, Cancel::Unknown) {
             self.watches.end(id);
         }
@@ -4313,7 +4309,6 @@ impl GoalRunner {
         let mut executive = Executive::new().with_investigation_engine(investigation);
         let wake = executive.wake_token();
         let hold = Arc::new(crate::hold::Hold::default());
-        #[cfg(unix)]
         let watches = crate::launch_seen::Watches::default();
         if let Some(observer) = observer {
             executive = executive.with_observer(observer);
@@ -4500,7 +4495,6 @@ impl GoalRunner {
             .with_pause(executive.pause_token())
             .with_control(wake.clone(), hold.clone())
             .with_dispatch(dispatch.clone());
-            #[cfg(unix)]
             let built = built.with_watches(watches.clone());
             let tool: Arc<dyn Tool> = Arc::new(built);
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
@@ -4704,7 +4698,6 @@ impl GoalRunner {
             pause,
             wake,
             hold,
-            #[cfg(unix)]
             watches,
             requests,
             dispatch,
@@ -4827,7 +4820,6 @@ impl GoalRunner {
     /// `goal.observed` of the same id (`effect`, `result`, `evidence`): `last_goal` and `recent`
     /// of that id in `state.json` take it and nothing else does (the bridge does not forward
     /// it). Any other ending drops the watch.
-    #[cfg(unix)]
     fn watch_launch(&self, id: &str, outcome: &str) {
         if outcome != "completed" {
             self.watches.end(id);
@@ -4861,7 +4853,9 @@ impl GoalRunner {
                 requests.lock().place(&id, Some(generation)),
                 crate::request_table::Place::Finished(o) if o == "completed"
             );
-            let Some(after) = seen.filter(|_| still_its && !hushed(&state_dir)) else {
+            let Some(after) = seen
+                .filter(|_| still_its && !hushed(&state_dir) && crate::evidence_labels::enabled())
+            else {
                 crate::timings::observed(&id, None);
                 tracing::info!("launch watch: nothing seen, the answer stays dispatched");
                 return;
@@ -4923,7 +4917,6 @@ impl GoalRunner {
                 pause: self.pause.clone(),
                 wake: self.wake.clone(),
                 hold: self.hold.clone(),
-                #[cfg(unix)]
                 watches: self.watches.clone(),
                 bus: self.bus.clone(),
                 issued: self.confirmation_gate.lock().unwrap().issued.clone(),
@@ -5126,7 +5119,6 @@ impl GoalRunner {
                         .await;
                     // The terminal event is out: now the request is over.
                     self.requests.lock().finish(&id, outcome);
-                    #[cfg(unix)]
                     self.watch_launch(&id, outcome);
                     // Whatever way it ended: it is no longer timed (a cancelled one waits for
                     // its release line).

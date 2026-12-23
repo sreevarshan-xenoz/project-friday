@@ -29,11 +29,16 @@
 //! - no Hyprland (no socket): [`Watch::begin`] is `None` and everything is as before.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use friday_actions::{ActionAdapter, ActionRequest};
+use serde_json::json;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 
@@ -67,24 +72,77 @@ pub fn said(name: &str) -> String {
 
 /// How long subscribing to the event socket may take in all (and one connection in it) before
 /// it counts as no socket.
+#[cfg(unix)]
 const CONNECT: Duration = Duration::from_millis(200);
 /// How much of what the socket already holds is dropped as the baseline; more than this is a
 /// flood, and the launch goes without a watch rather than waiting on it.
+#[cfg(unix)]
 const BASELINE_CAP: usize = 64 * 1024;
 
-/// A subscription to the compositor's window events for one launch.
+/// A subscription to the window events of one launch: Hyprland's event socket (Linux), or the
+/// Windows host's window watch (I13).
 #[derive(Debug)]
 pub struct Watch {
-    stream: UnixStream,
-    /// The window classes the app's windows have, lower case.
-    classes: Vec<String>,
+    kind: Kind,
     /// When the watch began, right before the launch was sent: the bound counts from here.
     sent: Instant,
+}
+
+#[derive(Debug)]
+enum Kind {
+    #[cfg(unix)]
+    Hypr {
+        stream: UnixStream,
+        /// The window classes the app's windows have, lower case.
+        classes: Vec<String>,
+    },
+    Host(HostWatch),
+}
+
+/// Slack on top of the bound before a host that never answers is given up on (a hung host must
+/// not keep a watch open); the host ends its own watch at the bound.
+const HOST_GRACE: Duration = Duration::from_secs(2);
+
+/// The Windows host's window watch for one launch. The host subscribed and took its baseline
+/// when it started the program (the `openstart` that carried `id`); [`Watch::wait`] asks it, on
+/// its own connection, whether a new window of that program was seen (`watch_window`). Dropped
+/// before it was waited on (a cancel, a replacing launch), it tells the host to close the watch.
+struct HostWatch {
+    id: String,
+    host: Arc<dyn ActionAdapter>,
+    waited: bool,
+}
+
+impl std::fmt::Debug for HostWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostWatch").finish_non_exhaustive()
+    }
+}
+
+impl Drop for HostWatch {
+    fn drop(&mut self) {
+        if self.waited {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (host, id) = (self.host.clone(), std::mem::take(&mut self.id));
+            runtime.spawn(async move {
+                let _ = host
+                    .execute(ActionRequest::new(
+                        "desktop",
+                        "watch_window",
+                        json!({ "id": id, "cancel": true }),
+                    ))
+                    .await;
+            });
+        }
+    }
 }
 
 /// Hyprland's event sockets: the instance the environment names, else every instance folder,
 /// newest first (a service starts without the variable, and the newest folder can be a stale
 /// one a crashed session left). Reads the folder: call it off the async threads.
+#[cfg(unix)]
 fn socket_paths() -> Vec<PathBuf> {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
         return Vec::new();
@@ -107,6 +165,22 @@ fn socket_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+impl Watch {
+    /// The watch of a launch the Windows host was asked to watch under `id` (I13), made right
+    /// before the `openstart` that carries `id` is sent: the bound counts from here.
+    pub fn host(id: String, host: Arc<dyn ActionAdapter>) -> Watch {
+        Watch {
+            kind: Kind::Host(HostWatch {
+                id,
+                host,
+                waited: false,
+            }),
+            sent: Instant::now(),
+        }
+    }
+}
+
+#[cfg(unix)]
 impl Watch {
     /// Subscribes, and takes the baseline: every event already waiting is dropped. Call it
     /// right before the launch is sent. `None` when there is no Hyprland socket, the app has no
@@ -160,8 +234,10 @@ impl Watch {
             }
         }
         Some(Watch {
-            stream,
-            classes: classes.iter().map(|c| c.to_lowercase()).collect(),
+            kind: Kind::Hypr {
+                stream,
+                classes: classes.iter().map(|c| c.to_lowercase()).collect(),
+            },
             sent: Instant::now(),
         })
     }
@@ -177,38 +253,73 @@ impl Watch {
             .nth(2)
             .is_some_and(|class| classes.contains(&class.to_lowercase()))
     }
+}
 
+impl Watch {
     /// Waits for the window: `Some` is how long after the launch was sent it opened. `None` is
-    /// nothing within the bound, an end signal, or private mode. It sleeps on the socket; the
-    /// only timer is the bound.
+    /// nothing within the bound, an end signal, or private mode. It sleeps on the socket (or on
+    /// the host's answer); the only timer is the bound.
     pub async fn wait(
         self,
         bound: Duration,
         end: &Notify,
         private: impl Fn() -> bool,
     ) -> Option<Duration> {
-        let Watch {
-            stream,
-            classes,
-            sent,
-        } = self;
+        let Watch { kind, sent } = self;
         let deadline = tokio::time::Instant::from_std(sent) + bound;
-        let mut lines = BufReader::new(stream).lines();
-        loop {
-            let line = tokio::select! {
-                _ = end.notified() => return None,
-                l = tokio::time::timeout_at(deadline, lines.next_line()) => match l {
-                    Ok(Ok(Some(l))) => l,
-                    // Timed out, or the socket closed or failed: nothing was seen.
-                    _ => return None,
-                },
-            };
-            if private() {
-                return None;
+        match kind {
+            #[cfg(unix)]
+            Kind::Hypr { stream, classes } => {
+                let mut lines = BufReader::new(stream).lines();
+                loop {
+                    let line = tokio::select! {
+                        _ = end.notified() => return None,
+                        l = tokio::time::timeout_at(deadline, lines.next_line()) => match l {
+                            Ok(Ok(Some(l))) => l,
+                            // Timed out, or the socket closed or failed: nothing was seen.
+                            _ => return None,
+                        },
+                    };
+                    if private() {
+                        return None;
+                    }
+                    if Self::is_the_app(&classes, &line) {
+                        let at = sent.elapsed();
+                        return (!private()).then_some(at);
+                    }
+                }
             }
-            if Self::is_the_app(&classes, &line) {
-                let at = sent.elapsed();
-                return (!private()).then_some(at);
+            Kind::Host(mut watch) => {
+                watch.waited = true;
+                let call = watch.host.execute(ActionRequest::new(
+                    "desktop",
+                    "watch_window",
+                    json!({ "id": watch.id }),
+                ));
+                // Dropping the call on a cancel or at the end closes its connection, and the
+                // host then ends its watch (a cancel also sends the explicit end: see below).
+                let res = tokio::select! {
+                    _ = end.notified() => {
+                        // Also told to close, in case the call had not connected yet.
+                        watch.waited = false;
+                        return None;
+                    }
+                    r = tokio::time::timeout_at(deadline + HOST_GRACE, call) => r.ok()?,
+                };
+                if !res.success {
+                    return None;
+                }
+                let seen = res.output.get("seen")?.as_bool()?;
+                if private() {
+                    if seen {
+                        tracing::info!(
+                            "launch watch: a window was seen, but private mode began: nothing said"
+                        );
+                    }
+                    return None;
+                }
+                let at = Duration::from_millis(res.output.get("ms")?.as_u64()?);
+                (seen && !private()).then_some(at)
             }
         }
     }
@@ -313,7 +424,7 @@ impl Watches {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -620,5 +731,230 @@ mod tests {
         let _d = pending(&w, "r5", 5).await;
         w.end_all();
         assert!(w.is_empty());
+    }
+}
+
+/// The Windows host's watch (I13), against a stand-in host: the decision of which window counts is
+/// the host's (`windows-host.Tests`); here only what the daemon does with the host's answer.
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use serde_json::Value;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::oneshot;
+
+    /// A host whose `watch_window` waits until the test releases it, and which records what
+    /// it was asked and whether a waiting call was dropped (the connection closing).
+    struct FakeHost {
+        calls: Mutex<Vec<Value>>,
+        release: Mutex<Option<oneshot::Receiver<friday_actions::ActionResult>>>,
+        dropped: Arc<AtomicBool>,
+        asked: Arc<Notify>,
+    }
+
+    struct OnDrop(Arc<AtomicBool>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl FakeHost {
+        fn new() -> (Arc<FakeHost>, oneshot::Sender<friday_actions::ActionResult>) {
+            let (tx, rx) = oneshot::channel();
+            let host = Arc::new(FakeHost {
+                calls: Mutex::default(),
+                release: Mutex::new(Some(rx)),
+                dropped: Arc::default(),
+                asked: Arc::default(),
+            });
+            (host, tx)
+        }
+        fn asked(&self) -> Vec<Value> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl ActionAdapter for FakeHost {
+        fn tool(&self) -> &str {
+            "desktop"
+        }
+        fn actions(&self) -> Vec<&str> {
+            vec![]
+        }
+        async fn execute(&self, req: ActionRequest) -> friday_actions::ActionResult {
+            assert_eq!(req.action, "watch_window");
+            self.calls.lock().unwrap().push(req.parameters.clone());
+            if req.parameters.get("cancel").is_some_and(|c| c == true) {
+                self.asked.notify_one();
+                return friday_actions::ActionResult::success(json!({"seen": false}));
+            }
+            let rx = self.release.lock().unwrap().take();
+            let _guard = OnDrop(self.dropped.clone());
+            self.asked.notify_one();
+            match rx {
+                Some(rx) => rx
+                    .await
+                    .unwrap_or_else(|_| friday_actions::ActionResult::error("HostUnavailable")),
+                None => friday_actions::ActionResult::error("no second wait"),
+            }
+        }
+    }
+
+    fn seen_at(ms: u64) -> friday_actions::ActionResult {
+        friday_actions::ActionResult::success(json!({"seen": true, "ms": ms, "watching": true}))
+    }
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    fn never() -> bool {
+        false
+    }
+
+    #[tokio::test]
+    async fn a_window_the_host_saw_is_the_answer_with_the_hosts_own_time() {
+        let (host, release) = FakeHost::new();
+        let watch = Watch::host("req-1".into(), host.clone());
+        let end = Notify::new();
+        release.send(seen_at(120)).ok();
+        let at = watch.wait(LONG, &end, never).await;
+        assert_eq!(at, Some(Duration::from_millis(120)));
+        assert_eq!(host.asked(), vec![json!({"id": "req-1"})]);
+    }
+
+    #[tokio::test]
+    async fn no_window_seen_is_nothing() {
+        let (host, release) = FakeHost::new();
+        let end = Notify::new();
+        release
+            .send(friday_actions::ActionResult::success(
+                json!({"seen": false, "ms": 0, "watching": true}),
+            ))
+            .ok();
+        assert_eq!(
+            Watch::host("r".into(), host).wait(LONG, &end, never).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_host_a_dead_host_and_a_garbled_answer_are_nothing() {
+        for answer in [
+            friday_actions::ActionResult::error("Unknown:no handler for windows.watchwindow"),
+            friday_actions::ActionResult::error("HostUnavailable"),
+            friday_actions::ActionResult::success(json!({"ok": true})),
+            friday_actions::ActionResult::success(json!({"seen": "yes", "ms": 5})),
+            friday_actions::ActionResult::success(json!(null)),
+        ] {
+            let (host, release) = FakeHost::new();
+            release.send(answer).ok();
+            let end = Notify::new();
+            assert_eq!(
+                Watch::host("r".into(), host).wait(LONG, &end, never).await,
+                None
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_host_going_away_during_the_wait_is_nothing() {
+        let (host, release) = FakeHost::new();
+        let end = Notify::new();
+        let waiting = tokio::spawn({
+            let w = Watch::host("r".into(), host.clone());
+            async move { w.wait(LONG, &end, never).await }
+        });
+        host.asked.notified().await;
+        // The stand-in's side closes without an answer (the host was killed).
+        drop(release);
+        assert_eq!(waiting.await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_the_wait_at_once_closes_the_call_and_tells_the_host() {
+        let (host, _release) = FakeHost::new();
+        let end = Arc::new(Notify::new());
+        let waiting = tokio::spawn({
+            let (w, end) = (Watch::host("r".into(), host.clone()), end.clone());
+            async move { w.wait(LONG, &end, never).await }
+        });
+        host.asked.notified().await;
+        assert!(!host.dropped.load(Ordering::SeqCst));
+        end.notify_one();
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(
+            host.dropped.load(Ordering::SeqCst),
+            "the call to the host was dropped, which closes its connection"
+        );
+        // And the explicit end follows, for a call that had not connected yet.
+        host.asked.notified().await;
+        assert_eq!(
+            host.asked(),
+            vec![json!({"id": "r"}), json!({"id": "r", "cancel": true})]
+        );
+    }
+
+    #[tokio::test]
+    async fn private_mode_beginning_during_the_wait_says_nothing() {
+        let (host, release) = FakeHost::new();
+        let flag = Arc::new(AtomicBool::new(false));
+        let end = Notify::new();
+        let f = flag.clone();
+        let waiting = tokio::spawn({
+            let w = Watch::host("r".into(), host.clone());
+            async move { w.wait(LONG, &end, move || f.load(Ordering::SeqCst)).await }
+        });
+        // The wait is under way (the host was asked); private mode begins; only then the window.
+        host.asked.notified().await;
+        flag.store(true, Ordering::SeqCst);
+        release.send(seen_at(10)).ok();
+        assert_eq!(waiting.await.unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_is_given_up_after_the_bound_and_a_little_more() {
+        let (host, _release) = FakeHost::new();
+        let end = Notify::new();
+        let t0 = tokio::time::Instant::now();
+        let at = Watch::host("r".into(), host.clone())
+            .wait(Duration::from_secs(8), &end, never)
+            .await;
+        assert_eq!(at, None);
+        let waited = t0.elapsed();
+        assert!(
+            waited >= Duration::from_secs(8)
+                && waited <= Duration::from_secs(8) + HOST_GRACE + Duration::from_millis(50),
+            "{waited:?}"
+        );
+        assert!(host.dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_watch_dropped_before_it_was_waited_on_tells_the_host_to_close_it() {
+        let (host, _release) = FakeHost::new();
+        drop(Watch::host("req-9".into(), host.clone()));
+        host.asked.notified().await;
+        assert_eq!(host.asked(), vec![json!({"id": "req-9", "cancel": true})]);
+    }
+
+    #[tokio::test]
+    async fn the_registry_replaces_ends_and_never_starts_a_cancelled_host_watch() {
+        let (host, _release) = FakeHost::new();
+        let watches = Watches::default();
+        watches.register("a", 1, "Notepad", Watch::host("a".into(), host.clone()));
+        // A newer launch replaces it: the older one is told to close.
+        let (host2, _r2) = FakeHost::new();
+        watches.register("b", 2, "Paint", Watch::host("b".into(), host2.clone()));
+        host.asked.notified().await;
+        assert_eq!(host.asked(), vec![json!({"id": "a", "cancel": true})]);
+        // A cancel for it ends it; a stale id touches nothing.
+        watches.end("no-such");
+        assert!(!watches.is_empty());
+        watches.end("b");
+        host2.asked.notified().await;
+        assert!(watches.is_empty());
+        assert_eq!(host2.asked(), vec![json!({"id": "b", "cancel": true})]);
     }
 }

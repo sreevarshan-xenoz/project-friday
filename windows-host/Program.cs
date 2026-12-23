@@ -76,13 +76,28 @@ public static class Program
         {
             // CurrentUserOnly: only this person's processes can connect (the
             // pipe's ACL), and a pipe of that name another user made is refused.
-            using var pipe = new NamedPipeServerStream(
-                pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            // More than one instance: `watchwindow` waits on its own connection (handed over below)
+            // while this loop goes on serving every other request one at a time.
+            NamedPipeServerStream pipe;
+            try
+            {
+                pipe = new NamedPipeServerStream(
+                    pipeName, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            }
+            catch (Exception ex)
+            {
+                // Making the next instance can fail (no free instance, a pipe of that name another user
+                // made): that never ends the host. It tries again shortly (an error path, not a poll).
+                Console.Error.WriteLine($"[windows-host] pipe error: {ex.GetType().Name}");
+                Thread.Sleep(250);
+                continue;
+            }
+            var handedOver = false;
             try
             {
                 pipe.WaitForConnection();
-                HandleClient(pipe, dispatcher, manifest, registry);
+                handedOver = HandleClient(pipe, dispatcher, manifest, registry);
             }
             catch (Exception ex)
             {
@@ -91,13 +106,18 @@ public static class Program
             }
             finally
             {
-                if (pipe.IsConnected)
-                    pipe.Disconnect();
+                if (!handedOver)
+                {
+                    if (pipe.IsConnected)
+                        pipe.Disconnect();
+                    pipe.Dispose();
+                }
             }
         }
     }
 
-    private static void HandleClient(NamedPipeServerStream pipe, Dispatcher dispatcher, JsonElement manifest, WindowRegistry registry)
+    /// <summary>Serves one request; true when the connection was handed to a task that owns it now.</summary>
+    private static bool HandleClient(NamedPipeServerStream pipe, Dispatcher dispatcher, JsonElement manifest, WindowRegistry registry)
     {
         // 4-byte little-endian length prefix + UTF-8 JSON (matches Rust wire format).
         var lenBytes = ArrayPool<byte>.Shared.Rent(4);
@@ -114,10 +134,25 @@ public static class Program
                 var frame = FrameCodec.Decode(json.AsSpan(0, len).ToArray());
 
                 var validation = Validator.Validate(frame);
+                // The ONLY connection that leaves this loop (every other verb is served below, on this
+                // thread, one at a time: that is what keeps desktop calls from overlapping): the window
+                // watch's wait, up to WatchWindow.MaxOpen at once; one more is refused with a plain answer.
+                // A cancel or a live count never waits, so it is served below at once and takes no slot.
+                if (validation == null && HostRoute.HandsOver(frame.Message.Action, frame.Message.Payload) && OperatingSystem.IsWindows())
+                {
+                    if (WatchWindow.Slots.TryEnter())
+                    {
+                        _ = Task.Run(() => WatchWindow.Serve(pipe, frame));
+                        return true;
+                    }
+                    validation = "Busy";
+                }
                 BridgeResponse response = validation != null
                     ? new BridgeResponse { Ok = false, Error = validation }
                     : frame.Message.Action == "windows.manifest"
                         ? new BridgeResponse { Ok = true, Output = manifest }
+                        : frame.Message.Action == HostRoute.WatchWindowIntent && OperatingSystem.IsWindows()
+                            ? WatchWindow.Quick(frame.Message.Payload)
                         : dispatcher.Dispatch(frame.Message.Action, frame.Message.Payload, registry);
 
                 var respFrame = FrameCodec.Respond(frame, response);
@@ -125,6 +160,7 @@ public static class Program
                 pipe.Write(BitConverter.GetBytes(outBytes.Length), 0, 4);
                 pipe.Write(outBytes, 0, outBytes.Length);
                 pipe.Flush();
+                return false;
             }
             finally
             {
@@ -136,6 +172,9 @@ public static class Program
             ArrayPool<byte>.Shared.Return(lenBytes);
         }
     }
+
+    /// <summary>The loop's own instance, up to WatchWindow.MaxOpen handed over, and some room.</summary>
+    private const int MaxInstances = WatchWindow.MaxOpen + 4;
 
     /// <summary>The largest request frame (a manifest or a screenshot answer is far smaller).</summary>
     private const int MaxFrame = 16 * 1024 * 1024;

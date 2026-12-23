@@ -32,7 +32,7 @@ const VERBS: &[&str] = &[
 ];
 
 /// The verbs only the daemon's own code uses (the exact open); never taught to a model.
-const INTERNAL: &[&str] = &["start_apps", "start_open"];
+const INTERNAL: &[&str] = &["start_apps", "start_open", "watch_window"];
 
 /// Windows that are the shell itself, not something a person asks about.
 const SHELL: &[&str] = &["Program Manager", "Windows Input Experience"];
@@ -268,10 +268,32 @@ impl WindowsDesktop {
             "start_apps" => self.call("startapps", json!({})).await,
             "start_open" => {
                 let text = |k: &str| p(k).ok_or(format!("start_open needs {k}"));
-                let body =
+                let mut body =
                     json!({"name": text("name")?, "key": text("key")?, "target": text("target")?});
-                self.call("openstart", body).await?;
-                Ok(json!({"started": text("name")?}))
+                // The window watch (I13): the host subscribes before it starts the program.
+                if let (Some(id), Some(bound)) = (
+                    p("watch"),
+                    req.parameters.get("bound_ms").and_then(Value::as_u64),
+                ) {
+                    body["watch"] = json!(id);
+                    body["bound_ms"] = json!(bound);
+                }
+                let watched = body.get("watch").is_some();
+                let out = self.call("openstart", body).await?;
+                let mut said = json!({"started": text("name")?});
+                // Only the host that took the watch says so (an old one does not).
+                if watched {
+                    said["watching"] = json!(out.get("watching") == Some(&json!(true)));
+                }
+                Ok(said)
+            }
+            // The watch's wait (or, with `cancel`, its end): its own connection, so it never holds
+            // up another call. The daemon's own; never taught to a model.
+            "watch_window" => {
+                let id = p("id").ok_or("watch_window needs id")?;
+                let cancel = req.parameters.get("cancel").and_then(Value::as_bool) == Some(true);
+                self.call("watchwindow", json!({"id": id, "cancel": cancel}))
+                    .await
             }
             "find_app" => {
                 let query =
@@ -545,6 +567,55 @@ mod tests {
         let r = run(&host, "start_open", json!({"name": "Notepad"})).await;
         assert!(!r.success);
         assert_eq!(host.calls().len(), before);
+    }
+
+    /// I13: the watch id and bound go to the host with the open, and the wait is the host's own
+    /// verb (and its cancel); a start with no watch is exactly as before.
+    #[tokio::test]
+    async fn the_window_watch_rides_on_the_open_and_has_its_own_verb() {
+        let host = Host::new(sample());
+        let body =
+            json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+        let mut watched = body.clone();
+        watched["watch"] = json!("req-1");
+        watched["bound_ms"] = json!(8000);
+        let r = run(&host, "start_open", watched.clone()).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &("openstart".to_string(), watched)
+        );
+        // A watch id with no bound is not sent: the host never gets a watch it cannot end.
+        let mut half = body.clone();
+        half["watch"] = json!("req-2");
+        let _ = run(&host, "start_open", half).await;
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &("openstart".to_string(), body)
+        );
+        let r = run(&host, "watch_window", json!({"id": "req-1"})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &(
+                "watchwindow".to_string(),
+                json!({"id": "req-1", "cancel": false})
+            )
+        );
+        let _ = run(
+            &host,
+            "watch_window",
+            json!({"id": "req-1", "cancel": true}),
+        )
+        .await;
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &(
+                "watchwindow".to_string(),
+                json!({"id": "req-1", "cancel": true})
+            )
+        );
+        assert!(!run(&host, "watch_window", json!({})).await.success);
     }
 
     #[tokio::test]
