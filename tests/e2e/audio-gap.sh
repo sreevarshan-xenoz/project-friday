@@ -856,6 +856,8 @@ slow_hold() { # TL CL HOLD
     # done again. Otherwise everything but the last 0.4 s must be in the recording.
     began=$(cat "$HOME/mic-began" 2>/dev/null || echo 0); rel=$(cat "$HOME/rel-at" 2>/dev/null || echo 0)
     want=$(awk -v r="$rel" -v s="$began" 'BEGIN { w = r / 1e6 - s; printf "%d", (w < 0.6 ? -1 : (w - 0.4) * 16000) }')
+    # (Even then it was a hold: never a tap.)
+    [[ "$(cat "$HOME/calls")" != *tap* ]] || { bad=$((bad + 1)); echo "round $tries: a hold of $hold s was taken for a tap"; }
     if [[ $want -lt 0 ]]; then settle 100 200 || true; continue; fi
     good=$((good + 1))
     [[ -n $got && $got -ge $want && $(wc -l <"$HOME/whisper-calls") -eq 1 && ! -s "$HOME/notes" ]] \
