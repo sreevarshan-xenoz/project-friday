@@ -19,6 +19,15 @@
 #     that"); a clean hold asks its words, with the recorder up within a set time of the press;
 #     two overlapping presses each hear their own file; the fallback when friday-ctl cannot
 #     record is today's plain recorder and the log says the hold was not checked.
+# Record at press (I3, switch listen-at-press): the microphone opens at the press, a tap keeps
+# nothing, the first word of a hold is heard:
+#   - the fake microphone is "on" since the press (FAKE_MIC_T0): a hold's first word (the first
+#     0.3 s of the plan) is in the recording with the switch on, and gone with it off;
+#   - 20 taps at 0, 50, 150 and 300 ms: 20 ask boxes, no file ever made in the press folder,
+#     nothing heard, no card, no cue, no music command, the recorder gone within 0.5 s, no folder
+#     left; the same through voice typing; never opened with the switch off, voice not set up or
+#     panic on; a cancel in the first 0.4 s leaves nothing; and the tap's ask box is no later
+#     than with the switch off (measured alone).
 # And 50 clean holds, each after a recorder start-up of 0 to 1.2 s (a late first frame is not a
 # loss), are all whole. The simulated streams (a clean 4-hour stream, losses at every place, a
 # stall that never ends, one that resumes with everything buffered) are unit tests in
@@ -62,7 +71,9 @@ n=$(wc -l <"$HOME/whisper-calls")   # which call this is, before any sleep lets 
 f=""; while [ $# -gt 0 ]; do [ "$1" = "-f" ] && f=$2; shift; done
 if [ -s "$f" ]; then echo "$f present" >>"$HOME/whisper-files"; else echo "$f missing" >>"$HOME/whisper-files"; fi
 [ -z "$FAKE_WHISPER_SLEEP" ] || sleep "$FAKE_WHISPER_SLEEP"
-if [ -n "$FAKE_WHISPER_SEQ" ]; then
+if [ -n "$FAKE_WHISPER_REPORT" ]; then
+  python3 "$(dirname "$0")/../wavreport.py" "$f"
+elif [ -n "$FAKE_WHISPER_SEQ" ]; then
   echo "$FAKE_WHISPER_SEQ" | awk -F'|' -v n="$n" '{ print (n <= NF ? $n : $NF) }'
 elif [ -n "$FAKE_WHISPER_COUNT" ]; then
   echo "words number $n"
@@ -70,6 +81,15 @@ else
   echo "$FAKE_WHISPER_TEXT"
 fi
 SH
+# What a recording holds, as words: its length in samples, and how many of its first three
+# tenths of a second are the loud "first word".
+cat >"$W/wavreport.py" <<'PYEOF'
+import sys
+d = open(sys.argv[1], "rb").read()[44:]
+s = [int.from_bytes(d[i : i + 2], "little", signed=True) for i in range(0, len(d) - 1, 2)]
+loud = sum(1 for k in range(3) if s[k * 1600 : k * 1600 + 1600] and max(map(abs, s[k * 1600 : k * 1600 + 1600])) > 1000)
+print(f"heard samples={len(s)} first-word-frames={loud}")
+PYEOF
 cat >"$W/bin/whisper-vad-speech-segments" <<'SH'
 #!/bin/sh
 # Hears no voice in a recording that is all quiet (a tone of its own is voice).
@@ -115,6 +135,12 @@ for old, new in [
         '  holdtimed) friday_hold start; sleep 0.6; t0=$(date +%s%N); friday_hold end; echo $(( ($(date +%s%N) - t0) / 1000000 )) >>"$HOME/end-ms" ;;\n'
         '  holdcancel2) friday_hold start; sleep 0.1; friday_hold cancel; sleep "${2:-0.5}"; friday_hold end ;;\n'
         '  holdrm) friday_hold start; sleep 0.5; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*; sleep "${2:-0.5}" ;;\n'
+        # Record at press: the fake microphone has been on since the press (T0).
+        '  holdword) export FAKE_MIC_T0=$(date +%s.%N); friday_hold start; sleep "${2:-1.5}"; friday_hold end ;;\n'
+        # A tap, timed: the press to the release, and how long the release itself takes (the
+        # ask box opens when it returns); ARG3 is --type for voice typing.
+        '  holdtapt) t0=$EPOCHREALTIME; friday_hold start ${3:-}; sleep "${2:-0}"; t1=$EPOCHREALTIME; friday_hold end ${3:-}; t2=$EPOCHREALTIME;'
+        ' echo "$(( (${t1/./} - ${t0/./}) / 1000 )) $(( (${t2/./} - ${t1/./}) / 1000 ))" >>"$HOME/tap-ms" ;;\n'
         '  holdlatch) friday_hold start --type; friday_hold end --type; friday_hold start --type; friday_hold end --type;'
         ' sleep "${2:-0}"; friday_hold start; sleep 0.05; friday_hold end; sleep 0.3 ;;\n',
     ),
@@ -343,16 +369,17 @@ release_at() {
   else no "hold released at $ms ms: bad=$bad notes=[$(cat "$HOME/notes")] taps=$taps asks=$asks left=[$(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null)]"; fi
 }
 two_presses() {
-  local i bad=0
+  local i bad=0 delay=${1:-0}
   for i in $(seq 20); do
     : >"$HOME/calls"
-    FAKE_WHISPER_TEXT="what time is it" FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:3.0" \
+    FAKE_WHISPER_TEXT="what time is it" FRIDAY_HOLD_DELAY=$delay FAKE_MIC_PLAN="tone:3.0" \
       timeout 40 bash "$W/friday-hold-copy" holdtwo 1.2 >/dev/null 2>&1 || true
     [[ "$(sort "$HOME/calls")" == $'ask what time is it\ntap' ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
   done
-  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: 20 pairs of presses 30 ms apart: the first a tap, the second asks, neither touches the other's files"
-  else no "two presses: bad=$bad notes=[$(cat "$HOME/notes")]"; fi
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: 20 pairs of presses 30 ms apart (delay $delay): the first a tap, the second asks, neither touches the other's files"
+  else no "two presses (delay $delay): bad=$bad notes=[$(cat "$HOME/notes")]"; fi
 }
+two_presses_early() { two_presses 0.4; }
 release_and_cancel() {
   local i bad=0
   for i in $(seq 20); do
@@ -419,7 +446,9 @@ cancel_in_delay() {
       timeout 30 bash "$W/friday-hold-copy" holdcancel2 "$rel" >/dev/null 2>&1 || true
     [[ ! -s "$HOME/calls" ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
   done
-  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: cancelled 0.1 s into the delay, released ${rel} s after: nothing asked or said, no recorder or folder left"
+  # (The microphone was open from the press: most of the 20 recorders were up before the cancel.)
+  [[ $(wc -l <"$HOME/rec-pids") -ge 10 ]] || { bad=$((bad + 1)); echo "recorders started: $(wc -l <"$HOME/rec-pids") of 20"; }
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: cancelled 0.1 s into the delay, released ${rel} s after: the microphone was open, nothing asked or said, no recorder or folder left"
   else no "cancel in the delay (release $rel): bad=$bad notes=[$(cat "$HOME/notes")]"; fi
 }
 term_leaves_nothing() {
@@ -478,6 +507,169 @@ panic_stops_the_plain_recorder() {
   else no "panic and the plain recorder: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")] card=[$(tail -1 "$HOME/card")]"; fi
 }
 
+# ---- record at press (I3, listen-at-press) ----
+# The fake sound and speaker of a scenario: a cue that logs, and a music command that logs.
+cue_env() {
+  mkdir -p "$HOME/cuebin" "$XDG_CONFIG_HOME/friday" "$HOME/sounds"
+  printf '#!/bin/sh\necho "$*" >>"$HOME/cue"\n' >"$HOME/cuebin/pw-play"
+  printf '#!/bin/sh\necho "$*" >>"$HOME/music"\n' >"$HOME/cuebin/playerctl"
+  chmod +x "$HOME/cuebin"/*
+  echo on >"$XDG_CONFIG_HOME/friday/sounds"; : >"$HOME/sounds/message.oga"
+  export PATH="$HOME/cuebin:$PATH" FRIDAY_SOUNDS_DIR="$HOME/sounds"
+}
+switch_off() { mkdir -p "$XDG_CONFIG_HOME/friday"; echo listen-at-press >>"$XDG_CONFIG_HOME/friday/features-off"; }
+# Anything written for a press while it runs: a poller that notes any recording file (or its
+# .part or .missed) in a press folder. A tap must never make one.
+watch_writes() {
+  ( while [[ ! -e "$HOME/watch-stop" ]]; do
+      for f in "$XDG_RUNTIME_DIR"/friday-hold-*/press-*/rec.wav*; do [[ -e $f ]] && echo "$f" >>"$HOME/written"; done
+      sleep 0.004
+    done ) &
+  WATCH=$!
+}
+unwatch() { : >"$HOME/watch-stop"; wait "$WATCH" 2>/dev/null || true; }
+# The last recorder started is gone, and no press folder is left, within 0.5 s of now.
+gone_in_half_second() {
+  local last _ left
+  last=$(tail -1 "$HOME/rec-pids" 2>/dev/null)
+  for _ in $(seq 25); do
+    left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null | wc -l)
+    { [[ -z "$last" ]] || ! kill -0 "$last" 2>/dev/null; } && [[ $left -eq 0 ]] && return 0
+    sleep 0.02
+  done
+  return 1
+}
+# Twenty taps, each released MS after its press (a driver in one process, so the release lands
+# on time; a round the machine made too slow to be a tap is done again). Never heard, never
+# shown: no card, no cue, no music command, no file in the press folder, the recorder gone and
+# the folder gone within 0.5 s, the ask box opened for each.
+taps_at() { # MS [--type]
+  local ms=$1 kind=${2:-} i=0 tries=0 taps=0 bad=0 late=0 secs el
+  secs=$(awk -v ms="$ms" 'BEGIN { printf "%.3f", ms / 1000 }')
+  cue_env; : >"$HOME/rec-pids"; watch_writes
+  while [[ $taps -lt 20 && $tries -lt 60 ]]; do
+    tries=$((tries + 1)); : >"$HOME/calls"; rm -f "$HOME/tap-ms"
+    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:3.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdtapt "$secs" $kind >/dev/null 2>&1 || true
+    el=$(awk '{print $1}' "$HOME/tap-ms" 2>/dev/null || echo 9999)
+    if [[ ${el:-9999} -gt 360 ]]; then late=$((late + 1)); sleep 0.5; continue; fi   # (too slow to be a tap: a hold)
+    taps=$((taps + 1))
+    if [[ -z $kind ]]; then [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); echo "round $tries: calls=[$(cat "$HOME/calls")]"; }
+    else [[ ! -s "$HOME/calls" ]] && ls "$XDG_RUNTIME_DIR"/friday-hold-*/lasttap >/dev/null 2>&1 || { bad=$((bad + 1)); echo "round $tries: voice typing tap calls=[$(cat "$HOME/calls")]"; }; fi
+    gone_in_half_second || { bad=$((bad + 1)); echo "round $tries: a recorder or folder was left for 0.5 s"; }
+  done
+  unwatch
+  # Whatever the 0.4 s of the late rounds did (a hold's card, cue, asks) is not a tap's: the files
+  # below are checked on what was started, and the late rounds were done on their own home.
+  if [[ $taps -eq 20 && $bad -eq 0 && ! -e "$HOME/written" && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" \
+        && ! -s "$HOME/music" && $(wc -l <"$HOME/rec-pids") -ge $(( ms >= 300 ? 10 : 0 )) ]] \
+     && { [[ $late -gt 0 ]] || { [[ ! -s "$HOME/card" && ! -s "$HOME/cue" ]]; }; } && quiet_after; then
+    ok "taps: 20 released $ms ms after the press${kind:+ ($kind)}: the microphone was opened at the press (recorders that got as far as pw-record: $(wc -l <"$HOME/rec-pids")), the ask box opened every time, nothing written, nothing heard, no card, cue or music command, recorder and folder gone within 0.5 s ($late too slow, done again)"
+  else no "taps at $ms ms $kind: taps=$taps bad=$bad late=$late written=[$(cat "$HOME/written" 2>/dev/null)] whisper=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) card=[$(cat "$HOME/card" 2>/dev/null)] cue=[$(cat "$HOME/cue" 2>/dev/null)] music=[$(cat "$HOME/music" 2>/dev/null)] recorders=$(wc -l <"$HOME/rec-pids") notes=[$(cat "$HOME/notes")]"; fi
+}
+tap_0() { taps_at 0; }
+tap_50() { taps_at 50; }
+tap_150() { taps_at 150; }
+tap_300() { taps_at 300; }
+# (Two taps in a row latch voice typing, which is the point of another test: not here.)
+tap_typing() { mkdir -p "$XDG_CONFIG_HOME/friday"; echo dictation-latch >>"$XDG_CONFIG_HOME/friday/features-off"; taps_at 100 --type; }
+# The first word of a hold: the fake microphone is on from the press (its first 0.3 s are the
+# "word"). On, all three tenths are in what is transcribed and the recording starts at the press;
+# off (today's order), the first 0.4 s are gone, the word with them.
+first_word() {
+  local on off n_on n_off w_on w_off up
+  cue_env
+  FAKE_WHISPER_REPORT=1 FAKE_MIC_PLAN="tone:0.3,silence:3.0" timeout 30 bash "$W/friday-hold-copy" holdword 1.5 >/dev/null 2>&1 || true
+  on=$(cat "$HOME/calls")
+  [[ "$on" =~ samples=([0-9]+)\ first-word-frames=([0-9]) ]] && { n_on=${BASH_REMATCH[1]}; w_on=${BASH_REMATCH[2]}; } || { n_on=0; w_on=x; }
+  local card_on cue_on; card_on=$(cat "$HOME/card"); cue_on=$(wc -l <"$HOME/cue" 2>/dev/null || echo 0)
+  : >"$HOME/calls"; : >"$HOME/card"; rm -f "$HOME/cue"
+  switch_off
+  FAKE_WHISPER_REPORT=1 FAKE_MIC_PLAN="tone:0.3,silence:3.0" timeout 30 bash "$W/friday-hold-copy" holdword 1.5 >/dev/null 2>&1 || true
+  off=$(cat "$HOME/calls")
+  [[ "$off" =~ samples=([0-9]+)\ first-word-frames=([0-9]) ]] && { n_off=${BASH_REMATCH[1]}; w_off=${BASH_REMATCH[2]}; } || { n_off=0; w_off=x; }
+  if [[ "$w_on" == 3 && "$w_off" == 0 && $n_on -gt $((n_off + 4800)) && $n_on -ge 20000 ]]; then
+    ok "hold: the first word (0.3 s from the press) is heard in full with the switch on (3 of 3 tenths, $(( n_on / 16 )) ms recorded in a 1500 ms hold) and lost with it off (0 of 3, $(( n_off / 16 )) ms recorded)"
+  else no "first word: on=[$on] off=[$off]"; fi
+  if [[ "$card_on" == listening && "$cue_on" -eq 1 ]]; then ok "hold: the card and the cue still come once the delay is over (0.4 s), not at the press"
+  else no "hold card/cue: card=[$card_on] cues=$cue_on"; fi
+  quiet_after || no "first word: left over $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null)"
+}
+# The switch off is today's order: a tap starts no recorder at all.
+tap_switch_off() {
+  local i bad=0
+  switch_off; : >"$HOME/rec-pids"
+  for i in $(seq 20); do
+    : >"$HOME/calls"
+    FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdtapt 0.05 >/dev/null 2>&1 || true
+    [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
+  done
+  sleep 0.6   # (today's order takes the folder of a tap when its 0.4 s are over)
+  if [[ $bad -eq 0 && ! -s "$HOME/rec-pids" && ! -e "$HOME/rec-started" && ! -s "$HOME/notes" ]] && quiet_after; then
+    ok "listen-at-press off: 20 taps open the ask box and start no recorder at all (today's order)"
+  else no "switch off: bad=$bad recorders=[$(cat "$HOME/rec-pids" 2>/dev/null)]"; fi
+}
+# Never opened: voice not set up, panic on. The tap still opens the ask box.
+tap_never_opened() {
+  local i bad=0 why
+  : >"$HOME/rec-pids"
+  mkdir -p "$XDG_STATE_HOME/friday"; : >"$XDG_STATE_HOME/friday/panic"   # panic on
+  for i in $(seq 10); do
+    : >"$HOME/calls"
+    FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdtapt 0.05 >/dev/null 2>&1 || true
+    [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); why="panic: calls=[$(cat "$HOME/calls")]"; }
+  done
+  rm -f "$XDG_STATE_HOME/friday/panic"
+  mv "$HOME/data/friday/whisper/ggml-base.en.bin" "$HOME/data/friday/whisper/model.away"   # voice not set up
+  for i in $(seq 10); do
+    : >"$HOME/calls"
+    FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdtapt 0.05 >/dev/null 2>&1 || true
+    [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); why="no voice: calls=[$(cat "$HOME/calls")]"; }
+  done
+  if [[ $bad -eq 0 && ! -s "$HOME/rec-pids" && ! -s "$HOME/notes" ]] && quiet_after; then
+    ok "taps with panic on, and with voice not set up: the ask box opens and the microphone is never opened"
+  else no "never opened: bad=$bad ${why:-} recorders=[$(cat "$HOME/rec-pids" 2>/dev/null)]"; fi
+}
+# What a tap costs: the release's own time (the ask box opens when it returns), the switch on and
+# off, one after the other; the recorder start (friday-ctl and pw-record) happens at the press.
+tap_latency() {
+  local i on off
+  tapms() { # median of the release's ms in 20 taps released 100 ms after their press
+    : >"$HOME/tap-ms"
+    for i in $(seq 20); do FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdtapt 0.1 >/dev/null 2>&1 || true; sleep 0.15; done
+    awk '{print $2}' "$HOME/tap-ms" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)] "/" a[NR]}'
+  }
+  on=$(tapms)
+  switch_off
+  off=$(tapms)
+  echo "  info tap latency (release to ask box, median/worst ms of 20): switch on $on, off $off"
+  local mon=${on%/*} moff=${off%/*}
+  if [[ $mon -le $((moff + 20)) ]]; then ok "taps: the ask box opens no later with the microphone open from the press (median ${mon} ms against ${moff} ms with the switch off)"
+  else no "tap latency: on $on, off $off"; fi
+}
+
+# The release lands around the end of the 0.4 s delay, where the timer and the release race for
+# who decides: every round must end as exactly a tap or an ask (never both, never a notice),
+# a tap must have been heard by nothing (whisper runs once per ask), nothing left running.
+release_near_delay() { # MS
+  local ms=$1 i bad=0 taps=0 asks=0 secs
+  secs=$(awk -v ms="$ms" 'BEGIN { printf "%.3f", ms / 1000 }')
+  for i in $(seq 20); do
+    : >"$HOME/calls"
+    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:3.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdrace "$secs" >/dev/null 2>&1 || true
+    case "$(cat "$HOME/calls")" in
+      tap) taps=$((taps + 1)) ;;
+      "ask what time is it") asks=$((asks + 1)) ;;
+      *) bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]" ;;
+    esac
+  done
+  local heard; heard=$(wc -l <"$HOME/whisper-calls" 2>/dev/null || echo 0)
+  sleep 0.6
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" && $heard -eq $asks ]] && quiet_after; then
+    ok "hold: 20 releases $ms ms after the press (the delay is 400): $taps taps, $asks asks, each exactly one, only the asks heard, no notice, nothing left"
+  else no "release at $ms ms: bad=$bad taps=$taps asks=$asks heard=$heard notes=[$(cat "$HOME/notes")] left=[$(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null)]"; fi
+}
 # These three have a limit in milliseconds, so they run first and one at a time (beside the others
 # they measured how busy the machine was), with friday-ctl already read from the disk (the first
 # run of the big debug build took over a second on its own).
@@ -486,6 +678,8 @@ alone() { scenario "$@"; for p in "${PIDS[@]}"; do wait "$p" || true; done; }
 alone hold-clean hold_clean
 alone hold-no-signal no_signal
 alone hold-folder-deleted folder_deleted
+alone tap-latency tap_latency
+alone hold-first-word first_word
 scenario wake-clean wake_clean
 scenario wake-stalled wake_stalled
 scenario question-clean question_clean
@@ -502,6 +696,18 @@ scenario hold-stalled hold_stalled
 scenario hold-quiet hold_quiet
 scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
+scenario hold-two-presses-early two_presses_early
+scenario taps-0 tap_0
+scenario taps-50 tap_50
+scenario taps-150 tap_150
+scenario taps-300 tap_300
+scenario taps-typing tap_typing
+scenario taps-switch-off tap_switch_off
+for ms in 350 400 450; do
+  eval "near_$ms() { release_near_delay $ms; }"
+  scenario "hold-near-delay-$ms" "near_$ms"
+done
+scenario taps-never-opened tap_never_opened
 scenario hold-release-and-cancel release_and_cancel
 scenario hold-term term_leaves_nothing
 for ms in 0 20 100; do
