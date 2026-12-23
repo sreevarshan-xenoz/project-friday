@@ -266,10 +266,18 @@ if [[ "\$1" == listen && "\$2" == record ]]; then
   # the hold to the plain recorder.
   [ -n "\${RECORD_STUB:-}" ] || exit 2
   printf 'friday-ctl-record %s\n' "\$*" >> "$LOG"
-  wav="\$3"; flag=""
-  for ((i = 1; i <= \$#; i++)); do [ "\${!i}" = --stop-flag ] && { j=\$((i + 1)); flag="\${!j}"; }; done
+  wav="\$3"; flag=""; decide=""
+  for ((i = 1; i <= \$#; i++)); do
+    [ "\${!i}" = --stop-flag ] && { j=\$((i + 1)); flag="\${!j}"; }
+    [ "\${!i}" = --decide ] && { j=\$((i + 1)); decide="\${!j}"; }
+  done
   [ "\$RECORD_STUB" = tap ] && exit 5
   while [ ! -e "\$flag" ]; do sleep 0.05; done
+  # Record at press: the release claims "tap" if the hold timer has not claimed "hold"; a tap keeps nothing.
+  if [ -n "\$decide" ]; then
+    ( set -C; echo tap >"\$decide" ) 2>/dev/null
+    [ "\$(cat "\$decide")" = hold ] || { echo "friday-ctl-tap-dropped" >> "$LOG"; exit 5; }
+  fi
   [ "\$RECORD_STUB" = missed ] && { : >"\$wav.missed"; exit 7; }
   echo RIFFstub >"\$wav"
   exit 0
@@ -4848,6 +4856,19 @@ contains "hold: friday-ctl records, with a stop flag" "$(cat "$LOG")" "friday-ct
 contains "hold: and gives the recording a file of its own" "$(cat "$LOG")" "--stop-flag"
 contains "hold: its recording is heard and asked" "$(cat "$LOG")" "what time is it in Tokyo"
 if grep -q "^pw-record" "$LOG"; then fail "the plain recorder ran though friday-ctl recorded"; else pass "hold: the plain recorder stays out when friday-ctl records"; fi
+contains "hold: the recorder starts at the press and is given the press's decision file" "$(cat "$LOG")" "--decide"
+# Record at press (switch listen-at-press, on by default): a tap opens the recorder at the press and keeps nothing.
+: >"$LOG"; RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold start; RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold end; sleep 0.8
+contains "listen-at-press: a tap starts the recorder at the press" "$(cat "$LOG")" "friday-ctl-record "
+contains "listen-at-press: and the recorder is told it was a tap and drops what it heard" "$(cat "$LOG")" "friday-ctl-tap-dropped"
+contains "listen-at-press: and the tap still opens the prompt" "$(cat "$LOG")" "tap with the microphone open"
+if grep -q "what time is it in Tokyo" "$LOG"; then fail "a tap's recording was heard"; else pass "listen-at-press: a tap is never heard"; fi
+contains "listen-at-press is in the Features list, on by default" "$(bash "$F" feature list)" "on   listen-at-press"
+bash "$F" feature listen-at-press off >/dev/null
+: >"$LOG"; RECORD_STUB=ok PICK="tap with the switch off" bash "$F" hold start; RECORD_STUB=ok PICK="tap with the switch off" bash "$F" hold end; sleep 0.8
+contains "listen-at-press off: a tap still opens the prompt" "$(cat "$LOG")" "tap with the switch off"
+if grep -q "friday-ctl-record " "$LOG"; then fail "the recorder started on a tap with listen-at-press off"; else pass "listen-at-press off: a tap starts no recorder (today's order)"; fi
+bash "$F" feature listen-at-press on >/dev/null
 : >"$LOG"; RECORD_STUB=missed bash "$F" hold start; sleep 0.9; RECORD_STUB=missed bash "$F" hold end; sleep 0.5
 contains "hold: audio lost while it listened says so" "$(cat "$LOG")" "I missed part of that"
 if grep -qE "^friday-ctl |wtype" "$LOG"; then fail "a hold with lost audio was asked"; else pass "hold: and asks nothing"; fi
