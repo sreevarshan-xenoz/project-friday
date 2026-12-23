@@ -123,7 +123,11 @@ surfaces = [
         "and the desktop's microphone indicator blinks for up to 0.4 s on a tap; "
         "`tests/e2e/audio-gap.sh`, gating in CI. The pet's press-and-hold does not gain it "
         "(its own 0.4 s press starts the hold)",
-        "no (I4, still open): the tray starts its recorder after the 0.4 s hold delay",
+        "yes, I4: the tray starts `friday-ctl listen hold --at-press` at the press, behind "
+        "`listen-at-press` (on by default); only the key-up event's own time says tap, a tap "
+        "kills the process and keeps nothing, a Bluetooth or unknown microphone waits for the "
+        "hold; `PressDecisionTests` and `tests/e2e/hold_press.py` (real recognizer, fake "
+        "microphone), gating in the Windows job; the tray's key events are not driven there",
     ),
     (
         'Exact open and switch ("open Firefox", "switch to Mail": no model when exactly one)',

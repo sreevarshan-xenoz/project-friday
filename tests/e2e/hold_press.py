@@ -4,7 +4,8 @@
 microphone (FRIDAY_MIC_WAV, a WAV that "plays" in real time from the press: no real
 microphone or speaker is opened and nobody is recorded).
 
-  hold_press.py CTL WAV --first-word WORD   what is heard is read as words (real recognizer)
+  hold_press.py CTL WAV --first-word WORD   what is heard is read as words (real recognizer);
+                                            WAV may be a folder of WAVs to join
   hold_press.py CTL WAV --marks             a stand-in recognizer says what the recording held
 
 The tray itself is not driven here (key events do not reach it on the runner); the same decision
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 DELAY = 0.4  # the hold delay
 EXIT_TAP = 5
@@ -99,6 +101,18 @@ def tap_closed(press, release):
     return finish(proc, timeout=10)
 
 
+def join_wavs(folder, out):
+    """The WAVs of a folder (the sentences `friday-ctl say` dumps), one after another."""
+    names = sorted(n for n in os.listdir(folder) if n.endswith(".wav"))
+    with wave.open(out, "wb") as joined:
+        for i, name in enumerate(names):
+            with wave.open(os.path.join(folder, name)) as part:
+                if i == 0:
+                    joined.setparams(part.getparams())
+                joined.writeframes(part.readframes(part.getnframes()))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ctl")
@@ -108,6 +122,8 @@ def main():
     mode.add_argument("--marks", action="store_true")
     a = ap.parse_args()
     fails = []
+    if os.path.isdir(a.wav):
+        a.wav = join_wavs(a.wav, os.path.join(tempfile.mkdtemp(prefix="friday-said-"), "in.wav"))
 
     def check(ok, what):
         print(("  ok   " if ok else "  FAIL ") + what)
@@ -151,7 +167,7 @@ def main():
         f"a tap on a Bluetooth microphone is a tap ({code}, {text!r})",
     )
     # Not known is treated like Bluetooth: today's order.
-    unknown = {"FRIDAY_MIC_BUS": ""}
+    unknown = {"FRIDAY_MIC_BUS": "unknown"}
     code, text = hold(Press(a.ctl, a.wav, scratch, unknown))
     check(
         code == 0 and not has_first_word(text),
