@@ -430,6 +430,33 @@ from the release page.
 - [ ] Bluetooth headset microphone (**real hardware**): the same hold works
       through it.
 
+### B6b. Exact open and switch (I2, no model)
+
+CI proves the asks on made-up menu folders, with the real host starting a recorder program. Owed on the real machine
+(`friday feature find-launch` on, a model set up so a miss can be seen):
+
+- [ ] "open Notepad", "launch Notepad" and "open Calculator" (a name only one Start menu program
+      has): the program starts at once, the answer is "Requested the launch of X.", and no model
+      is asked (`friday-ctl timings` shows no model stage). Then a name with two Start menu
+      entries, a part of a name ("open note"), "open Paint?" and a Store-only app (one with no
+      Start menu shortcut to a program): nothing is started by FRIDAY's shortcut; the model
+      answers or asks.
+- [ ] A shortcut that runs as administrator (Properties, Shortcut, Advanced, Run as administrator) and a
+      program whose own manifest asks for administrator rights: FRIDAY never starts either by
+      itself (the shortcut is not listed; the manifest case would fail to start and say so, it
+      cannot show a prompt), and the model answers. Also a shortcut to a network folder or through a
+      junction: not listed, and, with a network monitor if you have one, nothing on the network is
+      contacted (CI cannot prove that; it proves only that listing does not wait on it).
+- [ ] An app installed under `AppData\Local\<App>` (its own updater) or on another drive: "open <App>"
+      goes to the model, as designed (only Program Files, Program Files (x86), the per-user
+      Programs folder and a few Windows accessories are opened with no model).
+- [ ] A Windows in another display language: the English name (the shortcut's file name) opens
+      it; the translated name goes to the model.
+- [ ] "switch to Notepad" with one Notepad window raises it; with two it asks; "switch to Google
+      Chrome" (the program is called chrome) goes to the model.
+- [ ] Time from the key to the program starting, with the stopwatch: write it next to the row for
+      "Exact open dispatch" in section 20.
+
 ### B7. Private mode, panic and the hard stops
 
 - [ ] Settings, Privacy: turn private mode on; ask "summarize

@@ -4051,7 +4051,8 @@ impl InvestigationStrategy for LocalCommandFirst {
             return InvestigationPlan::default();
         }
         // Already settled for this ask, when it came through `run_goal_inner` (no read here).
-        if (self.exact_open_on)() && crate::find_launch::resolve_exact_open(goal, false).await {
+        if (self.exact_open_on)() && crate::find_launch::resolve_exact_open(goal, false, None).await
+        {
             return InvestigationPlan::default();
         }
         self.model.investigate(goal).await
@@ -5208,12 +5209,6 @@ impl GoalRunner {
         // no web search, MCP tool, page read or lesson goes with it, so
         // nothing about it leaves this computer or is kept for a model later
         // ("play news" is a song, not a question about the news).
-        // Whether the ask is exactly "open X" for one installed app is settled here, once, on a
-        // thread for blocking work, before the planner is asked anything about the ask: every
-        // later question (raw or with context added) is answered from it.
-        if crate::features::on("find-launch") {
-            crate::find_launch::resolve_exact_open(&goal, true).await;
-        }
         let local_music = crate::features::on(crate::music::SWITCH)
             && friday_goal_execution::planning::routes_to_music_control(&goal);
         // "How is the weather in Chennai?" needs the web even unasked; never
@@ -5258,6 +5253,14 @@ impl GoalRunner {
             g.doubts = crate::confidence::Doubts::default();
             g.local_answer = false;
             g.stopped = None;
+        }
+        // Whether the ask is exactly "open X" for one installed app is settled here, once, off the
+        // threads that wait (on Windows one question to the host, at most one second), after the
+        // ask is logged and the gate is reset and before the planner is asked anything about the ask:
+        // every later question (raw or with context added) is answered from it. Nothing above this
+        // line asks it (the music, live-web and log lines do not), and nothing below runs first.
+        if crate::features::on("find-launch") {
+            crate::find_launch::resolve_exact_open(&goal, true, Some(&id)).await;
         }
         let egress_path = self
             .fabric

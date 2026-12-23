@@ -905,17 +905,138 @@ fn one_of<'a, T>(
 }
 
 /// The one installed app whose name or id is exactly one of `names` (spelling, case and
-/// spacing ignored), or `None` for none and for two or more. Linux only (the Windows
-/// host searches by itself: I2).
+/// spacing ignored), or `None` for none and for two or more. Linux only: Windows reads
+/// the host's Start menu list ([`exact_start`]).
 pub fn exact_app(ctx: &Ctx, names: &[String]) -> Option<Row> {
     let all = apps_cached(ctx.app_dirs.as_deref()?);
     one_of(names, &all, |c| c.names.clone()).map(|c| c.row.clone())
 }
 
+/// One program of the Windows host's Start menu list (`start_apps`): the name the menu shows,
+/// the host's key for it and the program's full path. Everything here is what the HOST read
+/// and judged eligible; the daemon reads no shortcut. The host reads the shortcut again and
+/// compares all three before it starts anything ([`launch_start`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRow {
+    pub name: String,
+    pub key: String,
+    pub target: String,
+}
+
+/// The rows in a `start_apps` answer. A row whose name is not a plain key name, or whose
+/// parts are not plain text, is left out (the host judged it already; this is a second look).
+pub fn start_rows_from(found: &Value) -> Vec<StartRow> {
+    found["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let text = |k: &str| a[k].as_str().filter(|t| !t.is_empty() && t.len() <= 400);
+            let (name, key, target) = (text("name")?, text("key")?, text("target")?);
+            (is_safe(name)
+                && parse_key(&format!("app:{name}")).is_some()
+                && key.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| StartRow {
+                name: name.to_string(),
+                key: key.to_string(),
+                target: target.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The longest the daemon waits, in all, for the host's Start menu list (connecting, asking and the
+/// answer). A hung or dead host is then the model's path: the ask goes on as it did before the exact
+/// open existed, and nothing waits on the host for the rest of the ask.
+pub const START_LIST_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The host's Start menu list, read now. A host that does not know the verb (an older one),
+/// fails or does not answer within [`START_LIST_LIMIT`] gives an empty list, so the model
+/// decides as before: nothing here ever opens by name. (A dispatch refusal or a cancel inside
+/// the call is left by the guarded adapter for the caller to end the ask with; see the open step.)
+pub async fn start_rows(adapter: &dyn ActionAdapter) -> Arc<Vec<StartRow>> {
+    let read = tokio::time::timeout(START_LIST_LIMIT, call(adapter, "start_apps", json!({}))).await;
+    Arc::new(match read {
+        Ok(Ok(found)) => start_rows_from(&found),
+        Ok(Err(_)) => Vec::new(),
+        Err(_) => {
+            tracing::info!(
+                "the host did not answer the Start menu list within {} ms: the model decides",
+                START_LIST_LIMIT.as_millis()
+            );
+            Vec::new()
+        }
+    })
+}
+
+/// The list read at the start of an ask ([`resolve_exact_open_in`]), kept for the open step of
+/// THAT request (a few seconds, taken once), so the host is asked once per ask and one ask never
+/// uses another's list, whatever words they share.
+type Kept = HashMap<(String, String), (std::time::Instant, Arc<Vec<StartRow>>)>;
+static KEPT_ROWS: Mutex<Option<Kept>> = Mutex::new(None);
+
+fn kept_key(request: &str, goal: &str) -> (String, String) {
+    (
+        request.to_string(),
+        friday_goal_execution::planning::goal_segment(goal).to_string(),
+    )
+}
+
+fn keep_rows(request: &str, goal: &str, rows: Arc<Vec<StartRow>>) {
+    let mut slot = KEPT_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = slot.get_or_insert_with(HashMap::new);
+    kept.retain(|_, (at, _)| at.elapsed() < MEMO_LIFE);
+    kept.insert(kept_key(request, goal), (std::time::Instant::now(), rows));
+}
+
+/// The list for this request: the one read at its start when there is one, else the host is
+/// asked now (and a failure there is empty).
+pub async fn start_rows_for_ask(
+    adapter: &dyn ActionAdapter,
+    request: Option<&str>,
+    goal: &str,
+) -> Arc<Vec<StartRow>> {
+    let kept = request.and_then(|r| {
+        KEPT_ROWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|m| m.remove(&kept_key(r, goal)))
+            .filter(|(at, _)| at.elapsed() < MEMO_LIFE)
+    });
+    match kept {
+        Some((_, rows)) => rows,
+        None => start_rows(adapter).await,
+    }
+}
+
+/// The one program whose name is exactly one of `names` (the readings, most literal first), or
+/// `None` for none and for two or more (the host lists a name once, and not at all when it
+/// means two programs).
+pub fn exact_start<'a>(rows: &'a [StartRow], names: &[String]) -> Option<&'a StartRow> {
+    one_of(names, rows, |r| vec![r.name.clone()])
+}
+
+/// The exact open's launch on Windows: asks the HOST to start this row. The host reads the
+/// shortcut again, applies every rule to what it just read, and starts it only when name,
+/// program and key are what was listed; otherwise nothing starts and this is an `Err`.
+pub async fn launch_start(adapter: &dyn ActionAdapter, row: &StartRow) -> Result<String, String> {
+    call(
+        adapter,
+        "start_open",
+        json!({ "name": row.name, "key": row.key, "target": row.target }),
+    )
+    .await?;
+    Ok("ok".into())
+}
+
 /// The one open window of the app called exactly one of `names`, or `None` for none and
-/// for two or more. Linux only, like [`exact_app`].
+/// for two or more: the window's app (on Windows its program's name, as the host lists it)
+/// must be the name asked for. Only where [`exact_app`] reads a menu.
 pub async fn exact_window(adapter: &dyn ActionAdapter, ctx: &Ctx, names: &[String]) -> Option<Row> {
-    ctx.app_dirs.as_ref()?;
+    if ctx.app_dirs.is_none() && !ctx.start_menu {
+        return None;
+    }
     let all = open_windows(adapter, ctx.private).await;
     one_of(names, &all, |c| vec![c.names[0].clone()]).map(|c| c.row.clone())
 }
@@ -953,43 +1074,95 @@ fn memo_get(key: &MemoKey) -> Option<bool> {
 }
 
 /// [`exact_open_known`] for a given context. `fresh` reads the folders now and keeps the
-/// answer; otherwise a kept answer for the same words is used.
+/// answer; otherwise a kept answer for the same words is used. On Windows nothing is ever
+/// read here (the host is asked, off this thread, by [`resolve_exact_open`]): what was settled
+/// for these words in the last few seconds, else no.
 fn known_in(ctx: &Ctx, goal: &str, fresh: bool) -> bool {
     let key = memo_key(ctx, goal);
+    if ctx.start_menu {
+        return memo_get(&key).unwrap_or(false);
+    }
     if !fresh {
         if let Some(known) = memo_get(&key) {
             return known;
         }
     }
     let known = exact_open_in(ctx, goal);
+    memo_set(key, known);
+    known
+}
+
+fn memo_set(key: MemoKey, known: bool) {
     let mut slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
     let kept = slot.get_or_insert_with(HashMap::new);
     // Asks come one at a time: a few words at once is plenty, and the old go.
     kept.retain(|_, (at, _)| at.elapsed() < MEMO_LIFE);
     kept.insert(key, (std::time::Instant::now(), known));
-    known
 }
 
 /// Whether the goal is exactly "open X", "launch X" or "switch to X" for one installed app
 /// X. Settled ONCE per ask, off the async threads, by [`resolve_exact_open`] before the
 /// first question about the ask is put to the planner; this answers the later ones (from
 /// code that cannot wait) from that, whether they hold the raw goal or the goal with
-/// context added. Cold (no ask settled it), it reads the folders itself. A later ask for the
-/// same words reads again; the open step always checks for itself.
+/// context added. Linux, cold (no ask settled it), reads the folders itself; Windows never
+/// reads here and answers no. A later ask for the same words reads again; the open step
+/// always checks for itself.
 pub fn exact_open_known(goal: &str) -> bool {
     known_in(&Ctx::system(false, None), goal, false)
 }
 
-/// Settles [`exact_open_known`] for an ask on a thread made for blocking work (the folders
-/// are read there, not on the async runtime). `fresh` reads again even if the same words
-/// were settled a moment ago (the start of an ask); otherwise a kept answer is used.
-/// Words that are not an open ask (the usual case) cost one parse and no thread.
-pub async fn resolve_exact_open(goal: &str, fresh: bool) -> bool {
-    if parse_open(goal).is_none() {
+/// Settles [`exact_open_known`] for an ask, off the thread that waits (Linux: a thread made
+/// for blocking work reads the folders; Windows: one question to the host, only for words that
+/// parse as an open or switch ask). `fresh` reads again even if the same words were settled a
+/// moment ago (the start of an ask); otherwise a kept answer is used. Words that are not an
+/// open ask (the usual case) cost one parse and nothing else.
+pub async fn resolve_exact_open(goal: &str, fresh: bool, request: Option<&str>) -> bool {
+    #[cfg(windows)]
+    let host = Some(crate::desktop_windows::WindowsDesktop::for_current_session());
+    #[cfg(not(windows))]
+    let host: Option<crate::desktop_windows::WindowsDesktop> = None;
+    resolve_exact_open_in(
+        &Ctx::system(false, None),
+        host.as_ref().map(|h| h as &dyn ActionAdapter),
+        goal,
+        fresh,
+        request,
+    )
+    .await
+}
+
+/// [`resolve_exact_open`] for a given context and host.
+pub async fn resolve_exact_open_in(
+    ctx: &Ctx,
+    host: Option<&dyn ActionAdapter>,
+    goal: &str,
+    fresh: bool,
+    request: Option<&str>,
+) -> bool {
+    let Some(ask) = parse_open(goal) else {
         return false;
+    };
+    if ctx.start_menu {
+        let Some(host) = host else {
+            return false;
+        };
+        let key = memo_key(ctx, goal);
+        if !fresh {
+            if let Some(known) = memo_get(&key) {
+                return known;
+            }
+        }
+        let rows = start_rows(host).await;
+        let (OpenAsk::Open(names) | OpenAsk::Switch(names)) = ask;
+        let known = exact_start(&rows, &names).is_some();
+        if let Some(request) = request {
+            keep_rows(request, goal, rows);
+        }
+        memo_set(key, known);
+        return known;
     }
-    let goal = goal.to_string();
-    tokio::task::spawn_blocking(move || known_in(&Ctx::system(false, None), &goal, fresh))
+    let (ctx, goal) = (ctx.clone(), goal.to_string());
+    tokio::task::spawn_blocking(move || known_in(&ctx, &goal, fresh))
         .await
         .unwrap_or(false)
 }
@@ -1091,6 +1264,9 @@ fn link_windows(cands: &mut [Cand]) {
 pub struct Ctx {
     /// Linux: the folders of `.desktop` files. `None`: ask the host (Windows).
     pub app_dirs: Option<Vec<PathBuf>>,
+    /// Windows: the exact open's apps come from the host's Start menu reader (`start_apps`,
+    /// [`StartRow`]); `find` and `launch` still ask the host's own search as before.
+    pub start_menu: bool,
     pub private: bool,
     /// The state folder (the use counter); none: no counter.
     pub state: Option<PathBuf>,
@@ -1101,6 +1277,7 @@ impl Ctx {
     pub fn system(private: bool, state: Option<PathBuf>) -> Self {
         Self {
             app_dirs: (!cfg!(windows)).then(friday_actions::adapters::apps::app_dirs),
+            start_menu: cfg!(windows),
             private,
             state,
         }
@@ -1786,6 +1963,7 @@ mod tests {
     fn linux(dir: &Path, state: Option<PathBuf>, private: bool) -> Ctx {
         Ctx {
             app_dirs: Some(vec![dir.to_path_buf()]),
+            start_menu: false,
             private,
             state,
         }
@@ -1890,6 +2068,7 @@ mod tests {
             Desk::new(json!([{"app": "brave", "title": "Docs", "state": "Normal", "id": "win-1"}]));
         let ctx = Ctx {
             app_dirs: None,
+            start_menu: false,
             private: false,
             state: None,
         };
@@ -2110,6 +2289,139 @@ mod tests {
         assert_eq!(ranked(&dir, "settings")[0].key, "app:settings");
         assert_eq!(ranked(&dir, "Terminal")[0].key, "app:terminal");
         assert_eq!(ranked(&dir, "terminal").len(), 2);
+    }
+
+    /// A host stand-in that lists Start menu programs and counts its `start_apps` answers.
+    struct StartHost {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ActionAdapter for StartHost {
+        fn tool(&self) -> &str {
+            "desktop"
+        }
+        fn actions(&self) -> Vec<&str> {
+            vec![]
+        }
+        async fn execute(&self, req: ActionRequest) -> ActionResult {
+            if req.action == "start_apps" {
+                self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return ActionResult::success(json!({"apps": [
+                    {"name": "Zebra", "key": "00aa00aa00aa00aa", "target": "C:\\a\\zebra.exe"},
+                    {"name": "Zulu", "key": "00bb00bb00bb00bb", "target": "C:\\a\\zulu.exe"},
+                    {"name": "Bad Key", "key": "not hex!", "target": "C:\\a\\b.exe"},
+                    {"name": "Cafe\u{e9}", "key": "00cc00cc00cc00cc", "target": "C:\\a\\c.exe"},
+                ]}));
+            }
+            ActionResult::success(json!({"ok": true}))
+        }
+    }
+
+    /// I2: on Windows the host's list is read ONCE per ask, off the hot path, and only for words
+    /// that parse as an open or switch ask; the sync question never reads or blocks.
+    #[tokio::test]
+    async fn a_start_menu_ask_is_settled_by_one_host_read_and_never_by_a_blocking_one() {
+        let host = StartHost {
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let asked = || host.asked.load(std::sync::atomic::Ordering::SeqCst);
+        let ctx = Ctx {
+            app_dirs: None,
+            start_menu: true,
+            private: false,
+            state: None,
+        };
+        // Cold: nothing was settled for these words, so the answer is no and nothing is read.
+        assert!(!known_in(&ctx, "open Zebra", false));
+        assert!(!known_in(&ctx, "open Zebra", true));
+        assert_eq!(asked(), 0, "the sync question never reads");
+        // Words that are no open ask never reach the host.
+        for no in ["what is the weather", "tell me a joke", "open Zebra? "] {
+            assert!(!resolve_exact_open_in(&ctx, Some(&host), no, true, None).await);
+        }
+        assert_eq!(asked(), 0);
+        // One ask: one read at its start; the same ask again (not fresh) and the sync question
+        // answer from what was settled; the open step takes the list that was read FOR ITS REQUEST.
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", true, Some("r1")).await);
+        assert_eq!(asked(), 1);
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "open Zebra", false, None).await);
+        assert!(known_in(&ctx, "open Zebra", false));
+        assert_eq!(asked(), 1, "the host is asked once per ask");
+        // Another request with the same words never takes this request's list: it reads for itself.
+        let _ = start_rows_for_ask(&host, Some("r2"), "open Zebra").await;
+        assert_eq!(asked(), 2, "a list is kept for its own request only");
+        let rows = start_rows_for_ask(&host, Some("r1"), "open Zebra").await;
+        assert_eq!(
+            asked(),
+            2,
+            "the open step uses the list read at the start of its request"
+        );
+        let _ = start_rows_for_ask(&host, Some("r1"), "open Zebra").await;
+        assert_eq!(asked(), 3, "taken once: a later read asks again");
+        // A switch to a program with a row counts too; a partial name, an unknown one, a name
+        // with a bad key and a name the key cannot carry do not.
+        assert!(resolve_exact_open_in(&ctx, Some(&host), "switch to Zulu", true, None).await);
+        for no in [
+            "open Zeb",
+            "open Calculator",
+            "open Bad Key",
+            "open Cafe\u{e9}",
+        ] {
+            assert!(
+                !resolve_exact_open_in(&ctx, Some(&host), no, true, None).await,
+                "{no}"
+            );
+        }
+        // No host (an old one answers an error, or there is none): no.
+        assert!(!resolve_exact_open_in(&ctx, None, "open Zebra", true, None).await);
+        // The rows are the host's: one name, one row; two bad ones are left out.
+        assert_eq!(rows.len(), 2);
+        let hit = exact_start(&rows, &["zebra".to_string()]).unwrap();
+        assert_eq!(hit.key, "00aa00aa00aa00aa");
+        assert!(exact_start(&rows, &["note".to_string()]).is_none());
+    }
+
+    /// A host that never answers (hung, or dead behind a pipe that accepts and says nothing): the wait is
+    /// the named limit, then the ask is the model's, and nothing is kept as a list.
+    struct HungHost;
+
+    #[async_trait]
+    impl ActionAdapter for HungHost {
+        fn tool(&self) -> &str {
+            "desktop"
+        }
+        fn actions(&self) -> Vec<&str> {
+            vec![]
+        }
+        async fn execute(&self, _req: ActionRequest) -> ActionResult {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_costs_the_named_limit_and_then_the_model_decides() {
+        let ctx = Ctx {
+            app_dirs: None,
+            start_menu: true,
+            private: false,
+            state: None,
+        };
+        let started = tokio::time::Instant::now();
+        assert!(
+            !resolve_exact_open_in(&ctx, Some(&HungHost), "open Zebra", true, Some("r9")).await
+        );
+        assert_eq!(started.elapsed(), START_LIST_LIMIT);
+        assert!(START_LIST_LIMIT <= std::time::Duration::from_secs(1));
+        // The open step of the same request then reads nothing more from the dead host.
+        let before = tokio::time::Instant::now();
+        let rows = start_rows_for_ask(&HungHost, Some("r9"), "open Zebra").await;
+        assert!(rows.is_empty());
+        assert_eq!(
+            before.elapsed(),
+            std::time::Duration::ZERO,
+            "no second wait"
+        );
     }
 
     #[test]
@@ -2772,6 +3084,7 @@ mod tests {
         }
         let ctx = Ctx {
             app_dirs: None,
+            start_menu: false,
             private: false,
             state: None,
         };
@@ -2908,6 +3221,7 @@ mod tests {
     async fn without_desktop_entries_nothing_is_chosen() {
         let ctx = Ctx {
             app_dirs: None,
+            start_menu: false,
             private: false,
             state: None,
         };
@@ -3098,7 +3412,7 @@ mod tests {
         assert!(!known_in(&ctx, other, false));
         // An ask that is not an open ask costs no thread and no read.
         let before = stamps_of(&dir);
-        assert!(!resolve_exact_open("what time is it", true).await);
+        assert!(!resolve_exact_open("what time is it", true, None).await);
         assert_eq!(stamps_of(&dir), before);
     }
 

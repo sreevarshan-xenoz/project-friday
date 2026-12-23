@@ -245,6 +245,9 @@ jobs:
           dotnet-version: "8.0.x"
       - name: Tray logic tests
         run: dotnet test windows-tray/FridayTray.Tests
+      # I2: the one rule for which Start menu shortcuts the exact open may start (no Windows API in it).
+      - name: Windows host Start menu rules
+        run: dotnet test windows-host.Tests
       - name: Build the MSI
         id: build
         env:
@@ -452,6 +455,11 @@ jobs:
       - name: Responsiveness on the installed daemon (the controls answer while the provider is held or the machine is busy)
         timeout-minutes: 12
         run: pwsh tests/e2e/responsive.ps1
+      # I2 (gate G12): "open X" / "switch to X" with exactly one Start menu program (or open window) of
+      # that name is answered with no model call; duplicates and partial names launch nothing.
+      - name: Exact open and switch on the installed daemon (0 model calls for the exact names; made-up Start menu, stand-in host)
+        timeout-minutes: 10
+        run: pwsh tests/e2e/open.ps1
       # K3/K11 on Windows: every ask gets a request id, `result <id>` finds it, an unknown id is exit 6,
       # and two clients never see each other's text.
       - name: Request ids and results by id on the installed daemon
