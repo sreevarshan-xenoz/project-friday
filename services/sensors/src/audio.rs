@@ -357,7 +357,7 @@ impl AudioSensor {
             vad: Vad::default(),
             turns: turn_detector_from_env(),
             asr: None,
-            capture: open_default_capture(),
+            capture: open_default_capture(None, &std::cell::Cell::new(false)),
             pending: Vec::new(),
             gap: crate::gap::GapMeter::new(),
             consumed: 0,
@@ -664,7 +664,10 @@ unsafe impl Sync for WasapiCapture {}
 /// 16 kHz mono 16-bit PCM. `None` = no device / permission / COM failure — an
 /// honest silence.
 #[cfg(target_os = "windows")]
-fn open_default_capture() -> Option<WasapiCapture> {
+fn open_default_capture(
+    check: Option<&dyn Fn(&CaptureIdentity) -> bool>,
+    refused: &std::cell::Cell<bool>,
+) -> Option<WasapiCapture> {
     use windows::core::GUID;
     use windows::Win32::Media::Audio::{
         eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -689,6 +692,14 @@ fn open_default_capture() -> Option<WasapiCapture> {
         let device = enumerator
             .GetDefaultAudioEndpoint(eCapture, eConsole)
             .ok()?;
+        // Asked about and opened on this one device object: the default changing in between
+        // (a headset connecting) cannot make a different device be opened than the one checked.
+        if let Some(check) = check {
+            if !identity_of(&device).is_some_and(|id| check(&id)) {
+                refused.set(true);
+                return None;
+            }
+        }
         let device_id = device
             .GetId()
             .ok()
@@ -790,8 +801,20 @@ fn open_default_capture() -> Option<WasapiCapture> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_default_capture() -> Option<WasapiCapture> {
+fn open_default_capture(
+    _check: Option<&dyn Fn(&CaptureIdentity) -> bool>,
+    _refused: &std::cell::Cell<bool>,
+) -> Option<WasapiCapture> {
     None
+}
+
+/// What [`Mic::open_if`] did.
+pub enum OpenIf {
+    Opened(Mic),
+    /// The default microphone is not one the caller accepted: nothing was opened.
+    Refused,
+    /// No microphone, or it could not be opened.
+    NoMic,
 }
 
 /// The default microphone on its own, for push-to-talk: whatever was heard
@@ -801,7 +824,18 @@ pub struct Mic(WasapiCapture);
 
 impl Mic {
     pub fn open() -> Option<Self> {
-        open_default_capture().map(Mic)
+        open_default_capture(None, &std::cell::Cell::new(false)).map(Mic)
+    }
+
+    /// Opens the default microphone only if `accept` says yes to what the very same device
+    /// object reports about itself (see [`CaptureIdentity`]); no stream is opened otherwise.
+    pub fn open_if(accept: &dyn Fn(&CaptureIdentity) -> bool) -> OpenIf {
+        let refused = std::cell::Cell::new(false);
+        match open_default_capture(Some(accept), &refused) {
+            Some(m) => OpenIf::Opened(Mic(m)),
+            None if refused.get() => OpenIf::Refused,
+            None => OpenIf::NoMic,
+        }
     }
 
     /// What was heard since the last read (empty when nothing yet); `None`
@@ -811,20 +845,107 @@ impl Mic {
     }
 }
 
-/// How the default microphone is joined to this PC, by its endpoint's enumerator name
-/// (`USB`, `HDAUDIO`, `BTHENUM` ...), read through the audio API's property store: no
-/// stream is opened and no process is started. `None` when it cannot be read (no
-/// microphone, no such property, any COM failure) and always off Windows.
+/// What the default microphone's endpoint says about itself, read through the audio API's
+/// property store (no stream is opened, no process is started): the enumerator name of its
+/// device (`PKEY_Device_EnumeratorName`: `USB`, `HDAUDIO`, `INTELAUDIO`, `BTHENUM` ...), its
+/// container id (`PKEY_Device_ContainerId`, lower case, no braces) and its form factor
+/// (`PKEY_AudioEndpoint_FormFactor`: 4 microphone, 5 headset, 6 handset ...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureIdentity {
+    pub enumerator: String,
+    pub container: String,
+    pub form_factor: Option<u32>,
+}
+
+/// The container id Windows gives every device that is part of the computer itself
+/// (Microsoft, "Overview of Container IDs": a built-in device takes the machine's container,
+/// all ones in the last 48 bits; a removable or external one, and a Bluetooth device, has its own).
+pub const MACHINE_CONTAINER: &str = "00000000-0000-0000-ffff-ffffffffffff";
+
+/// The form factor of a plain microphone (`EndpointFormFactor::Microphone`).
+const FORM_MICROPHONE: u32 = 4;
+
+/// Whether the microphone is clearly built into this PC: the machine's own container id, a
+/// plain-microphone form factor, and an internal bus. Anything else (a Bluetooth name, a
+/// container of its own, a headset or handset, an unreadable value, a name nobody has seen)
+/// is not clearly built in, and the caller keeps today's order for it. `INTELAUDIO` alone
+/// proves nothing (a Bluetooth headset can sit behind Intel's offload there): it counts only
+/// together with the machine's container.
+pub fn is_built_in(id: &CaptureIdentity) -> bool {
+    id.container.eq_ignore_ascii_case(MACHINE_CONTAINER)
+        && id.form_factor == Some(FORM_MICROPHONE)
+        && matches!(
+            id.enumerator.trim().to_ascii_uppercase().as_str(),
+            "HDAUDIO" | "INTELAUDIO" | "USB" | "PCI" | "ACPI"
+        )
+}
+
+/// An enumerator name of a Bluetooth microphone (`BTHENUM`, `BTHHFENUM`, `BTHLEENUM` ...).
+pub fn bus_is_bluetooth(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("BTH")
+}
+
 #[cfg(target_os = "windows")]
-pub fn capture_bus() -> Option<String> {
+fn identity_of(device: &windows::Win32::Media::Audio::IMMDevice) -> Option<CaptureIdentity> {
+    use windows::core::GUID;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantToGUID, PropVariantToStringAlloc,
+    };
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ).ok()?;
+        let text = |key: &PROPERTYKEY| -> Option<String> {
+            let value = store.GetValue(key).ok()?;
+            let text = PropVariantToStringAlloc(&value).ok()?;
+            let name = text.to_string().ok();
+            CoTaskMemFree(Some(text.0 as *const _));
+            name.filter(|n| !n.is_empty())
+        };
+        let enumerator = text(&PROPERTYKEY {
+            fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+            pid: 24,
+        })?;
+        let container = {
+            let value = store
+                .GetValue(&PROPERTYKEY {
+                    fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
+                    pid: 2,
+                })
+                .ok()?;
+            PropVariantToGUID(&value).ok()?.to_u128()
+        };
+        let form_factor = text(&PROPERTYKEY {
+            fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
+            pid: 0,
+        })
+        .and_then(|f| f.trim().parse().ok());
+        let c = container;
+        Some(CaptureIdentity {
+            enumerator,
+            container: format!(
+                "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+                (c >> 96) as u32,
+                (c >> 80) as u16,
+                (c >> 64) as u16,
+                (c >> 48) as u16,
+                c & 0xffff_ffff_ffff
+            ),
+            form_factor,
+        })
+    }
+}
+
+/// The default microphone's [`CaptureIdentity`]; `None` when it cannot be read (no
+/// microphone, a missing property, any COM failure) and always off Windows.
+#[cfg(target_os = "windows")]
+pub fn capture_identity() -> Option<CaptureIdentity> {
     use windows::core::GUID;
     use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDeviceEnumerator};
-    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
-        STGM_READ,
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
-    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
     unsafe {
         if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
@@ -839,38 +960,13 @@ pub fn capture_bus() -> Option<String> {
         let device = enumerator
             .GetDefaultAudioEndpoint(eCapture, eConsole)
             .ok()?;
-        let store = device.OpenPropertyStore(STGM_READ).ok()?;
-        // PKEY_Device_EnumeratorName.
-        let key = PROPERTYKEY {
-            fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-            pid: 24,
-        };
-        let value = store.GetValue(&key).ok()?;
-        let text = PropVariantToStringAlloc(&value).ok()?;
-        let name = text.to_string().ok();
-        CoTaskMemFree(Some(text.0 as *const _));
-        name.filter(|n| !n.is_empty())
+        identity_of(&device)
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn capture_bus() -> Option<String> {
+pub fn capture_identity() -> Option<CaptureIdentity> {
     None
-}
-
-/// An enumerator name of a Bluetooth microphone (`BTHENUM`, `BTHHFENUM`, `BTHLEENUM` ...).
-pub fn bus_is_bluetooth(name: &str) -> bool {
-    name.trim().to_ascii_uppercase().starts_with("BTH")
-}
-
-/// An enumerator name that is positively not Bluetooth: a short list on purpose, so a
-/// name nobody has seen (a virtual device, a driver that reports the endpoint's own
-/// enumerator) counts as not known, and not known is treated like Bluetooth.
-pub fn bus_is_wired(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_uppercase().as_str(),
-        "USB" | "HDAUDIO" | "INTELAUDIO" | "PCI" | "ACPI"
-    )
 }
 
 /// Linear-interpolation resample of i16 mono `from`→`to` Hz. Speech-grade: it
@@ -1011,17 +1107,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bluetooth_microphone_is_told_from_a_wired_one_and_the_unknown() {
+    fn only_a_clearly_built_in_microphone_opens_before_the_hold() {
+        let id = |e: &str, c: &str, f: Option<u32>| CaptureIdentity {
+            enumerator: e.into(),
+            container: c.into(),
+            form_factor: f,
+        };
+        let own = "00000000-0000-0000-ffff-ffffffffffff";
+        let other = "5c1e7bd2-3a0f-4b8e-9d11-0a2b3c4d5e6f";
+        assert!(is_built_in(&id("HDAUDIO", own, Some(4))));
+        assert!(is_built_in(&id(
+            "intelaudio",
+            own.to_uppercase().as_str(),
+            Some(4)
+        )));
+        // Intel's offload can carry a Bluetooth headset: it has a container of its own.
+        assert!(!is_built_in(&id("INTELAUDIO", other, Some(4))));
+        assert!(!is_built_in(&id("INTELAUDIO", other, Some(5))));
+        // A USB dongle or headset: not the machine's.
+        assert!(!is_built_in(&id("USB", other, Some(4))));
+        // A headset or handset form factor, an unknown one, a name nobody has seen.
+        assert!(!is_built_in(&id("HDAUDIO", own, Some(5))));
+        assert!(!is_built_in(&id("HDAUDIO", own, None)));
+        assert!(!is_built_in(&id("MMDEVAPI", own, Some(4))));
+        assert!(!is_built_in(&id("BTHENUM", own, Some(4))));
         for bt in ["BTHENUM", "BTHHFENUM", "bthleenum", " BTH "] {
-            assert!(bus_is_bluetooth(bt) && !bus_is_wired(bt), "{bt}");
+            assert!(bus_is_bluetooth(bt), "{bt}");
         }
-        for wired in ["USB", "HDAUDIO", "intelaudio", "PCI"] {
-            assert!(bus_is_wired(wired) && !bus_is_bluetooth(wired), "{wired}");
-        }
-        // Not known is neither: the caller keeps today's order for it.
-        for other in ["MMDEVAPI", "SWD", "", "ROOT"] {
-            assert!(!bus_is_wired(other) && !bus_is_bluetooth(other), "{other}");
-        }
+        assert!(!bus_is_bluetooth("INTELAUDIO"));
     }
 
     /// A sine tone at `freq` Hz — deterministic "speech-like" energy.

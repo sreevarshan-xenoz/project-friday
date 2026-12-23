@@ -125,8 +125,8 @@ surfaces = [
         "(its own 0.4 s press starts the hold)",
         "yes, I4: the tray starts `friday-ctl listen hold --at-press` at the press, behind "
         "`listen-at-press` (on by default); only the key-up event's own time says tap, a tap "
-        "kills the process and keeps nothing, a Bluetooth or unknown microphone waits for the "
-        "hold; `PressDecisionTests` and `tests/e2e/hold_press.py` (real recognizer, fake "
+        "kills the process and keeps nothing, a microphone that is not clearly built in waits "
+        "for the hold; `PressDecisionTests` and `tests/e2e/hold_press.py` (real recognizer, fake "
         "microphone), gating in the Windows job; the tray's key events are not driven there",
     ),
     (

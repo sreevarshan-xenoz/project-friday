@@ -5,61 +5,117 @@ using FridayTray.Core;
 namespace FridayTray;
 
 /// <summary>
-/// Record at press (switch <c>listen-at-press</c>, <see cref="PressDecision"/>): <c>friday-ctl listen hold --at-press</c>
-/// is started at the key press, on another thread so the press is not held up by the process starting. It
-/// listens from then on and keeps everything in memory. It is told "hold" on its input once the delay is over
-/// with the key still down, and the input is closed when the key is let go (it then writes what was said).
-/// A tap is ended by killing it: nothing is transcribed or written. A low-level keyboard hook, installed
-/// only from the press until the verdict, gives the release its own time (the event's, not when this program
-/// got to it); it reads only whether an event is the ask key's release, and keeps nothing.
+/// Record at press (switch <c>listen-at-press</c>, <see cref="PressDecision"/>, <see cref="PressArbiter"/>):
+/// <c>friday-ctl listen hold --at-press</c> is started at the key press, on another thread so the press is not
+/// held up by the process starting, and told in words on its input: <c>open</c> once it has started and the press
+/// is still alive (only then may it open the microphone, so a press that ended while it started never does),
+/// <c>hold</c> once the delay is over with the key still down, <c>end</c> when the key is up (it then closes the
+/// microphone and works out what was said). A tap is ended by killing it: nothing is transcribed. A low-level
+/// keyboard hook, installed only from the press until the verdict, gives the release its own time; it reads
+/// only whether an event is the ask key's release and keeps nothing. If the hook cannot be installed there is
+/// no recording at the press at all (<see cref="TryBegin"/> says so and the old order is used).
 /// </summary>
-internal sealed class PressRecorder
+internal sealed class PressRecorder : IDisposable
 {
-    private readonly PressDecision _decision;
+    private readonly PressArbiter _arbiter;
     private readonly uint _key;
     private readonly TaskCompletionSource<Process?> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource<uint> _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _lock = new();
     private readonly Native.HookProc _hookProc;
     private IntPtr _hook;
     private Process? _process;
-    private bool _killed, _holdSaid, _inputClosed;
+    private bool _killed, _holdSaid, _inputClosed, _taken;
 
-    /// <summary>Cancelled when a new press, or panic, ends this recording: nothing is asked.</summary>
+    /// <summary>Cancelled when a new press, panic, a lock or sleep ends this recording: nothing is asked.</summary>
     public CancellationTokenSource Discard { get; } = new();
 
-    public PressRecorder(ProcessStartInfo start, PressDecision decision, uint key)
+    /// <summary>Called once, when the recording's input is closed (it is being worked out).</summary>
+    public Action? Closed { get; set; }
+
+    private PressRecorder(ProcessStartInfo start, PressArbiter arbiter, uint key)
     {
-        _decision = decision;
+        _arbiter = arbiter;
         _key = key;
         _hookProc = HookProc;
         _hook = Native.SetWindowsHookExW(Native.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_hookProc), Native.GetModuleHandleW(null), 0);
-        _ = Task.Run(() => Start(start));
+        if (_hook != IntPtr.Zero)
+            _ = Task.Run(() => Start(start));
     }
 
-    /// <summary>The listener, once it has started (null when it could not).</summary>
-    public Task<Process?> ProcessAsync() => _started.Task;
+    /// <summary>The recorder for a press, or null when the keyboard hook could not be installed (the old order is used then).</summary>
+    public static PressRecorder? TryBegin(ProcessStartInfo start, uint pressMs, uint key, Func<bool> held)
+    {
+        var arbiter = new PressArbiter(new PressDecision(pressMs, Listening.HoldDelay), held, NowMs, Native.InputDesktopIsUsers);
+        var recorder = new PressRecorder(start, arbiter, key);
+        if (recorder._hook != IntPtr.Zero)
+            return recorder;
+        recorder.Dispose();
+        return null;
+    }
+
+    public Task<PressOutcome> DecideAsync(uint pressMs) => DecideThenUnhookAsync(pressMs);
+
+    private async Task<PressOutcome> DecideThenUnhookAsync(uint pressMs)
+    {
+        try { return await _arbiter.DecideAsync(pressMs, Listening.HoldDelay, TimeSpan.FromMilliseconds(100)); }
+        finally { RemoveHook(); }
+    }
+
+    /// <summary>The listener, once it has started (null when it could not). Taking it hands it over: the caller disposes it.</summary>
+    public Task<Process?> ProcessAsync()
+    {
+        lock (_lock)
+            _taken = true;
+        return _started.Task;
+    }
+
+    private static uint NowMs() => unchecked((uint)Environment.TickCount);
 
     private void Start(ProcessStartInfo start)
     {
+        // Already ended before it was started: it is never started.
+        lock (_lock)
+        {
+            if (_killed)
+            {
+                _started.TrySetResult(null);
+                return;
+            }
+        }
         Process? p = null;
-        try { p = Process.Start(start); }
+        try
+        {
+            p = Process.Start(start);
+            // Ends with the tray if the tray dies, like the daemon and the host.
+            if (p is not null)
+                Supervised.KillWithTray(p);
+        }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
         lock (_lock)
         {
             _process = p;
             if (p is not null)
             {
-                // A release or a new press may have come while the process was starting.
+                // A release or a new press may have come while the process was starting: it never hears "open".
                 if (_killed)
-                    Terminate(p);
-                else if (_holdSaid)
-                    WriteHold(p);
-                if (_inputClosed && !_killed)
-                    CloseInput(p);
+                    Terminate(p, false);
+                else
+                {
+                    Say(p, "open");
+                    if (_holdSaid)
+                        Say(p, "hold");
+                    if (_inputClosed)
+                    {
+                        Say(p, "end");
+                        try { p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { }
+                    }
+                }
             }
         }
-        _started.TrySetResult(p);
+        bool killed;
+        lock (_lock)
+            killed = _killed;
+        _started.TrySetResult(killed ? null : p);
     }
 
     private IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam)
@@ -68,48 +124,16 @@ internal sealed class PressRecorder
         {
             var s = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
             if (s.VkCode == _key)
-                _released.TrySetResult(s.Time);
+                _arbiter.KeyUp(s.Time);
         }
         return Native.CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
     }
 
     private void RemoveHook()
     {
-        if (_hook != IntPtr.Zero)
-            Native.UnhookWindowsHookEx(_hook);
-        _hook = IntPtr.Zero;
-    }
-
-    private static uint NowMs() => unchecked((uint)Environment.TickCount);
-
-    /// <summary>
-    /// Waits for the verdict: the release's own time if the key goes up before the delay is over (a tap),
-    /// otherwise the timer's claim of hold. <paramref name="held"/> is the key's state now.
-    /// </summary>
-    public async Task<PressVerdict> DecideAsync(Func<bool> held, uint pressMs, TimeSpan delay)
-    {
-        try
-        {
-            // Up before the hook was in place: its time is unknown, the clock now is the best there is.
-            if (!held())
-                _released.TrySetResult(NowMs());
-            var gone = unchecked(NowMs() - pressMs);
-            var left = gone > int.MaxValue ? delay : delay - TimeSpan.FromMilliseconds(gone);
-            var first = await Task.WhenAny(_released.Task, Task.Delay(left < TimeSpan.Zero ? TimeSpan.Zero : left));
-            if (first == _released.Task)
-                return _decision.Release(await _released.Task);
-            // The delay is over. A key that is already up has released: its event is on its way (bounded wait).
-            if (!held())
-            {
-                var late = await Task.WhenAny(_released.Task, Task.Delay(100));
-                return _decision.Release(late == _released.Task ? await _released.Task : NowMs());
-            }
-            return _decision.ClaimHold();
-        }
-        finally
-        {
-            RemoveHook();
-        }
+        var hook = Interlocked.Exchange(ref _hook, IntPtr.Zero);
+        if (hook != IntPtr.Zero)
+            Native.UnhookWindowsHookEx(hook);
     }
 
     /// <summary>The key is still down after the delay: tells the listener (a hold).</summary>
@@ -121,22 +145,28 @@ internal sealed class PressRecorder
                 return;
             _holdSaid = true;
             if (_process is { } p)
-                WriteHold(p);
+                Say(p, "hold");
         }
     }
 
-    /// <summary>The listening is over (the key is up): its input is closed, and it writes what was said.</summary>
+    /// <summary>The key is up: the listener is told to end (it closes the microphone, then works out what was said) and its input is closed.</summary>
     public void InputClosed()
     {
         lock (_lock)
         {
+            if (_inputClosed)
+                return;
             _inputClosed = true;
             if (_process is { } p && !_killed)
-                CloseInput(p);
+            {
+                Say(p, "end");
+                try { p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { }
+            }
         }
+        Closed?.Invoke();
     }
 
-    /// <summary>A tap, a new press or panic: the listener ends now, with nothing transcribed. Nothing after the input is closed.</summary>
+    /// <summary>A tap, a new press, panic, a lock or sleep: the listener ends now, with nothing transcribed. Nothing once its input is closed.</summary>
     public void Kill()
     {
         lock (_lock)
@@ -145,35 +175,57 @@ internal sealed class PressRecorder
                 return;
             _killed = true;
             if (_process is { } p)
-                Terminate(p);
+                Terminate(p, _holdSaid);
         }
         RemoveHook();
     }
 
-    /// <summary>A later press or panic ends a recording that is still open (not one that is being worked out).</summary>
+    /// <summary>Ends a recording that is still open (not one being worked out) and tells whoever is deciding.</summary>
     public void Cancel()
     {
+        _arbiter.Interrupt();
         Kill();
-        Discard.Cancel();
+        try { Discard.Cancel(); } catch (ObjectDisposedException) { }
     }
 
-    private static void WriteHold(Process p)
+    private static void Say(Process p, string word)
     {
         try
         {
-            p.StandardInput.WriteLine("hold");
+            p.StandardInput.WriteLine(word);
             p.StandardInput.Flush();
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { }
     }
 
-    private static void CloseInput(Process p)
+    /// <summary>Ends the process; after a hold the whole tree (it may be running the recognizer) and its temporary recording go too.</summary>
+    private void Terminate(Process p, bool afterHold)
     {
-        try { p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        int id = 0;
+        try
+        {
+            id = p.Id;
+            if (!p.HasExited)
+                p.Kill(entireProcessTree: afterHold);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        if (afterHold && id != 0)
+        {
+            foreach (var name in new[] { $"friday-listen-{id}.wav", $"friday-hear-{id}.wav" })
+            {
+                try { File.Delete(Path.Combine(Path.GetTempPath(), name)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        // A process nobody took (a tap) is finished with here.
+        if (!_taken)
+        {
+            try { p.Dispose(); } catch (InvalidOperationException) { }
+        }
     }
 
-    private static void Terminate(Process p)
+    public void Dispose()
     {
-        try { if (!p.HasExited) p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        RemoveHook();
+        Discard.Dispose();
     }
 }

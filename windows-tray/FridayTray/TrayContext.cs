@@ -72,12 +72,13 @@ internal sealed class TrayContext : ApplicationContext
                 "FRIDAY was updated, but administrator start-up still runs the old copy. Settings → General: turn \"Start with administrator rights\" off and on again.",
                 ToolTipIcon.Warning), null);
 
-        // One microphone at a time: any new press ends a recording that is still open.
-        _hotkeys.Pressed += kind =>
-        {
-            _press?.Cancel();
-            _ = kind == AskKind.Plain ? AskOrTalkAsync(_hotkeys.PressMs) : AskAsync(kind);
-        };
+        // One microphone at a time, and the newest press wins: a recording that is still open is ended
+        // and waited for (bounded, no poll) before the new press runs, so it is not dropped against it.
+        _hotkeys.Pressed += kind => _ = OnHotkeyAsync(kind, _hotkeys.PressMs);
+        // A lock, a disconnect or a sleep ends an open recording with nothing asked (events, no poll).
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerMode;
+        _ui = ui;
         _hotkeys.RegisterAll(EnvFile.Load(install.Paths.EnvFile));
         // When each clipboard text was copied: an old one isn't used as context.
         // FRIDAY's own copy and put-back while reading a selection don't
@@ -889,6 +890,36 @@ internal sealed class TrayContext : ApplicationContext
     /// The ask key: a tap opens the ask box; held (with voice set up), it
     /// listens until let go and asks what was said.
     /// </summary>
+    private async Task OnHotkeyAsync(AskKind kind, uint pressMs)
+    {
+        await _open.CancelAndWaitAsync(TimeSpan.FromSeconds(2));
+        if (kind == AskKind.Plain)
+            await AskOrTalkAsync(pressMs);
+        else
+            await AskAsync(kind);
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+            _ui.Post(_ => _open.Cancel(), null);
+    }
+
+    private void OnPowerMode(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend)
+            _ui.Post(_ => _open.Cancel(), null);
+    }
+
+    private readonly SynchronizationContext _ui = null!;
+    private readonly OpenPress _open = new();
+
+    /// <summary>The key the ask chord is really bound to (a key picked in Settings is not Y).</summary>
+    private uint AskKey() =>
+        _hotkeys.Labels.TryGetValue(AskKind.Plain, out var label) && HotkeyChords.TryParse(label, out var chord) ? chord.Key : 'Y';
+
+    private bool AskKeyHeld() => (Native.GetAsyncKeyState((int)AskKey()) & 0x8000) != 0;
+
     private async Task AskOrTalkAsync(uint pressMs)
     {
         await StopForTheKeyAsync();
@@ -899,14 +930,15 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         var key = _hotkeys.Labels.TryGetValue(AskKind.Plain, out var l) ? l : "the ask key";
-        if (PressDecision.OpensAtPress(AppSettings.FeatureOn(env, "listen-at-press"), PanicSwitch.On(_install.Paths), true))
+        if (PressDecision.OpensAtPress(AppSettings.FeatureOn(env, "listen-at-press"), PanicSwitch.On(_install.Paths), true)
+            && PressRecorder.TryBegin(ListenStart(atPress: true), pressMs, AskKey(), AskKeyHeld) is { } press)
         {
-            await AskOrTalkFromPressAsync(pressMs, key);
+            await AskOrTalkFromPressAsync(press, pressMs, key);
             return;
         }
         // The old order: nothing listens until the delay is over.
         await Task.Delay(Listening.HoldDelay);
-        if (!YHeld())
+        if (!AskKeyHeld())
         {
             await AskAsync(AskKind.Plain);
             return;
@@ -917,7 +949,7 @@ internal sealed class TrayContext : ApplicationContext
             NotifyStopped();
             return;
         }
-        await TalkAsync(YHeld, CancellationToken.None, key, () => AskAsync(AskKind.Plain));
+        await TalkAsync(AskKeyHeld, CancellationToken.None, key, () => AskAsync(AskKind.Plain));
     }
 
     private void NotifyStopped() =>
@@ -927,17 +959,20 @@ internal sealed class TrayContext : ApplicationContext
     /// Record at press: the listener starts now, and the release or the delay says what this was
     /// (<see cref="PressDecision"/>). A tap ends the listener at once and opens the ask box without waiting for it.
     /// </summary>
-    private async Task AskOrTalkFromPressAsync(uint pressMs, string key)
+    private async Task AskOrTalkFromPressAsync(PressRecorder press, uint pressMs, string key)
     {
-        var press = new PressRecorder(ListenStart(atPress: true), new PressDecision(pressMs, Listening.HoldDelay), 'Y');
-        _press = press;
+        var entry = _open.Begin(press.Cancel);
+        press.Closed = entry.Closed;
         try
         {
-            if (await press.DecideAsync(YHeld, pressMs, Listening.HoldDelay) == PressVerdict.Tap)
+            var outcome = await press.DecideAsync(pressMs);
+            if (outcome == PressOutcome.Discard)
+                return;
+            if (outcome == PressOutcome.Tap)
             {
                 press.Kill();
-                if (ReferenceEquals(_press, press))
-                    _press = null;
+                // The press is over before the box opens, so the next press is not held up by it.
+                entry.End();
                 await AskAsync(AskKind.Plain);
                 return;
             }
@@ -952,14 +987,14 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
             press.SayHold();
-            await TalkAsync(YHeld, press.Discard.Token, key, () => AskAsync(AskKind.Plain), press);
+            await TalkAsync(AskKeyHeld, press.Discard.Token, key, () => AskAsync(AskKind.Plain), press);
         }
         finally
         {
             // Whatever happened, the microphone does not outlive the press.
             press.Kill();
-            if (ReferenceEquals(_press, press))
-                _press = null;
+            entry.End();
+            press.Dispose();
         }
     }
 
@@ -983,9 +1018,6 @@ internal sealed class TrayContext : ApplicationContext
         return psi;
     }
 
-    // The recording that is open now from a talk key's press, if any (a new press, panic or the tray quitting ends it).
-    private PressRecorder? _press;
-
     /// <summary>
     /// A press on the pet (switch: pet-bubble). After the same hold time as Win+Y's hold, and only
     /// while the button is still down and the pet allows it, it listens through <see cref="TalkAsync"/>,
@@ -997,7 +1029,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         await Task.Delay(PetBubble.HoldTime);
         // Ignored while a talk key is held: one microphone at a time.
-        if (_run.StageOpen || _press is not null || !_pet.StillPressed(press))
+        if (_run.StageOpen || _open.IsOpen || !_pet.StillPressed(press))
             return;
         _run.OnStep(AskStep.PetPressed);
         await StopForTheKeyAsync();
@@ -1089,11 +1121,7 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             }
             if (early is not null)
-            {
                 early.InputClosed();
-                if (ReferenceEquals(_press, early))
-                    _press = null;
-            }
             else
             {
                 try { p.StandardInput.Close(); } catch (IOException) { }
@@ -1153,8 +1181,6 @@ internal sealed class TrayContext : ApplicationContext
             return;
         await AskTextAsync(text, spoken: true);
     }
-
-    private static bool YHeld() => (Native.GetAsyncKeyState('Y') & 0x8000) != 0;
 
     private async Task AskTextAsync(string question, bool spoken = false, bool scheduled = false)
     {
@@ -1957,7 +1983,7 @@ internal sealed class TrayContext : ApplicationContext
         var panicOn = PanicSwitch.On(_install.Paths);
         // A microphone that is open from a press ends with panic.
         if (panicOn)
-            _press?.Cancel();
+            _open.Cancel();
         switch (PanicSwitch.Decide(panicOn, _daemon.Running, _stoppedByPanic))
         {
             case PanicSwitch.Step.StopDaemon:
@@ -2300,7 +2326,9 @@ internal sealed class TrayContext : ApplicationContext
         _touch.Dispose();
         _showMe.Dispose();
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        _press?.Cancel();
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerMode;
+        _open.Cancel();
         _wake?.Cancel();
         _exit.Cancel();
         _run.StopAll();

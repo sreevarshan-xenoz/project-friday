@@ -87,13 +87,17 @@ radio, second monitor, sleep, Bluetooth, GPU.
       say a word at the same instant, hold a second: the word is in what was
       asked. A tap opens the ask box as fast as before; note how long
       Windows' microphone sign shows on a tap (up to 0.4 s is expected).
-- [ ] `friday-ctl listen bus` on a USB, a built-in and a Bluetooth microphone:
-      it prints the enumerator name and wired/bluetooth/unknown (the names are a
-      guess until seen). With a Bluetooth headset as the default microphone a
-      tap must not move it to its call mode and a hold may (its first word is
-      lost there: today's order). With the microphone blocked in Windows'
-      privacy settings a tap opens the ask box silently and a hold says so.
-      With the panic switch on, holding Win+Y shows no microphone sign.
+- [ ] `friday-ctl listen bus` on a built-in, a USB, a USB headset dongle and a
+      Bluetooth microphone (and a laptop with Intel offload and a headset): it
+      prints enumerator, container, form factor and whether it opens at the
+      press. Only the built-in one should say so; the names and the machine
+      container value are a guess until seen. With a Bluetooth headset as the
+      default microphone a tap must not move it to its call mode. With the
+      microphone blocked in Windows' privacy settings a tap opens the ask box
+      silently and a hold says so. With the panic switch on, holding Win+Y shows
+      no microphone sign. Lock the screen, raise a UAC prompt, or sleep with Win+Y
+      down: nothing is transcribed. Hold Win+Y and press Win+Alt+Y: the second
+      one opens its box.
 - [ ] `friday wake on`, then say "Hey Friday, what time is it" in an ordinary
       room: it answers; `friday wake off`.
 - [ ] After a spoken answer needing your OK ("delete the file named
