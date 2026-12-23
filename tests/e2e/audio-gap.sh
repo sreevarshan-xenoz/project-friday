@@ -119,6 +119,8 @@ s = open(sys.argv[1]).read()
 for old, new in [
     ('FRIDAY_SPOKEN=1 exec bash "$0" ask "$text"', 'echo "ask $text" >>"$HOME/calls"; return 0'),
     ('exec bash "$0" ask\n', '{ echo tap >>"$HOME/calls"; return 0; }\n'),
+    # A release that is held up after its clock was read (a busy machine): FAKE_END_HOLDUP s.
+    ('    end)\n      local tok="" rpid="" p\n', '    end)\n      sleep "${FAKE_END_HOLDUP:-0}"\n      local tok="" rpid="" p\n'),
     # A shell timer that is late (a busy machine): the delay's sleep takes FAKE_TIMER_LATE more.
     ('        sleep "$delay"\n        if $early; then', '        sleep "$delay"; sleep "${FAKE_TIMER_LATE:-0}"\n        if $early; then'),
     # What a press folder holds when it is taken away: a recording written for a tap is found
@@ -131,7 +133,10 @@ for old, new in [
     (
         '  hold)\n    shift\n    friday_hold "$@"\n    ;;\n',
         '  hold)\n    shift\n    friday_hold "$@"\n    ;;\n'
-        '  holdrace) friday_hold start; [ -z "${2:-}" ] || sleep "$2"; echo "${EPOCHREALTIME/./}" >"$HOME/rel-at"; friday_hold end ;;\n'
+        '  holdrace) friday_hold start; cat "$XDG_RUNTIME_DIR"/friday-hold-*/press-*/early >"$HOME/hold-us" 2>/dev/null || true;'
+        ' [ -z "${2:-}" ] || sleep "$2"; echo "${EPOCHREALTIME/./}" >"$HOME/rel-at"; friday_hold end ;;\n'
+        # Super+Y held, the desktop pet pressed and let go, then Super+Y let go.
+        '  holdpet) friday_hold start; sleep 0.8; friday_hold start --pet; sleep 0.3; friday_hold end --pet; sleep 0.5; friday_hold end ;;\n'
         # The second press comes once the first's stop flag is down (or its folder is gone): the
         # first is closing when the second begins.
         '  holdtwo) friday_hold start; ( friday_hold end ) &'
@@ -591,7 +596,7 @@ settle() { # REC FOLDER
   [[ -n $rec_ok && $rec_ok -le $rec && -n $fold_ok && $fold_ok -le $fold ]]
 }
 # Everything a round leaves behind, cleared before the next: no round can pass on another's marks.
-clear_round() { : >"$HOME/calls"; : >"$HOME/card"; : >"$HOME/notes"; rm -f "$HOME/tap-ms" "$HOME/cue" "$HOME/music" "$HOME/written" "$HOME/whisper-calls" "$HOME/whisper-files" "$HOME/rec-started" "$HOME/rel-at"; }
+clear_round() { : >"$HOME/calls"; : >"$HOME/card"; : >"$HOME/notes"; rm -f "$HOME/tap-ms" "$HOME/cue" "$HOME/music" "$HOME/written" "$HOME/whisper-calls" "$HOME/whisper-files" "$HOME/rec-started" "$HOME/rel-at" "$HOME/hold-us"; }
 # Twenty taps, each released MS after its press (a driver in one process, so the release lands
 # on time). The hold delay is long (1.5 s, as in the cli group) so that a slow machine can never
 # turn a tap into a hold; a round that was one anyway is done again. Every round is on its own
@@ -936,6 +941,81 @@ switch_unreadable() {
   else no "unreadable features list: ctl=[$(cat "$HOME/ctl-pids")] calls=[$(cat "$HOME/calls")]"; fi
 }
 
+# The release's own clock wins: a release before the delay was over is a tap even when it is held
+# up (a busy machine) until the timer and the recorder have said "hold" in between. Nothing asked,
+# nothing heard, and the card, if it had come, is dismissed.
+late_release() {
+  local i bad=0 good=0 tries=0 rel hu _
+  ctl_wrap
+  while [[ $good -lt 3 && $tries -lt 9 ]]; do
+    tries=$((tries + 1)); clear_round
+    FAKE_END_HOLDUP=0.3 FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdrace 0.15 >/dev/null 2>&1 || true
+    rel=$(cat "$HOME/rel-at" 2>/dev/null || echo 0); hu=$(tr -dc 0-9 <"$HOME/hold-us" 2>/dev/null); hu=${hu:-0}
+    if [[ $rel -ge $hu ]]; then settle 100 200 || true; continue; fi   # (not a release before the delay: a slow start)
+    good=$((good + 1))
+    [[ "$(cat "$HOME/calls")" == tap && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
+      || { bad=$((bad + 1)); echo "round $tries: calls=[$(cat "$HOME/calls")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) notes=[$(cat "$HOME/notes")]"; }
+    settle 50 100 || { bad=$((bad + 1)); echo "round $tries: something was left"; }
+    for _ in $(seq 40); do [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] && break; sleep 0.1; done
+    [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] || { bad=$((bad + 1)); echo "round $tries: the card's last call was [$(tail -1 "$HOME/card")]"; }
+  done
+  [[ $good -ge 1 ]] || { bad=$((bad + 1)); echo "no round gave a release before the delay was over"; }
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "a release 0.15 s after the press, held up 0.3 s until the timer and recorder had said hold: still a tap, nothing asked or heard, the card dismissed ($good rounds, $tries tried)"
+  else no "late release: bad=$bad"; fi
+}
+# pw-record ends by itself (a microphone that goes away) while the key is down for what turns out to
+# be a tap: nothing is written for it, for a plain press (no .missed mark) or voice typing (no recording).
+recorder_ends_in_a_tap() {
+  local kind bad=0 round
+  ctl_wrap
+  for kind in "" --type; do
+    mkdir -p "$XDG_CONFIG_HOME/friday"; echo dictation-latch >"$XDG_CONFIG_HOME/friday/features-off"
+    for round in 1 2 3; do
+      clear_round
+      FRIDAY_HOLD_DELAY=1.5 FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:0.3" \
+        timeout 30 bash "$W/friday-hold-copy" holdtapt 0.8 $kind >/dev/null 2>&1 || true
+      settle 50 150 || { bad=$((bad + 1)); echo "[$kind] round $round: something was left"; }
+      [[ ! -s "$HOME/written" && ! -e "$HOME/whisper-calls" && ! -s "$HOME/notes" ]] \
+        || { bad=$((bad + 1)); echo "[$kind] round $round: written=[$(cat "$HOME/written" 2>/dev/null)] notes=[$(cat "$HOME/notes")]"; }
+      [[ -n $kind || "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); echo "round $round: calls=[$(cat "$HOME/calls")]"; }
+    done
+  done
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "a recorder that ends by itself during a tap (plain and voice typing): nothing written, no .missed mark, nothing heard (6 rounds)"
+  else no "recorder ends in a tap: bad=$bad"; fi
+}
+# A real hold whose recorder heard nothing (it started after the release): "I didn't catch that", and
+# the ask box is not opened.
+hold_heard_nothing() {
+  local round bad=0
+  ctl_wrap
+  for round in 1 2 3; do
+    clear_round
+    FAKE_CTL_LATE=1.5 FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdrace 1.0 >/dev/null 2>&1 || true
+    [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == *"I didn't catch that"* && ! -e "$HOME/whisper-calls" ]] \
+      || { bad=$((bad + 1)); echo "round $round: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; }
+    settle 100 200 || { bad=$((bad + 1)); echo "round $round: something was left"; }
+  done
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "a hold whose recorder heard nothing: \"I didn't catch that\", no ask box, nothing heard (3 rounds)"
+  else no "hold heard nothing: bad=$bad"; fi
+}
+# The pet pressed while Super+Y is held is ignored, and so is its release: the key's recording goes on
+# and is asked at its own release.
+pet_while_key_held() {
+  local round bad=0
+  ctl_wrap
+  for round in 1 2 3; do
+    clear_round
+    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" timeout 30 bash "$W/friday-hold-copy" holdpet >/dev/null 2>&1 || true
+    [[ "$(cat "$HOME/calls")" == "ask what time is it" && ! -s "$HOME/notes" && $(grep -c '^listen record' "$HOME/ctl-args") -eq $round ]] \
+      || { bad=$((bad + 1)); echo "round $round: calls=[$(cat "$HOME/calls")] recorders=$(grep -c '^listen record' "$HOME/ctl-args") notes=[$(cat "$HOME/notes")]"; }
+    settle 50 100 || { bad=$((bad + 1)); echo "round $round: something was left"; }
+  done
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "the pet pressed and let go while Super+Y is held: ignored, the key's hold goes on and asks at its own release (3 rounds, one recorder each)"
+  else no "pet while the key is held: bad=$bad"; fi
+}
+
 # The release lands around the end of the 0.4 s delay, where the timer and the release race for
 # who decides: every round must end as exactly a tap or an ask (never both, never a notice),
 # a tap must have been heard by nothing (whisper runs once per ask), nothing left running.
@@ -1039,6 +1119,10 @@ PIDS+=($!)
 for p in "${PIDS[@]}"; do wait "$p" || true; done
 PIDS=()
 scenario hold-two-presses-early two_presses_early
+scenario hold-late-release late_release
+scenario hold-recorder-ends-in-a-tap recorder_ends_in_a_tap
+scenario hold-heard-nothing hold_heard_nothing
+scenario hold-pet-while-key pet_while_key_held
 scenario hold-slow-timer slow_timer
 scenario hold-slow-recorder slow_recorder
 scenario hold-slow-recorder-after-delay slow_recorder_after_delay
