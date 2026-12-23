@@ -568,9 +568,13 @@ try {
     if (Wait-Until 5 { (Live-Watches $session) -eq 0 }) { Pass 'and it ended the watch (within 5 s, its bound is 10 s)' } else { Fail 'the cancel did not end the watch while four waits were open' }
     foreach ($c in $waiters) { $c.Dispose() }
     if (Wait-Until 5 { (Live-Watches $session) -eq 0 }) { Pass 'all closed: the hook is removed and the watch thread has ended (0 open)' } else { Fail 'a watch is still open after every connection closed' }
+    # A slot is given back when the host has finished with its closed connection, a moment after the watch
+    # has ended. Until then a real wait is answered Busy (an unknown id is a real wait, answered at once).
+    if (Wait-Until 5 { (Host-Call $session 'windows.watchwindow' @{ id = 'no-such-watch' }).ok }) { Pass 'and the slots are free again' } else { Fail 'the watch slots were not given back' }
     $a = Row 'Seen One'; $id = [guid]::NewGuid().ToString()
     $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target; watch = $id; bound_ms = 100 }
     $w = Host-Call $session 'windows.watchwindow' @{ id = $id }
+    if (-not $w.ok) { Fail "the wait was refused: $($w.error)" }
     if ((Live-Watches $session) -eq 0) { Pass 'at rest after a watch ended by its bound: none open' } else { Fail 'a watch is still open after its bound' }
     $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target }
     if ($o.ok -and -not $o.output.watching -and (Live-Watches $session) -eq 0) { Pass 'an openstart with no watch id opens no watch' } else { Fail 'a watch was opened without being asked' }
