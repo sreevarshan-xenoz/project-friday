@@ -461,7 +461,7 @@ CI proves the asks on made-up menu folders, with the real host starting a record
 
 CI proves the rule with a fixture program that opens plain windows. Owed on the real machine
 (`friday feature evidence-labels` on, private mode off); read the answer in the shell or with
-`friday-ctl result <id>`, because `friday-ctl goal --wait` returns the first wording:
+`friday-ctl result <id>` (`friday-ctl goal --wait` may show either wording, depending on how quickly the window came):
 
 - [ ] "open Notepad", "open Paint", "open Calculator": at once "Requested the launch of X.", then
       within a second or two the same request says "X opened.".

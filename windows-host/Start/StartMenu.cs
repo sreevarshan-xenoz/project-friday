@@ -350,12 +350,18 @@ public class OpenStartHandler : IActionHandler
         // asked to start (the window is a second verb, `watchwindow`, on its own connection).
         try
         {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Target)
+            // The handle goes to the watch, which keeps it until it ends (its id cannot be reused meanwhile).
+            var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Target)
             {
                 UseShellExecute = false,
                 WorkingDirectory = Path.GetDirectoryName(app.Target) ?? "",
             });
-            if (process is not null) watch?.Started(process.Id);
+            if (watch is not null)
+            {
+                if (process is null) watch.Cancel();
+                else watch.Started(process);
+            }
+            else process?.Dispose();
         }
         catch
         {

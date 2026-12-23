@@ -28,7 +28,8 @@ public sealed class WindowWatch
     private readonly ManualResetEventSlim _ready = new(false);
     private readonly string _path;
     private Thread? _thread;
-    private uint _threadId;
+    private volatile uint _threadId;
+    private System.Diagnostics.Process? _process;
     private Timer? _timer;
     private bool _ended;
     private long _seenAtMs;
@@ -56,7 +57,8 @@ public sealed class WindowWatch
         lock (Gate) return _current is { } w && w._id == id ? w : null;
     }
 
-    /// <summary>How many watches are open now (hooked, with a thread): 0 at rest. For the
+    /// <summary>How many watches are open now: 1 while the watch's thread is still running (its hook
+    /// is removed as that thread leaves), 0 once the hook is gone and the thread has ended. For the
     /// end-to-end test that nothing listens at rest.</summary>
     public static int Live
     {
@@ -64,8 +66,7 @@ public sealed class WindowWatch
         {
             WindowWatch? w;
             lock (Gate) w = _current;
-            if (w is null) return 0;
-            lock (w._lock) return w._ended ? 0 : 1;
+            return w?._thread is { IsAlive: true } ? 1 : 0;
         }
     }
 
@@ -76,7 +77,12 @@ public sealed class WindowWatch
         WindowWatch? old;
         var w = new WindowWatch(id, programPath);
         lock (Gate) { old = _current; _current = w; }
-        old?.End(false);
+        if (old is not null)
+        {
+            old.End(false);
+            // The older hook and thread are gone before this one is made (a limit, not a wait for ever).
+            old._thread?.Join(TimeSpan.FromSeconds(2));
+        }
         w._thread = new Thread(w.Loop) { IsBackground = true, Name = "friday-window-watch" };
         w._thread.Start();
         if (!w._ready.Wait(TimeSpan.FromSeconds(2)))
@@ -92,13 +98,15 @@ public sealed class WindowWatch
         return w;
     }
 
-    /// <summary>The program's process id is known (its start returned).</summary>
-    public void Started(int pid)
+    /// <summary>The start returned. The process handle is kept until the watch ends, so its id cannot
+    /// be reused meanwhile (the rule itself judges by path, never by id).</summary>
+    public void Started(System.Diagnostics.Process? process)
     {
         lock (_lock)
         {
-            if (_ended) return;
-            if (_tracker.Started(pid)) Finish(true);
+            if (_ended) { process?.Dispose(); return; }
+            _process = process;
+            if (_tracker.Started()) Finish(true);
         }
     }
 
@@ -118,6 +126,8 @@ public sealed class WindowWatch
         if (seen) Interlocked.Exchange(ref _seenAtMs, _clock.ElapsedMilliseconds);
         _timer?.Dispose();
         _timer = null;
+        _process?.Dispose();
+        _process = null;
         // Stops the message loop; the thread unhooks as it leaves.
         if (_threadId != 0) Api.PostThreadMessage(_threadId, Api.WM_QUIT, UIntPtr.Zero, IntPtr.Zero);
         _done.TrySetResult(seen);
@@ -191,14 +201,14 @@ public sealed class WindowWatch
         var style = unchecked((uint)Api.GetWindowLong(h, Api.GWL_STYLE));
         var ex = unchecked((uint)Api.GetWindowLong(h, Api.GWL_EXSTYLE));
         Api.GetWindowRect(h, out var r);
-        var cloaked = 0;
-        Api.DwmGetWindowAttribute(h, Api.DWMWA_CLOAKED, out cloaked, sizeof(int));
+        // A failed cloak check counts as cloaked: when unsure, not seen.
+        var cloaked = Api.DwmGetWindowAttribute(h, Api.DWMWA_CLOAKED, out var cloakedValue, sizeof(int)) != 0 || cloakedValue != 0;
         var cls = new StringBuilder(64);
         Api.GetClassName(h, cls, cls.Capacity);
         var c = cls.ToString();
         return new WindowFacts(
             h.ToInt64(), (int)pid, PathOf(pid),
-            Api.IsWindowVisible(h), Api.GetAncestor(h, Api.GA_ROOT) == h, Api.GetWindow(h, Api.GW_OWNER) != IntPtr.Zero, cloaked != 0,
+            Api.IsWindowVisible(h), Api.GetAncestor(h, Api.GA_ROOT) == h, Api.GetWindow(h, Api.GW_OWNER) != IntPtr.Zero, cloaked, Api.IsIconic(h),
             (ex & Api.WS_EX_TOOLWINDOW) != 0, (ex & Api.WS_EX_NOACTIVATE) != 0, (style & Api.WS_POPUP) != 0,
             (style & Api.WS_CAPTION) == Api.WS_CAPTION, (ex & Api.WS_EX_APPWINDOW) != 0,
             c is "ConsoleWindowClass" or "PseudoConsoleWindow" or "CASCADIA_HOSTING_WINDOW_CLASS",
@@ -211,7 +221,7 @@ public sealed class WindowWatch
         if (p == IntPtr.Zero) return null;
         try
         {
-            var sb = new StringBuilder(1024);
+            var sb = new StringBuilder(4096);
             var n = sb.Capacity;
             return Api.QueryFullProcessImageName(p, 0, sb, ref n) ? sb.ToString() : null;
         }
@@ -259,6 +269,7 @@ public sealed class WindowWatch
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);

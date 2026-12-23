@@ -204,10 +204,15 @@ struct OpenStep {
 #[derive(Default)]
 struct WatchSlot {
     allowed: bool,
+    /// Windows: where the dispatch leaves the watch id and bound for the request being sent (I13).
+    host: Option<HostArm>,
     #[cfg(unix)]
     classes: Vec<String>,
     watch: Option<crate::launch_seen::Watch>,
 }
+
+/// The watch id and bound (ms) the Windows open's request carries, filled at the real dispatch.
+type HostArm = Arc<Mutex<Option<(String, u64)>>>;
 
 /// Scopes [`WatchSlot`] to one exact open's launch: whichever way the launch ends (done, a
 /// cancel, a refusal, a failure), dropping this clears the slot, which closes a watch nobody
@@ -552,35 +557,31 @@ impl DesktopControlTool {
         self.watch_slot.lock().unwrap().watch = watch;
     }
 
-    /// The exact open on Windows (I13): adds the watch id (the request's own) and the bound to the
-    /// `start_open` request, so the host subscribes and takes its baseline before it starts the
-    /// program. Nothing in private mode, with `evidence-labels` off, or outside a request.
-    fn host_watch(&self, req: &mut ActionRequest) -> Option<String> {
-        {
+    /// The exact open on Windows (I13), at the real dispatch (after any wait for an earlier action,
+    /// right before the final check): hands the request's own id and the bound to the request that is
+    /// about to go out, so the host subscribes and takes its baseline before it starts the program.
+    /// Nothing in private mode, with `evidence-labels` off, outside a request, or when the launch is
+    /// not an exact open's.
+    fn arm_host_watch(&self) {
+        let cell = {
             let mut slot = self.watch_slot.lock().unwrap();
             if !slot.allowed {
-                return None;
+                return;
             }
             slot.allowed = false;
-        }
+            let Some(cell) = slot.host.clone() else {
+                return;
+            };
+            cell
+        };
         if !crate::evidence_labels::enabled() || self.private_now() {
-            return None;
+            return;
         }
-        let id = self
-            .ticket
-            .lock()
-            .unwrap()
-            .as_ref()?
-            .request()
-            .0
-            .to_string();
-        let o = req.parameters.as_object_mut()?;
-        o.insert("watch".into(), json!(id));
-        o.insert(
-            "bound_ms".into(),
-            json!(crate::launch_seen::bound().as_millis() as u64),
-        );
-        Some(id)
+        let Some(ticket) = self.ticket.lock().unwrap().clone() else {
+            return;
+        };
+        let bound_ms = crate::launch_seen::bound().as_millis() as u64;
+        *cell.lock().unwrap() = Some((ticket.request().0.to_string(), bound_ms));
     }
 
     /// The final dispatch check every adapter call passes right before it is sent (K6).
@@ -1304,21 +1305,43 @@ impl ActionAdapter for Guarded<'_> {
         let adapter = self.tool.adapter.clone();
         let verb = req.action.clone();
         // The exact open on Windows asks the host to watch for the program's window from before
-        // it starts it (I13); the host's answer says whether it did.
-        let watch = (verb == "start_open")
-            .then(|| self.tool.host_watch(&mut req))
-            .flatten();
+        // it starts it (I13). Whether it does is decided at the real dispatch (`dispatch` calls
+        // `arm_host_watch` after any wait for an earlier action) and read here, when the request
+        // is sent; the host's answer says whether it took the watch.
+        let armed: HostArm = Arc::default();
+        if verb == "start_open" {
+            self.tool.watch_slot.lock().unwrap().host = Some(armed.clone());
+        }
         let host = adapter.clone();
+        let abort = self.tool.abort.clone();
+        let sent = armed.clone();
         match self
             .tool
             .dispatch(&verb, !reads_only(&verb), async move {
-                adapter.execute(req).await
+                let id = sent.lock().unwrap().clone();
+                if let (Some((id, bound_ms)), Some(o)) = (&id, req.parameters.as_object_mut()) {
+                    o.insert("watch".into(), json!(id));
+                    o.insert("bound_ms".into(), json!(bound_ms));
+                }
+                let res = adapter.execute(req).await;
+                // A stop that landed while the start ran (this task outlives its request): the
+                // host's watch is ended too, not left to its bound.
+                if let Some((id, _)) = id {
+                    if res.success
+                        && res.output.get("watching") == Some(&json!(true))
+                        && abort.load(Ordering::SeqCst)
+                    {
+                        drop(crate::launch_seen::Watch::host(id, adapter));
+                    }
+                }
+                res
             })
             .await
         {
             Ok(res) => {
+                let id = armed.lock().unwrap().clone().map(|a| a.0);
                 if let (Some(id), true) = (
-                    watch,
+                    id,
                     res.success && res.output.get("watching") == Some(&json!(true)),
                 ) {
                     self.tool.watch_slot.lock().unwrap().watch =
@@ -1399,6 +1422,9 @@ impl DesktopControlTool {
         #[cfg(unix)]
         if verb == "launch_app" {
             self.arm_watch().await;
+        }
+        if verb == "start_open" {
+            self.arm_host_watch();
         }
         if self.abort.load(Ordering::SeqCst) {
             return before_send();
@@ -3473,6 +3499,7 @@ mod tests {
             allowed: true,
             classes: vec!["foot".to_string()],
             watch: None,
+            host: None,
         };
         let t = Arc::new(t);
         // An earlier action is still running on the desktop.
@@ -5927,6 +5954,8 @@ mod tests {
         apps: Value,
         old_host: bool,
         refuse_open: bool,
+        /// Set (a cancel) the moment the host is asked to start a program.
+        cancel_on_open: Mutex<Option<Arc<AtomicBool>>>,
     }
 
     #[async_trait]
@@ -5952,9 +5981,14 @@ mod tests {
                     "that Start menu entry is no longer what was listed",
                 ),
                 // A host that takes the watch says so; an old one never does (I13).
-                "start_open" => friday_actions::ActionResult::success(
-                    json!({"started": "x", "watching": req.parameters.get("watch").is_some() && !self.old_host}),
-                ),
+                "start_open" => {
+                    if let Some(flag) = self.cancel_on_open.lock().unwrap().as_ref() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    friday_actions::ActionResult::success(
+                        json!({"started": "x", "watching": req.parameters.get("watch").is_some() && !self.old_host}),
+                    )
+                }
                 _ => friday_actions::ActionResult::success(json!({"ok": true})),
             }
         }
@@ -5990,6 +6024,7 @@ mod tests {
             apps,
             old_host,
             refuse_open,
+            cancel_on_open: Mutex::new(None),
         });
         let mut t = DesktopControlTool::with_adapter(
             desk.clone(),
@@ -6091,6 +6126,82 @@ mod tests {
             !t.watch_slot.lock().unwrap().allowed,
             "one watch per launch"
         );
+    }
+
+    /// I13: the watch is asked for at the real dispatch, after the wait for an earlier action: a
+    /// switch turned off during that wait leaves the open without one.
+    #[tokio::test]
+    async fn the_host_watch_is_decided_after_the_wait_for_an_earlier_action() {
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let t = Arc::new(t);
+        *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-8", 1));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            ..WatchSlot::default()
+        };
+        let busy = t.hold.begin();
+        let t2 = t.clone();
+        let task = tokio::spawn(async move {
+            let guarded = Guarded { tool: &t2 };
+            let body = json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+            ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body))
+                .await
+        });
+        // While the earlier action runs nothing has been decided or sent.
+        tokio::task::yield_now().await;
+        assert!(desk
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.0 != "start_open"));
+        assert!(
+            t.watch_slot.lock().unwrap().allowed,
+            "not decided while it waits"
+        );
+        drop(busy);
+        let res = task.await.unwrap();
+        assert!(res.success, "{:?}", res.error);
+        let calls = desk.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().find(|c| c.0 == "start_open").unwrap().1["watch"],
+            "req-8"
+        );
+    }
+
+    /// I13: a stop that lands while the start is still running also ends the host's watch.
+    #[tokio::test]
+    async fn a_stop_while_the_start_runs_ends_the_host_watch() {
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-9", 1));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            ..WatchSlot::default()
+        };
+        // The cancel lands while the host is starting the program (it answers `watching` after).
+        *desk.cancel_on_open.lock().unwrap() = Some(t.abort.clone());
+        let guarded = Guarded { tool: &t };
+        let body =
+            json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+        let _ = ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body))
+            .await;
+        // Whether or not the dispatch refused it first, nothing may be left watching: if the start
+        // went out the host was told to end its watch.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let calls = desk.calls.lock().unwrap().clone();
+                let went = calls.iter().any(|c| c.0 == "start_open");
+                let ended = calls
+                    .iter()
+                    .any(|c| c.0 == "watch_window" && c.1["cancel"] == true);
+                if !went || ended {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the host's watch was ended");
     }
 
     #[tokio::test]

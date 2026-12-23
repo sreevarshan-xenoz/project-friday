@@ -297,16 +297,29 @@ impl Watch {
                     json!({ "id": watch.id }),
                 ));
                 // Dropping the call on a cancel or at the end closes its connection, and the
-                // host then ends its watch.
+                // host then ends its watch (a cancel also sends the explicit end: see below).
                 let res = tokio::select! {
-                    _ = end.notified() => return None,
+                    _ = end.notified() => {
+                        // Also told to close, in case the call had not connected yet.
+                        watch.waited = false;
+                        return None;
+                    }
                     r = tokio::time::timeout_at(deadline + HOST_GRACE, call) => r.ok()?,
                 };
-                if !res.success || private() {
+                if !res.success {
+                    return None;
+                }
+                let seen = res.output.get("seen")?.as_bool()?;
+                if private() {
+                    if seen {
+                        tracing::info!(
+                            "launch watch: a window was seen, but private mode began: nothing said"
+                        );
+                    }
                     return None;
                 }
                 let at = Duration::from_millis(res.output.get("ms")?.as_u64()?);
-                (res.output.get("seen")?.as_bool()? && !private()).then_some(at)
+                (seen && !private()).then_some(at)
             }
         }
     }
@@ -860,7 +873,7 @@ mod host_tests {
     }
 
     #[tokio::test]
-    async fn a_cancel_ends_the_wait_at_once_and_closes_the_call() {
+    async fn a_cancel_ends_the_wait_at_once_closes_the_call_and_tells_the_host() {
         let (host, _release) = FakeHost::new();
         let end = Arc::new(Notify::new());
         let waiting = tokio::spawn({
@@ -875,22 +888,29 @@ mod host_tests {
             host.dropped.load(Ordering::SeqCst),
             "the call to the host was dropped, which closes its connection"
         );
-        // A waited watch sends no cancel of its own: the closed connection is the cancel.
-        assert_eq!(host.asked().len(), 1);
+        // And the explicit end follows, for a call that had not connected yet.
+        host.asked.notified().await;
+        assert_eq!(
+            host.asked(),
+            vec![json!({"id": "r"}), json!({"id": "r", "cancel": true})]
+        );
     }
 
     #[tokio::test]
-    async fn private_mode_during_the_wait_says_nothing() {
+    async fn private_mode_beginning_during_the_wait_says_nothing() {
         let (host, release) = FakeHost::new();
         let flag = Arc::new(AtomicBool::new(false));
         let end = Notify::new();
+        let f = flag.clone();
+        let waiting = tokio::spawn({
+            let w = Watch::host("r".into(), host.clone());
+            async move { w.wait(LONG, &end, move || f.load(Ordering::SeqCst)).await }
+        });
+        // The wait is under way (the host was asked); private mode begins; only then the window.
+        host.asked.notified().await;
         flag.store(true, Ordering::SeqCst);
         release.send(seen_at(10)).ok();
-        let f = flag.clone();
-        let at = Watch::host("r".into(), host)
-            .wait(LONG, &end, move || f.load(Ordering::SeqCst))
-            .await;
-        assert_eq!(at, None);
+        assert_eq!(waiting.await.unwrap(), None);
     }
 
     #[tokio::test(start_paused = true)]

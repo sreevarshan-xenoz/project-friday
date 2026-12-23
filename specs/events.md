@@ -139,9 +139,10 @@ should ignore such an event. `released_ms` is absent while the action runs.
 
 ### A launch seen later: `goal.observed` (optional, I7)
 
-An exact open ("open Firefox", Linux, Hyprland, `evidence-labels` on, not private) ends as
+An exact open ("open Firefox", Linux with Hyprland or Windows, `evidence-labels` on, not private) ends as
 always: `goal.completed` with `effect: dispatched` and "Requested the launch of Firefox.".
-When the compositor's event socket then shows a new window of that app (class equal, ignoring
+When the compositor's event socket (Windows: the host's window watch, I13: a new normal window of the
+started program, or of another process with the same program file) then shows a new window of that app (Linux: class equal, ignoring
 case, to the entry's `StartupWMClass`, else its desktop id) within the bound (8 s;
 `FRIDAY_LAUNCH_SEEN_SECS`, 0.1 to 10, for a diagnosis), the daemon publishes one internal event,
 `goal.observed`, with the same `id`, `"effect": "verified"`, `"result": "<Name> opened."` and
@@ -151,8 +152,9 @@ client gets a second message and no other session sees its text. Only the state 
 it: it moves the goal of that `id` in `last_goal` and `recent` of `state.json` from `dispatched`
 to `verified` (never backwards, never a goal that did not complete as `dispatched`), and
 sets its `result` and `evidence`. Anything reading `state.json` (the shell, `friday-ctl result
-<id>`) sees `verified` after the window and `dispatched` before; `friday-ctl --wait` returns at
-the goal's end and so shows `dispatched`. Nothing is published when no window was seen, for an
+<id>`) sees `verified` after the window and `dispatched` before; `friday-ctl --wait` returns when it
+reads the goal ended (it polls `state.json`), so it usually shows `dispatched`, but a watch that was
+quick (a window seen within milliseconds) may already have updated it, and then it shows `verified`. Nothing is published when no window was seen, for an
 app that only raised an old window, for a window of another class, after a cancel naming that
 request, when a newer launch replaced the watch, or once the private or panic marker exists
 (those two are not pushed to an open watch: both are read whenever an event arrives and before the

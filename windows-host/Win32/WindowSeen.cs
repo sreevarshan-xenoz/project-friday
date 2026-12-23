@@ -4,7 +4,7 @@ namespace WindowsHost.Win32;
 /// says what the window shows.</summary>
 public readonly record struct WindowFacts(
     long Handle, int Pid, string? Path,
-    bool Visible, bool TopLevel, bool Owned, bool Cloaked,
+    bool Visible, bool TopLevel, bool Owned, bool Cloaked, bool Minimized,
     bool ToolWindow, bool NoActivate, bool Popup, bool Caption, bool AppWindow, bool ConsoleClass,
     int Width, int Height);
 
@@ -19,8 +19,10 @@ public readonly record struct WindowFacts(
 ///  - a popup with no caption bar and no taskbar button is not counted: a splash screen looks
 ///    exactly like that and nothing the host reads tells the two apart, so when unsure it is not
 ///    seen (an app that opens only such a window stays "requested");
-///  - it belongs to the process that was started, or to another process of the SAME full program
-///    path (a single-instance app hands over to its running copy and exits);
+///  - its process's full path can be read AND equals the started program's full path. That holds for
+///    the started process and for another process of the same program (a single-instance app hands
+///    over to its running copy and exits). A process id is not evidence: ids are reused, and a path
+///    that cannot be read (an elevated or protected process) is "not seen";
 ///  - it is NEW: its handle was not among the program's windows (shown or hidden) when the watch
 ///    began. An old window that is only raised, shown again or restored is never evidence.
 /// A window of another program never counts, nor does one after the bound.
@@ -32,7 +34,7 @@ public static class WindowSeen
 
     /// <summary>Whether the window is a real, normal window and not a tooltip, splash or console.</summary>
     public static bool Looks(WindowFacts f) =>
-        f.Visible && f.TopLevel && !f.Owned && !f.Cloaked
+        f.Visible && f.TopLevel && !f.Owned && !f.Cloaked && !f.Minimized
         && !f.ToolWindow && !f.NoActivate && !f.ConsoleClass
         && !(f.Popup && !f.Caption && !f.AppWindow)
         && f.Width >= MinWidth && f.Height >= MinHeight;
@@ -48,16 +50,17 @@ public static class WindowSeen
 
 /// <summary>
 /// Follows one launch's window events: the baseline (the program's windows that already existed),
-/// then events as they arrive, then the process id once the start returns. Events that come before
-/// the id is known are kept and judged when it is. The first window that counts is the answer.
-/// Single-threaded by use: the host feeds it from the one hook thread under its own lock.
+/// then events as they arrive, and the moment the start returned. Events that come before that are
+/// kept (up to <see cref="MaxEarly"/>) and judged when it does. The first window that counts is
+/// the answer. Single-threaded by use: the host feeds it from the one hook thread under its lock.
 /// </summary>
 public sealed class SeenTracker
 {
+    public const int MaxEarly = 64;
     private readonly string _path;
     private readonly HashSet<long> _baseline;
     private readonly List<WindowFacts> _early = new();
-    private int? _pid;
+    private bool _started;
 
     public bool Seen { get; private set; }
 
@@ -70,11 +73,10 @@ public sealed class SeenTracker
     /// <summary>A window of the program that existed before the start (shown or hidden).</summary>
     public void AddBaseline(long handle) => _baseline.Add(handle);
 
-    /// <summary>The program's process id is known (its start returned). True if a window already
-    /// kept now counts.</summary>
-    public bool Started(int pid)
+    /// <summary>The start returned. True if a window already kept counts.</summary>
+    public bool Started()
     {
-        _pid = pid;
+        _started = true;
         foreach (var f in _early)
             if (Judge(f)) return true;
         _early.Clear();
@@ -85,10 +87,10 @@ public sealed class SeenTracker
     public bool Offer(WindowFacts f)
     {
         if (Seen) return false;
-        if (_pid is null)
+        if (!_started)
         {
             // Not judged yet, but a window that can never count is not kept.
-            if (!_baseline.Contains(f.Handle) && WindowSeen.Looks(f)) _early.Add(f);
+            if (_early.Count < MaxEarly && !_baseline.Contains(f.Handle) && WindowSeen.Looks(f)) _early.Add(f);
             return false;
         }
         return Judge(f);
@@ -97,8 +99,34 @@ public sealed class SeenTracker
     private bool Judge(WindowFacts f)
     {
         if (_baseline.Contains(f.Handle) || !WindowSeen.Looks(f)) return false;
-        if (f.Pid != _pid && !WindowSeen.SameProgram(f.Path, _path)) return false;
+        if (!WindowSeen.SameProgram(f.Path, _path)) return false;
         Seen = true;
         return true;
     }
+}
+
+/// <summary>Which connections the host serves on the accept loop (one at a time, in order: the
+/// guarantee that desktop calls never overlap) and which it hands over. Only the window watch's
+/// wait is handed over; every other verb, known or not, stays on the loop.</summary>
+public static class HostRoute
+{
+    public const string WatchWindowIntent = "windows.watchwindow";
+    public static bool HandsOver(string? action) => action == WatchWindowIntent;
+}
+
+/// <summary>A small cap on the watch connections open at once: one more is refused with a plain
+/// answer, so nothing a client does can use up the host's pipe instances.</summary>
+public sealed class WatchSlots
+{
+    private readonly int _max;
+    private int _open;
+    public WatchSlots(int max) => _max = max;
+    public bool TryEnter()
+    {
+        if (Interlocked.Increment(ref _open) <= _max) return true;
+        Interlocked.Decrement(ref _open);
+        return false;
+    }
+    public void Exit() => Interlocked.Decrement(ref _open);
+    public int Open => Volatile.Read(ref _open);
 }

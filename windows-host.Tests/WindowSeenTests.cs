@@ -10,14 +10,14 @@ public class WindowSeenTests
     private const string App = @"C:\Program Files\App\app.exe";
 
     private static WindowFacts W(long h = 10, int pid = 100, string? path = App, bool visible = true, bool top = true, bool owned = false,
-        bool cloaked = false, bool tool = false, bool noActivate = false, bool popup = false, bool caption = true, bool appWindow = false,
+        bool cloaked = false, bool minimized = false, bool tool = false, bool noActivate = false, bool popup = false, bool caption = true, bool appWindow = false,
         bool console = false, int w = 800, int ht = 600) =>
-        new(h, pid, path, visible, top, owned, cloaked, tool, noActivate, popup, caption, appWindow, console, w, ht);
+        new(h, pid, path, visible, top, owned, cloaked, minimized, tool, noActivate, popup, caption, appWindow, console, w, ht);
 
     private static SeenTracker Started(int pid = 100, params long[] baseline)
     {
         var t = new SeenTracker(App, baseline);
-        Assert.False(t.Started(pid));
+        Assert.False(t.Started());
         return t;
     }
 
@@ -40,8 +40,13 @@ public class WindowSeenTests
     public void A_window_of_another_program_or_an_unknown_one_does_not_count(string? path) =>
         Assert.False(Started().Offer(W(pid: 200, path: path)));
 
-    [Fact] public void A_window_of_the_started_process_counts_even_when_its_path_cannot_be_read() =>
-        Assert.True(Started().Offer(W(path: null)));
+    [Fact] public void A_window_whose_process_path_cannot_be_read_does_not_count_even_for_the_started_process_id() =>
+        Assert.False(Started().Offer(W(path: null)));
+
+    [Fact] public void A_reused_process_id_with_another_program_path_does_not_count() =>
+        Assert.False(Started(100).Offer(W(pid: 100, path: @"C:\Other\x.exe")));
+
+    [Fact] public void A_minimized_window_does_not_count() => Assert.False(Started().Offer(W(minimized: true)));
 
     [Fact] public void A_hidden_window_does_not_count_until_it_is_shown() => Assert.False(Started().Offer(W(visible: false)));
     [Fact] public void An_owned_window_does_not_count() => Assert.False(Started().Offer(W(owned: true)));
@@ -91,8 +96,8 @@ public class WindowSeenTests
     public void A_window_shown_before_the_process_id_is_known_is_judged_when_it_is()
     {
         var t = new SeenTracker(App, Array.Empty<long>());
-        Assert.False(t.Offer(W(h: 5, pid: 300, path: null)));
-        Assert.True(t.Started(300));
+        Assert.False(t.Offer(W(h: 5, pid: 300)));
+        Assert.True(t.Started());
         Assert.True(t.Seen);
     }
 
@@ -101,7 +106,7 @@ public class WindowSeenTests
     {
         var t = new SeenTracker(App, Array.Empty<long>());
         Assert.False(t.Offer(W(h: 5, pid: 300, path: @"C:\Other\x.exe")));
-        Assert.False(t.Started(100));
+        Assert.False(t.Started());
         Assert.False(t.Seen);
     }
 
@@ -110,7 +115,7 @@ public class WindowSeenTests
     {
         var t = new SeenTracker(App, [5L]);
         Assert.False(t.Offer(W(h: 5)));
-        Assert.False(t.Started(100));
+        Assert.False(t.Started());
     }
 
     [Fact]
@@ -118,5 +123,40 @@ public class WindowSeenTests
     {
         var t = Started();
         Assert.False(t.Seen);
+    }
+
+    [Fact]
+    public void Events_before_the_start_returned_are_kept_only_up_to_a_cap()
+    {
+        var t = new SeenTracker(App, Array.Empty<long>());
+        for (var i = 0; i < SeenTracker.MaxEarly + 10; i++) Assert.False(t.Offer(W(h: 1000 + i, path: @"C:\Other\x.exe")));
+        // Only the first MaxEarly were kept: a late-listed good one past the cap is not judged.
+        Assert.False(t.Offer(W(h: 9999)));
+        Assert.False(t.Started());
+    }
+
+    [Fact]
+    public void Only_the_watch_wait_leaves_the_accept_loop_so_every_other_verb_stays_one_at_a_time()
+    {
+        Assert.True(HostRoute.HandsOver("windows.watchwindow"));
+        foreach (var verb in new[] { "windows.open", "windows.close", "windows.focus", "windows.move", "windows.resize", "windows.capture",
+            "windows.list", "windows.foreground", "windows.click", "windows.type", "windows.scroll", "windows.clipboard.read",
+            "windows.clipboard.write", "windows.media", "windows.nowplaying", "windows.volume", "windows.brightness", "windows.desktops",
+            "windows.findapp", "windows.health", "windows.ui_controls", "windows.ui_locate", "windows.ui_at_point", "windows.startapps",
+            "windows.openstart", "windows.manifest", "windows.unknown", "", null })
+            Assert.False(HostRoute.HandsOver(verb), verb);
+    }
+
+    [Fact]
+    public void At_most_the_cap_of_watch_connections_are_open_and_one_more_is_refused_until_one_leaves()
+    {
+        var slots = new WatchSlots(4);
+        for (var i = 0; i < 4; i++) Assert.True(slots.TryEnter());
+        Assert.False(slots.TryEnter());
+        Assert.Equal(4, slots.Open);
+        slots.Exit();
+        Assert.True(slots.TryEnter());
+        Assert.False(slots.TryEnter());
+        Assert.Equal(4, slots.Open);
     }
 }

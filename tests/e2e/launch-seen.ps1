@@ -3,7 +3,7 @@
 # real daemon and friday-ctl on a private profile, the REAL friday-windows-host.exe on made-up
 # Start menu folders (FRIDAY_TEST_APP_DIRS, FRIDAY_TEST_PLACES: the machine's own menu is never
 # read), and as every target a copy of a FIXTURE program that can open a plain window (never an app
-# of the person): its mode is a file beside it (window, none, late:<ms>, splash, spawn:<exe>,
+# of the person): its mode is a file beside it (window, none, gate:<file>, splash, spawn:<exe>,
 # single-raise, single-new), and it appends to <name>.ran and <name>.shown. Nothing is proved by a
 # sleep: the host's answer, a log line or a file the fixture writes is the barrier. It requires:
 #   the host, driven directly over its pipe (openstart with a watch id, then watchwindow):
@@ -13,7 +13,8 @@
 #   - an already running single-instance app that only raises its old window: not seen; one that
 #     opens a NEW window through its running process: seen,
 #   - the connection closing during the wait (a cancel, the daemon gone): the watch ends at once, and
-#     other host calls are served while a watch waits; at rest no watch is open (hook, thread, timer),
+#     other host calls are served while a watch waits; a fifth watch connection is refused; at rest no
+#     watch is open (the hook removed and its thread ended),
 #   the daemon on the real host:
 #   - "open X" answers at once ("Requested the launch of X.", dispatched, 0 model calls) and the
 #     SAME request becomes verified, "X opened.", with evidence, an I0 verification line, and no
@@ -162,6 +163,16 @@ public static class WinApp
             t.Start();
             keep[1] = t;
         }
+        else if (mode.StartsWith("gate:"))
+        {
+            // Shows its window only once the test creates this file: the test decides the order.
+            string gate = mode.Substring(5);
+            var g = new System.Windows.Forms.Timer();
+            g.Interval = 20;
+            g.Tick += delegate { if (File.Exists(gate)) { g.Stop(); Show("gated"); } };
+            g.Start();
+            keep[1] = g;
+        }
         else if (mode.StartsWith("spawn:")) { System.Diagnostics.Process.Start(mode.Substring(6)); }
         else if (mode == "splash")
         {
@@ -222,8 +233,8 @@ function Stop-Fixtures {
 }
 New-Case 'Seen One' 'window'
 New-Case 'Seen None' 'none'
-New-Case 'Seen Late' 'late:7000'
-New-Case 'Seen Flip' 'late:2500'
+New-Case 'Seen Late' ('gate:' + (Join-Path $bins 'late.gate'))
+New-Case 'Seen Flip' ('gate:' + (Join-Path $bins 'flip.gate'))
 New-Case 'Seen Splash' 'splash'
 New-Case 'Seen Raise' 'single-raise'
 New-Case 'Seen Again' 'single-new'
@@ -404,7 +415,7 @@ function Ask($stack, [string]$goal, [int]$timeoutMs = 60000) {
         } catch { }
     }
     return [pscustomobject]@{ Rc = $rc; Out = $out; Ms = $ms; Said = $result
-        Completed = ($outcome -eq 'completed'); Dispatched = ($effect -eq 'dispatched'); NeedsConfirmation = $needs; ApprovalId = $approval; RequestId = $rid }
+        Completed = ($outcome -eq 'completed'); Dispatched = ($effect -eq 'dispatched'); Effect = $effect; NeedsConfirmation = $needs; ApprovalId = $approval; RequestId = $rid }
 }
 
 # ---- direct calls to the host's pipe (the daemon's own framing: 4-byte length + JSON) ------------
@@ -456,15 +467,20 @@ function Ctl-Cancel($stack, [string]$id) {
     $null = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) { Stop-Tree $p }
 }
-# The exact open, answered at once as before: completed, dispatched, 0 model calls, "Requested the launch of X.".
-function Check-Answer($stack, $r, [int]$modelCalls0, [string]$name, [string]$label) {
+# The exact open, answered at once as before: completed, 0 model calls, and what `friday-ctl goal --wait`
+# printed is the FIRST answer: dispatched, "Requested the launch of X.". It reads state.json when it
+# returns, so a watch that was quick may already have updated it: with -MayBeVerified that is accepted
+# too ("X opened.", verified) but nothing else is; the exact first wording is proved on the stand-in
+# host, where nothing can verify it. The later state is checked separately by the callers.
+function Check-Answer($stack, $r, [int]$modelCalls0, [string]$name, [string]$label, [switch]$MayBeVerified) {
     $bad = ''
     if ((Calls-Model $stack) - $modelCalls0 -ne 0) { $bad += ' the model was asked;' }
     if (-not $r.Completed) { $bad += ' not completed;' }
-    if (-not $r.Dispatched) { $bad += ' not dispatched;' }
-    if ($r.Said -ne "Requested the launch of $name.") { $bad += " said '$($r.Said)';" }
+    $first = ($r.Dispatched -and $r.Said -eq "Requested the launch of $name.")
+    $later = ($MayBeVerified -and $r.Effect -eq 'verified' -and $r.Said -eq "$name opened.")
+    if (-not ($first -or $later)) { $bad += " effect '$($r.Effect)', said '$($r.Said)';" }
     if (-not $r.RequestId) { $bad += ' no request id;' }
-    if (-not $bad) { Pass "${label}: answered at once, ""$($r.Said)"", dispatched, 0 model calls ($($r.Ms) ms)" } else { Fail "${label}:$bad $($r.Out)" }
+    if (-not $bad) { Pass "${label}: answered at once, ""$($r.Said)"" ($($r.Effect), 0 model calls, $($r.Ms) ms)" } else { Fail "${label}:$bad $($r.Out)" }
 }
 
 $main = $null; $stub = $null; $priv = $null
@@ -499,8 +515,12 @@ try {
     $x = Host-Case 'a new normal window of the started program' 'Seen One' 8000 $true
     if ($x.Watch.output.seen -and [int]$x.Watch.output.ms -gt 0 -and [int]$x.Watch.output.ms -lt 8000) { Pass 'its time is the host''s own, inside the bound' } else { Fail "no sane time: $($x.Watch.output.ms)" }
     $x = Host-Case 'no window at all' 'Seen None' 1500 $false
+    $lateGate = Join-Path $bins 'late.gate'
+    Remove-Item $lateGate -Force -ErrorAction SilentlyContinue
+    $s0 = Shown-Count 'Seen Late'
     $x = Host-Case 'a window that opens after the bound' 'Seen Late' 1500 $false
-    if (Wait-Until 25 { (Shown-Count 'Seen Late') -ge 1 }) { Pass '(the late window did open, after the answer: it is not vacuous)' } else { Fail 'the late window never opened' }
+    Write-File $lateGate 'go'     # only now (the bound is over) may the program show its window
+    if (Wait-Until 25 { (Shown-Count 'Seen Late') -gt $s0 }) { Pass '(the late window did open, after the answer: it is not vacuous)' } else { Fail 'the late window never opened' }
     $x = Host-Case 'a splash (a captionless popup with no taskbar button)' 'Seen Splash' 3000 $false
     if (Wait-Until 20 { (Shown-Count 'Seen Splash') -ge 1 }) { Pass '(the splash was shown: it is not vacuous)' } else { Fail 'the splash was never shown' }
     $other = Join-Path $bins 'other-prog'
@@ -526,6 +546,15 @@ try {
     if ($live -eq 1) { Pass 'a watch is open while it waits (and the host answered another call meanwhile)' } else { Fail "open watches while waiting: $live" }
     $waiter.Dispose()
     if (Wait-Until 10 { (Live-Watches $session) -eq 0 }) { Pass 'the connection closing ended the watch at once (long before its 10 s bound)' } else { Fail 'the watch stayed open after its connection closed' }
+    # At most 4 watch connections are open at once; a fifth is refused with a plain answer, and the host goes on serving.
+    $a = Row 'Seen None'; $id = [guid]::NewGuid().ToString()
+    $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target; watch = $id; bound_ms = 10000 }
+    $waiters = @(1..4 | ForEach-Object { $c = Open-Pipe $session; Send-Frame $c 'windows.watchwindow' @{ id = $id }; $c })
+    $fifth = Host-Call $session 'windows.watchwindow' @{ id = $id }
+    if (-not $fifth.ok -and $fifth.error -eq 'Busy') { Pass 'a fifth watch connection is refused with a plain answer (Busy)' } else { Fail "the fifth watch connection: $($fifth | ConvertTo-Json -Compress -Depth 3)" }
+    if ((Live-Watches $session) -eq 1) { Pass '(the host still answered another call, and the watch is still the one)' } else { Fail 'the host did not serve a call while four watches waited' }
+    foreach ($c in $waiters) { $c.Dispose() }
+    if (Wait-Until 10 { (Live-Watches $session) -eq 0 }) { Pass 'all closed: the hook is removed and the watch thread has ended (0 open)' } else { Fail 'a watch is still open after every connection closed' }
     $a = Row 'Seen One'; $id = [guid]::NewGuid().ToString()
     $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target; watch = $id; bound_ms = 100 }
     $w = Host-Call $session 'windows.watchwindow' @{ id = $id }
@@ -540,7 +569,7 @@ try {
     Write-Host 'the daemon: an exact open is answered at once, then verified by the window'
     $c0 = Calls-Model $main; $v0 = Log-Count $main 'launch watch: verified'
     $r = Ask $main 'open Seen One'; $one = $r.RequestId
-    Check-Answer $main $r $c0 'Seen One' 'open Seen One'
+    Check-Answer $main $r $c0 'Seen One' 'open Seen One' -MayBeVerified
     if (Wait-Until 40 { (State-Field $main $one 'effect') -eq 'verified' }) { Pass 'then the same request is verified' } else { Fail "never verified: effect=$(State-Field $main $one 'effect')" }
     if ((State-Field $main $one 'result') -eq 'Seen One opened.') { Pass 'and says: Seen One opened.' } else { Fail "said: $(State-Field $main $one 'result')" }
     if ((State-Field $main $one 'evidence') -like 'checked:*') { Pass "with evidence: $(State-Field $main $one 'evidence')" } else { Fail "evidence: $(State-Field $main $one 'evidence')" }
@@ -557,18 +586,27 @@ try {
     if (Wait-Until 40 { (Log-Count $main 'launch watch: nothing seen') -gt $n0 }) { Pass 'no window within the bound: nothing seen' } else { Fail 'the watch never ended' }
     if ((State-Field $main $none 'effect') -eq 'dispatched') { Pass 'the answer stays dispatched' } else { Fail "effect=$(State-Field $main $none 'effect')" }
     $n0 = Log-Count $main 'launch watch: nothing seen'
+    Remove-Item $lateGate -Force -ErrorAction SilentlyContinue
+    $s0 = Shown-Count 'Seen Late'
     $r = Ask $main 'open Seen Late'; $late = $r.RequestId
-    if (Wait-Until 40 { (Log-Count $main 'launch watch: nothing seen') -gt $n0 }) { Pass 'a window that comes after the bound: nothing seen' } else { Fail 'the watch never ended' }
-    $null = Wait-Until 30 { (Shown-Count 'Seen Late') -ge 1 }
-    if ((Shown-Count 'Seen Late') -ge 1 -and (State-Field $main $late 'effect') -eq 'dispatched') { Pass '(the late window opened, and changed nothing)' } else { Fail "late: shown $(Shown-Count 'Seen Late'), effect=$(State-Field $main $late 'effect')" }
+    if (Wait-Until 40 { (Log-Count $main 'launch watch: nothing seen') -gt $n0 }) { Pass 'no window within the bound: nothing seen' } else { Fail 'the watch never ended' }
+    Write-File $lateGate 'go'     # the bound is over: only now may the window open
+    $null = Wait-Until 30 { (Shown-Count 'Seen Late') -gt $s0 }
+    if ((Shown-Count 'Seen Late') -gt $s0 -and (State-Field $main $late 'effect') -eq 'dispatched') { Pass '(the late window opened, and changed nothing)' } else { Fail "late: shown $(Shown-Count 'Seen Late'), effect=$(State-Field $main $late 'effect')" }
     $cfg = Join-Path (Join-Path $main.P 'roaming') 'friday'
     New-Item -ItemType Directory -Force $cfg | Out-Null
-    $n0 = Log-Count $main 'launch watch: nothing seen'
+    $flipGate = Join-Path $bins 'flip.gate'
+    Remove-Item $flipGate -Force -ErrorAction SilentlyContinue
+    $s0 = Shown-Count 'Seen Flip'
+    $n0 = Log-Count $main 'private mode began'
     $r = Ask $main 'open Seen Flip'; $flip = $r.RequestId
-    Write-File (Join-Path $cfg 'friday.env') "FRIDAY_PRIVATE=1`n"
-    if (Wait-Until 40 { (Log-Count $main 'launch watch: nothing seen') -gt $n0 }) { Pass 'private mode began during the wait: the window that came after was not reported' } else { Fail 'the watch never ended' }
+    Write-File (Join-Path $cfg 'friday.env') "FRIDAY_PRIVATE=1`n"     # private mode begins DURING the wait ...
+    Write-File $flipGate 'go'                                          # ... and only then may the window open
+    # The log line says the host DID see the window and the daemon kept quiet because of private mode
+    # (not that nothing came before the bound).
+    if (Wait-Until 40 { (Log-Count $main 'private mode began') -gt $n0 }) { Pass 'private mode began during the wait: the window that came after was seen by the host and not reported' } else { Fail 'the window was never seen, or was reported' }
     Remove-Item (Join-Path $cfg 'friday.env') -Force
-    if ((Shown-Count 'Seen Flip') -ge 1 -and (State-Field $main $flip 'effect') -eq 'dispatched') { Pass '(the window did open, and the answer stays dispatched)' } else { Fail "flip: shown $(Shown-Count 'Seen Flip'), effect=$(State-Field $main $flip 'effect')" }
+    if ((Shown-Count 'Seen Flip') -gt $s0 -and (State-Field $main $flip 'effect') -eq 'dispatched') { Pass '(the window did open, and the answer stays dispatched)' } else { Fail "flip: shown $(Shown-Count 'Seen Flip'), effect=$(State-Field $main $flip 'effect')" }
 
     Write-Host 'a cancel by id ends the wait and the host''s watch'
     $k0 = Log-Count $main 'ended by a cancel'

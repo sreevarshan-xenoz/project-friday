@@ -17,7 +17,14 @@ namespace WindowsHost.Start;
 [SupportedOSPlatform("windows")]
 public static class WatchWindow
 {
-    public const string Intent = "windows.watchwindow";
+    public const string Intent = HostRoute.WatchWindowIntent;
+
+    /// <summary>At most this many watch connections are open at once; one more is refused.</summary>
+    public const int MaxOpen = 4;
+    public static readonly WatchSlots Slots = new(MaxOpen);
+
+    /// <summary>Every write has this long to finish (a client that does not read cannot hold a task).</summary>
+    private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(5);
 
     public static async Task Serve(NamedPipeServerStream pipe, BridgeFrame frame)
     {
@@ -41,21 +48,25 @@ public static class WatchWindow
             }
             else
             {
-                // The client sends nothing more: a read that returns is its end of the pipe closing.
-                var gone = pipe.ReadAsync(new byte[1]).AsTask();
+                // The client sends nothing more: a read that returns 0 is its end of the pipe closing
+                // (a stray byte is ignored). The read is cancelled once the watch is done.
+                using var stop = new CancellationTokenSource();
+                var gone = Gone(pipe, stop.Token);
                 var first = await Task.WhenAny(watch.Done, gone);
                 if (first == gone)
                 {
                     watch.Cancel();
                     return;
                 }
+                stop.Cancel();
                 var seen = await watch.Done;
                 response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { seen, ms = seen ? watch.SeenAtMs : 0, watching = true }) };
             }
             var bytes = FrameCodec.Encode(FrameCodec.Respond(frame, response));
-            await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length));
-            await pipe.WriteAsync(bytes);
-            await pipe.FlushAsync();
+            // No flush: it would wait for the client to read, with no limit.
+            using var limit = new CancellationTokenSource(WriteLimit);
+            await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), limit.Token);
+            await pipe.WriteAsync(bytes, limit.Token);
         }
         catch (Exception ex)
         {
@@ -65,6 +76,19 @@ public static class WatchWindow
         {
             try { if (pipe.IsConnected) pipe.Disconnect(); } catch { }
             pipe.Dispose();
+            Slots.Exit();
         }
+    }
+
+    private static async Task<bool> Gone(NamedPipeServerStream pipe, CancellationToken token)
+    {
+        var one = new byte[1];
+        try
+        {
+            while (await pipe.ReadAsync(one, token) > 0) { }
+            return true;
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (IOException) { return true; }
     }
 }

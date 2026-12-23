@@ -78,9 +78,21 @@ public static class Program
             // pipe's ACL), and a pipe of that name another user made is refused.
             // More than one instance: `watchwindow` waits on its own connection (handed over below)
             // while this loop goes on serving every other request one at a time.
-            var pipe = new NamedPipeServerStream(
-                pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            NamedPipeServerStream pipe;
+            try
+            {
+                pipe = new NamedPipeServerStream(
+                    pipeName, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            }
+            catch (Exception ex)
+            {
+                // Making the next instance can fail (no free instance, a pipe of that name another user
+                // made): that never ends the host. It tries again shortly (an error path, not a poll).
+                Console.Error.WriteLine($"[windows-host] pipe error: {ex.GetType().Name}");
+                Thread.Sleep(250);
+                continue;
+            }
             var handedOver = false;
             try
             {
@@ -122,10 +134,17 @@ public static class Program
                 var frame = FrameCodec.Decode(json.AsSpan(0, len).ToArray());
 
                 var validation = Validator.Validate(frame);
-                if (validation == null && frame.Message.Action == WatchWindow.Intent && OperatingSystem.IsWindows())
+                // The ONLY connection that leaves this loop (every other verb is served below, on this
+                // thread, one at a time: that is what keeps desktop calls from overlapping): the window
+                // watch's wait, up to WatchWindow.MaxOpen at once; one more is refused with a plain answer.
+                if (validation == null && HostRoute.HandsOver(frame.Message.Action) && OperatingSystem.IsWindows())
                 {
-                    _ = Task.Run(() => WatchWindow.Serve(pipe, frame));
-                    return true;
+                    if (WatchWindow.Slots.TryEnter())
+                    {
+                        _ = Task.Run(() => WatchWindow.Serve(pipe, frame));
+                        return true;
+                    }
+                    validation = "Busy";
                 }
                 BridgeResponse response = validation != null
                     ? new BridgeResponse { Ok = false, Error = validation }
@@ -150,6 +169,9 @@ public static class Program
             ArrayPool<byte>.Shared.Return(lenBytes);
         }
     }
+
+    /// <summary>The loop's own instance, up to WatchWindow.MaxOpen handed over, and some room.</summary>
+    private const int MaxInstances = WatchWindow.MaxOpen + 4;
 
     /// <summary>The largest request frame (a manifest or a screenshot answer is far smaller).</summary>
     private const int MaxFrame = 16 * 1024 * 1024;

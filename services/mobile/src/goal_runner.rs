@@ -4853,7 +4853,9 @@ impl GoalRunner {
                 requests.lock().place(&id, Some(generation)),
                 crate::request_table::Place::Finished(o) if o == "completed"
             );
-            let Some(after) = seen.filter(|_| still_its && !hushed(&state_dir)) else {
+            let Some(after) = seen
+                .filter(|_| still_its && !hushed(&state_dir) && crate::evidence_labels::enabled())
+            else {
                 crate::timings::observed(&id, None);
                 tracing::info!("launch watch: nothing seen, the answer stays dispatched");
                 return;
