@@ -201,10 +201,10 @@ struct OpenStep {
 /// The window watch of one exact open (I7): `allowed` while its launch is being sent, then the
 /// window classes of the entry as it was read again for that launch, then the watch subscribed
 /// right before the call that starts the app is made.
-#[cfg(unix)]
 #[derive(Default)]
 struct WatchSlot {
     allowed: bool,
+    #[cfg(unix)]
     classes: Vec<String>,
     watch: Option<crate::launch_seen::Watch>,
 }
@@ -212,10 +212,8 @@ struct WatchSlot {
 /// Scopes [`WatchSlot`] to one exact open's launch: whichever way the launch ends (done, a
 /// cancel, a refusal, a failure), dropping this clears the slot, which closes a watch nobody
 /// took, and no later launch finds it `allowed`.
-#[cfg(unix)]
 struct SlotScope<'a>(&'a Mutex<WatchSlot>);
 
-#[cfg(unix)]
 impl<'a> SlotScope<'a> {
     fn begin(slot: &'a Mutex<WatchSlot>) -> Self {
         *slot.lock().unwrap() = WatchSlot {
@@ -226,7 +224,6 @@ impl<'a> SlotScope<'a> {
     }
 }
 
-#[cfg(unix)]
 impl Drop for SlotScope<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap() = WatchSlot::default();
@@ -269,10 +266,8 @@ pub struct DesktopControlTool {
     /// order (K7): a failure after the first is `partial`, never tried again.
     sent: Mutex<Vec<String>>,
     /// The windows an exact open is watched for after its request ended (I7).
-    #[cfg(unix)]
     watches: crate::launch_seen::Watches,
     /// What an exact open hands from its launch to its watch (I7), within one run.
-    #[cfg(unix)]
     watch_slot: Mutex<WatchSlot>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
@@ -494,9 +489,7 @@ impl DesktopControlTool {
             dispatch: None,
             ticket: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
-            #[cfg(unix)]
             watches: Default::default(),
-            #[cfg(unix)]
             watch_slot: Mutex::default(),
             #[cfg(test)]
             features_dir: None,
@@ -527,7 +520,6 @@ impl DesktopControlTool {
     }
 
     /// Where an exact open leaves its window watch for the runner (I7).
-    #[cfg(unix)]
     pub(crate) fn with_watches(mut self, watches: crate::launch_seen::Watches) -> Self {
         self.watches = watches;
         self
@@ -558,6 +550,37 @@ impl DesktopControlTool {
         #[cfg(not(test))]
         let watch = crate::launch_seen::Watch::begin(classes).await;
         self.watch_slot.lock().unwrap().watch = watch;
+    }
+
+    /// The exact open on Windows (I13): adds the watch id (the request's own) and the bound to the
+    /// `start_open` request, so the host subscribes and takes its baseline before it starts the
+    /// program. Nothing in private mode, with `evidence-labels` off, or outside a request.
+    fn host_watch(&self, req: &mut ActionRequest) -> Option<String> {
+        {
+            let mut slot = self.watch_slot.lock().unwrap();
+            if !slot.allowed {
+                return None;
+            }
+            slot.allowed = false;
+        }
+        if !crate::evidence_labels::enabled() || self.private_now() {
+            return None;
+        }
+        let id = self
+            .ticket
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .request()
+            .0
+            .to_string();
+        let o = req.parameters.as_object_mut()?;
+        o.insert("watch".into(), json!(id));
+        o.insert(
+            "bound_ms".into(),
+            json!(crate::launch_seen::bound().as_millis() as u64),
+        );
+        Some(id)
     }
 
     /// The final dispatch check every adapter call passes right before it is sent (K6).
@@ -1277,9 +1300,15 @@ impl ActionAdapter for Guarded<'_> {
         self.tool.adapter.actions()
     }
 
-    async fn execute(&self, req: ActionRequest) -> friday_actions::ActionResult {
+    async fn execute(&self, mut req: ActionRequest) -> friday_actions::ActionResult {
         let adapter = self.tool.adapter.clone();
         let verb = req.action.clone();
+        // The exact open on Windows asks the host to watch for the program's window from before
+        // it starts it (I13); the host's answer says whether it did.
+        let watch = (verb == "start_open")
+            .then(|| self.tool.host_watch(&mut req))
+            .flatten();
+        let host = adapter.clone();
         match self
             .tool
             .dispatch(&verb, !reads_only(&verb), async move {
@@ -1287,7 +1316,16 @@ impl ActionAdapter for Guarded<'_> {
             })
             .await
         {
-            Ok(res) => res,
+            Ok(res) => {
+                if let (Some(id), true) = (
+                    watch,
+                    res.success && res.output.get("watching") == Some(&json!(true)),
+                ) {
+                    self.tool.watch_slot.lock().unwrap().watch =
+                        Some(crate::launch_seen::Watch::host(id, host));
+                }
+                res
+            }
             Err(stop) => friday_actions::ActionResult::error(stop.sentence()),
         }
     }
@@ -1908,7 +1946,7 @@ impl DesktopControlTool {
                 continue;
             };
             // The host's two Start menu verbs are the daemon's own: a model never calls them.
-            if matches!(verb, "start_apps" | "start_open") {
+            if matches!(verb, "start_apps" | "start_open" | "watch_window") {
                 log.push_str(&format!("{n}. {verb} -> not a step you can take\n"));
                 continue;
             }
@@ -2199,7 +2237,6 @@ impl DesktopControlTool {
             }
             // An exact open's launch may be watched (I7): `find_launch` hands the entry's
             // class over and the dispatch subscribes right before the call goes out.
-            #[cfg(unix)]
             let _scope = (open_run.is_some() && verb == "launch")
                 .then(|| SlotScope::begin(&self.watch_slot));
             let (ok, out) = self.run_verb(verb, params.clone()).await;
@@ -2213,7 +2250,6 @@ impl DesktopControlTool {
             }
             self.record(verb, &params, ok, &goal);
             // The runner starts the watch once this request has ended (its answer is not held).
-            #[cfg(unix)]
             {
                 let watch = self.watch_slot.lock().unwrap().watch.take();
                 if let (true, Some(watch), Some(ticket)) =
@@ -5915,6 +5951,10 @@ mod tests {
                 "start_open" if self.refuse_open => friday_actions::ActionResult::error(
                     "that Start menu entry is no longer what was listed",
                 ),
+                // A host that takes the watch says so; an old one never does (I13).
+                "start_open" => friday_actions::ActionResult::success(
+                    json!({"started": "x", "watching": req.parameters.get("watch").is_some() && !self.old_host}),
+                ),
                 _ => friday_actions::ActionResult::success(json!({"ok": true})),
             }
         }
@@ -6011,6 +6051,129 @@ mod tests {
             assert!(r.output.starts_with("Done: Model."), "{ask}: {}", r.output);
             assert!(sent(&desk, "start_open").is_empty(), "{ask}");
         }
+    }
+
+    /// The exact open as the dispatch makes it on Windows, with a request's ticket.
+    async fn windows_open_request(
+        t: &DesktopControlTool,
+        allowed: bool,
+    ) -> friday_actions::ActionResult {
+        *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-7", 3));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed,
+            ..WatchSlot::default()
+        };
+        let guarded = Guarded { tool: t };
+        let body =
+            json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+        ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body)).await
+    }
+
+    /// I13: the exact open asks the host to watch under the request's own id, with the bound,
+    /// and keeps a watch for the runner only when the host says it took one.
+    #[tokio::test]
+    async fn a_windows_open_asks_the_host_to_watch_and_keeps_the_watch_it_took() {
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let res = windows_open_request(&t, true).await;
+        assert!(res.success, "{:?}", res.error);
+        let calls = desk.calls.lock().unwrap().clone();
+        let open = calls.iter().find(|c| c.0 == "start_open").unwrap();
+        assert_eq!(open.1["watch"], "req-7");
+        assert_eq!(
+            open.1["bound_ms"],
+            json!(crate::launch_seen::bound().as_millis() as u64)
+        );
+        assert!(
+            t.watch_slot.lock().unwrap().watch.is_some(),
+            "the watch is kept for the runner"
+        );
+        assert!(
+            !t.watch_slot.lock().unwrap().allowed,
+            "one watch per launch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_open_that_may_not_be_watched_carries_no_watch() {
+        // Not an exact open's launch (the slot is not allowed): nothing is asked of the host.
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let res = windows_open_request(&t, false).await;
+        assert!(res.success);
+        let calls = desk.calls.lock().unwrap().clone();
+        let open = calls.iter().find(|c| c.0 == "start_open").unwrap();
+        assert!(open.1.get("watch").is_none() && open.1.get("bound_ms").is_none());
+        assert!(t.watch_slot.lock().unwrap().watch.is_none());
+        // No request (a tool built outside the runner): the same.
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            ..WatchSlot::default()
+        };
+        let guarded = Guarded { tool: &t };
+        let body =
+            json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+        let _ = ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body))
+            .await;
+        let calls = desk.calls.lock().unwrap().clone();
+        assert!(calls
+            .iter()
+            .find(|c| c.0 == "start_open")
+            .unwrap()
+            .1
+            .get("watch")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_old_host_that_does_not_say_it_watches_leaves_no_watch() {
+        let (t, _desk) = windows_tool_with(
+            host_list(&["Notepad"]),
+            Script::new(&[]),
+            json!([]),
+            true,
+            false,
+        );
+        let res = windows_open_request(&t, true).await;
+        assert!(res.success, "{:?}", res.error);
+        assert!(
+            t.watch_slot.lock().unwrap().watch.is_none(),
+            "nothing will wait for a host that is not watching"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_windows_open_leaves_no_watch() {
+        let (t, _desk) = windows_tool_with(
+            host_list(&["Notepad"]),
+            Script::new(&[]),
+            json!([]),
+            false,
+            true,
+        );
+        let res = windows_open_request(&t, true).await;
+        assert!(!res.success);
+        assert!(t.watch_slot.lock().unwrap().watch.is_none());
+    }
+
+    /// A model can call neither the open's verbs nor the watch's wait.
+    #[tokio::test]
+    async fn a_model_cannot_call_the_watch_verb() {
+        let (t, desk) = windows_tool(
+            host_list(&["Notepad"]),
+            Script::new(&[
+                r#"{"action":"watch_window","params":{"id":"x"}}"#,
+                r#"{"done":"No."}"#,
+            ]),
+            json!([]),
+        );
+        let r = run(&t, "do something odd").await;
+        assert!(r.output.starts_with("Done: No."), "{}", r.output);
+        assert!(desk
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.0 != "watch_window"));
     }
 
     #[tokio::test]

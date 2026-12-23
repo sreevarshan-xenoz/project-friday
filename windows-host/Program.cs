@@ -76,13 +76,16 @@ public static class Program
         {
             // CurrentUserOnly: only this person's processes can connect (the
             // pipe's ACL), and a pipe of that name another user made is refused.
-            using var pipe = new NamedPipeServerStream(
-                pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            // More than one instance: `watchwindow` waits on its own connection (handed over below)
+            // while this loop goes on serving every other request one at a time.
+            var pipe = new NamedPipeServerStream(
+                pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var handedOver = false;
             try
             {
                 pipe.WaitForConnection();
-                HandleClient(pipe, dispatcher, manifest, registry);
+                handedOver = HandleClient(pipe, dispatcher, manifest, registry);
             }
             catch (Exception ex)
             {
@@ -91,13 +94,18 @@ public static class Program
             }
             finally
             {
-                if (pipe.IsConnected)
-                    pipe.Disconnect();
+                if (!handedOver)
+                {
+                    if (pipe.IsConnected)
+                        pipe.Disconnect();
+                    pipe.Dispose();
+                }
             }
         }
     }
 
-    private static void HandleClient(NamedPipeServerStream pipe, Dispatcher dispatcher, JsonElement manifest, WindowRegistry registry)
+    /// <summary>Serves one request; true when the connection was handed to a task that owns it now.</summary>
+    private static bool HandleClient(NamedPipeServerStream pipe, Dispatcher dispatcher, JsonElement manifest, WindowRegistry registry)
     {
         // 4-byte little-endian length prefix + UTF-8 JSON (matches Rust wire format).
         var lenBytes = ArrayPool<byte>.Shared.Rent(4);
@@ -114,6 +122,11 @@ public static class Program
                 var frame = FrameCodec.Decode(json.AsSpan(0, len).ToArray());
 
                 var validation = Validator.Validate(frame);
+                if (validation == null && frame.Message.Action == WatchWindow.Intent && OperatingSystem.IsWindows())
+                {
+                    _ = Task.Run(() => WatchWindow.Serve(pipe, frame));
+                    return true;
+                }
                 BridgeResponse response = validation != null
                     ? new BridgeResponse { Ok = false, Error = validation }
                     : frame.Message.Action == "windows.manifest"
@@ -125,6 +138,7 @@ public static class Program
                 pipe.Write(BitConverter.GetBytes(outBytes.Length), 0, 4);
                 pipe.Write(outBytes, 0, outBytes.Length);
                 pipe.Flush();
+                return false;
             }
             finally
             {

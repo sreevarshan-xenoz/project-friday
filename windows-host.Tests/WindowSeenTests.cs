@@ -1,0 +1,122 @@
+using WindowsHost.Win32;
+using Xunit;
+
+namespace WindowsHost.Tests;
+
+/// <summary>Which window events count as "a new window of the program that was started"
+/// (docs/roadmap/friday-live.md, I13), on recorded events: no Windows call.</summary>
+public class WindowSeenTests
+{
+    private const string App = @"C:\Program Files\App\app.exe";
+
+    private static WindowFacts W(long h = 10, int pid = 100, string? path = App, bool visible = true, bool top = true, bool owned = false,
+        bool cloaked = false, bool tool = false, bool noActivate = false, bool popup = false, bool caption = true, bool appWindow = false,
+        bool console = false, int w = 800, int ht = 600) =>
+        new(h, pid, path, visible, top, owned, cloaked, tool, noActivate, popup, caption, appWindow, console, w, ht);
+
+    private static SeenTracker Started(int pid = 100, params long[] baseline)
+    {
+        var t = new SeenTracker(App, baseline);
+        Assert.False(t.Started(pid));
+        return t;
+    }
+
+    [Fact] public void A_new_normal_window_of_the_started_process_counts() => Assert.True(Started().Offer(W()));
+
+    [Fact] public void A_window_that_was_there_before_the_start_does_not_count_even_when_it_is_raised_again() =>
+        Assert.False(Started(100, 10).Offer(W(h: 10)));
+
+    [Fact] public void A_new_window_of_another_process_of_the_same_program_counts() =>
+        Assert.True(Started(100, 10).Offer(W(h: 11, pid: 200)));
+
+    [Fact] public void The_same_program_is_compared_by_full_path_ignoring_case_and_separators() =>
+        Assert.True(Started().Offer(W(pid: 200, path: @"c:/program files/app/APP.EXE")));
+
+    [Theory]
+    [InlineData(@"C:\Program Files\Other\app.exe")]
+    [InlineData(@"C:\Program Files\App\other.exe")]
+    [InlineData(null)]
+    [InlineData("")]
+    public void A_window_of_another_program_or_an_unknown_one_does_not_count(string? path) =>
+        Assert.False(Started().Offer(W(pid: 200, path: path)));
+
+    [Fact] public void A_window_of_the_started_process_counts_even_when_its_path_cannot_be_read() =>
+        Assert.True(Started().Offer(W(path: null)));
+
+    [Fact] public void A_hidden_window_does_not_count_until_it_is_shown() => Assert.False(Started().Offer(W(visible: false)));
+    [Fact] public void An_owned_window_does_not_count() => Assert.False(Started().Offer(W(owned: true)));
+    [Fact] public void A_child_window_does_not_count() => Assert.False(Started().Offer(W(top: false)));
+    [Fact] public void A_cloaked_window_does_not_count() => Assert.False(Started().Offer(W(cloaked: true)));
+    [Fact] public void A_tool_window_such_as_a_tooltip_does_not_count() => Assert.False(Started().Offer(W(tool: true)));
+    [Fact] public void A_window_that_never_takes_focus_does_not_count() => Assert.False(Started().Offer(W(noActivate: true)));
+    [Fact] public void A_console_window_does_not_count() => Assert.False(Started().Offer(W(console: true)));
+
+    [Theory]
+    [InlineData(99, 600)]
+    [InlineData(800, 59)]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    public void A_window_that_is_not_of_normal_size_does_not_count(int w, int h) => Assert.False(Started().Offer(W(w: w, ht: h)));
+
+    [Fact] public void A_window_of_exactly_the_smallest_size_counts() =>
+        Assert.True(Started().Offer(W(w: WindowSeen.MinWidth, ht: WindowSeen.MinHeight)));
+
+    [Fact] public void A_captionless_popup_with_no_taskbar_button_is_taken_for_a_splash_and_does_not_count() =>
+        Assert.False(Started().Offer(W(popup: true, caption: false)));
+
+    [Fact] public void A_captionless_popup_with_a_taskbar_button_is_a_window() =>
+        Assert.True(Started().Offer(W(popup: true, caption: false, appWindow: true)));
+
+    [Fact] public void A_popup_with_a_caption_is_a_window() => Assert.True(Started().Offer(W(popup: true, caption: true)));
+
+    [Fact]
+    public void A_splash_then_the_real_window_says_seen_at_the_real_window()
+    {
+        var t = Started();
+        Assert.False(t.Offer(W(h: 1, popup: true, caption: false)));
+        Assert.False(t.Seen);
+        Assert.True(t.Offer(W(h: 2)));
+        Assert.True(t.Seen);
+    }
+
+    [Fact]
+    public void Only_the_first_window_is_the_answer()
+    {
+        var t = Started();
+        Assert.True(t.Offer(W(h: 1)));
+        Assert.False(t.Offer(W(h: 2)));
+    }
+
+    [Fact]
+    public void A_window_shown_before_the_process_id_is_known_is_judged_when_it_is()
+    {
+        var t = new SeenTracker(App, Array.Empty<long>());
+        Assert.False(t.Offer(W(h: 5, pid: 300, path: null)));
+        Assert.True(t.Started(300));
+        Assert.True(t.Seen);
+    }
+
+    [Fact]
+    public void A_window_before_the_process_id_that_turns_out_to_be_another_program_does_not_count()
+    {
+        var t = new SeenTracker(App, Array.Empty<long>());
+        Assert.False(t.Offer(W(h: 5, pid: 300, path: @"C:\Other\x.exe")));
+        Assert.False(t.Started(100));
+        Assert.False(t.Seen);
+    }
+
+    [Fact]
+    public void A_baseline_window_before_the_process_id_is_never_kept()
+    {
+        var t = new SeenTracker(App, [5L]);
+        Assert.False(t.Offer(W(h: 5)));
+        Assert.False(t.Started(100));
+    }
+
+    [Fact]
+    public void No_event_at_all_is_not_seen()
+    {
+        var t = Started();
+        Assert.False(t.Seen);
+    }
+}

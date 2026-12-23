@@ -59,6 +59,16 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// A ticket for a test that has no gate.
+    #[cfg(test)]
+    pub(crate) fn for_test(id: &str, generation: u64) -> Self {
+        Ticket {
+            id: id.to_string(),
+            generation,
+            private: false,
+        }
+    }
+
     /// The request this ticket is for, and the generation it was admitted under.
     pub fn request(&self) -> (&str, u64) {
         (&self.id, self.generation)
