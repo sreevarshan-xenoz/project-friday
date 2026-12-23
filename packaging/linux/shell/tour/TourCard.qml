@@ -138,14 +138,14 @@ PanelWindow {
           visible: Tour.last && Tour.freeModels
           icon: Icons.settings
           text: "Connect an account"
-          onClicked: Quickshell.execDetached(["foot", "-T", "FRIDAY · connect an account", "bash", "-c",
+          onClicked: Launch.run(["foot", "-T", "FRIDAY · connect an account", "bash", "-c",
             "friday connect; echo; read -rsn1 -p 'Press any key to close.'"])
         }
         Chip {
           visible: Tour.current.action !== undefined
           icon: Icons.settings
           text: Tour.current.action ? Tour.current.action.label : ""
-          onClicked: Quickshell.execDetached(["foot", "-T", "FRIDAY · " + Tour.current.action.label, "bash", "-c",
+          onClicked: Launch.run(["foot", "-T", "FRIDAY · " + Tour.current.action.label, "bash", "-c",
             Tour.current.action.command + "; echo; read -rsn1 -p 'Press any key to close.'"])
         }
         Item { Layout.fillWidth: true }

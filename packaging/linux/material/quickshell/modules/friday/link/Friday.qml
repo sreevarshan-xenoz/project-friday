@@ -121,13 +121,13 @@ Singleton {
 
   function ask(question) {
     const q = String(question || "").trim();
-    Quickshell.execDetached(q ? ["friday", "ask", q] : ["friday", "ask"]);
+    Launch.run(q ? ["friday", "ask", q] : ["friday", "ask"]);
   }
-  function askSelection() { Quickshell.execDetached(["friday", "ask", "--selection"]); }
-  function askScreen() { Quickshell.execDetached(["friday", "ask", "--screen"]); }
-  function cancel() { Quickshell.execDetached(["friday", "cancel"]); }
-  function startDaemon() { Quickshell.execDetached(["systemctl", "--user", "restart", "friday-linux-daemon"]); }
-  function doctor() { Quickshell.execDetached(["foot", "-H", "-T", "FRIDAY doctor", "friday", "doctor"]); }
-  function answers() { Quickshell.execDetached(["foot", "-H", "-T", "FRIDAY answers", "friday", "answers"]); }
-  function copy(text) { Quickshell.execDetached(["wl-copy", "--", String(text)]); }
+  function askSelection() { Launch.run(["friday", "ask", "--selection"]); }
+  function askScreen() { Launch.run(["friday", "ask", "--screen"]); }
+  function cancel() { Launch.run(["friday", "cancel"]); }
+  function startDaemon() { Launch.run(["systemctl", "--user", "restart", "friday-linux-daemon"]); }
+  function doctor() { Launch.run(["foot", "-H", "-T", "FRIDAY doctor", "friday", "doctor"]); }
+  function answers() { Launch.run(["foot", "-H", "-T", "FRIDAY answers", "friday", "answers"]); }
+  function copy(text) { Launch.run(["wl-copy", "--", String(text)]); }
 }

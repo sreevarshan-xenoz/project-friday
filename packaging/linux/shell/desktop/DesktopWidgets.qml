@@ -146,7 +146,7 @@ PanelWindow {
             clip: true
             onAccepted: {
               const q = text.trim();
-              if (q) Quickshell.execDetached(["friday", "ask", q]);
+              if (q) Launch.run(["friday", "ask", q]);
               text = "";
               focus = false;
             }

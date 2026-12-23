@@ -274,7 +274,7 @@ PanelWindow {
           // The answer reads a step larger than the question above it.
           font.pixelSize: Theme.fontM + 2
           lineHeight: 1.2
-          onLinkActivated: function(link) { Qt.openUrlExternally(link); }
+          onLinkActivated: function(link) { Launch.run(["xdg-open", link]); }
         }
       }
 

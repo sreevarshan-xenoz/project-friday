@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.common
 import qs.components
+import qs.link
 
 ColumnLayout {
   id: page
@@ -48,8 +49,8 @@ ColumnLayout {
       text: small.running ? "Downloading…" : "Kokoro, more expressive (150 MB)"
       onClicked: small.run()
     }
-    Chip { text: "Hear it"; onClicked: Quickshell.execDetached(["friday", "say", "Hi, I'm FRIDAY. This is how I sound."]) }
-    Chip { text: "Stop"; onClicked: Quickshell.execDetached(["friday", "say", "--stop"]) }
+    Chip { text: "Hear it"; onClicked: Launch.run(["friday", "say", "Hi, I'm FRIDAY. This is how I sound."]) }
+    Chip { text: "Stop"; onClicked: Launch.run(["friday", "say", "--stop"]) }
   }
   Output { text: setup.output + small.output }
 
@@ -73,8 +74,8 @@ ColumnLayout {
         required property var modelData
         text: modelData.name
         onClicked: {
-          Quickshell.execDetached(["friday", "voice", "speak", "voice", String(modelData.n)]);
-          Quickshell.execDetached(["friday", "say", "Hi, I'm FRIDAY. This is how I sound."]);
+          Launch.run(["friday", "voice", "speak", "voice", String(modelData.n)]);
+          Launch.run(["friday", "say", "Hi, I'm FRIDAY. This is how I sound."]);
         }
       }
     }

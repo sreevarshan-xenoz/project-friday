@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.link
 
 // FRIDAY's standing tasks, from the file the daemon keeps
 // (~/.local/state/friday/standing.json). Changes go through `friday tasks`,
@@ -50,8 +51,8 @@ Singleton {
     }
   }
 
-  function setPaused(id, paused) { Quickshell.execDetached(["friday", "tasks", paused ? "pause" : "resume", id]); }
-  function remove(id) { Quickshell.execDetached(["friday", "tasks", "delete", id]); }
+  function setPaused(id, paused) { Launch.run(["friday", "tasks", paused ? "pause" : "resume", id]); }
+  function remove(id) { Launch.run(["friday", "tasks", "delete", id]); }
 
   // For checks and scripts: how many tasks, and the first one's text.
   IpcHandler {

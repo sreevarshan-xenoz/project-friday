@@ -4,6 +4,7 @@ import Quickshell
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Lock, sleep, log out, restart, power off. Arrow keys move, Enter picks.
 // Lock runs FRIDAY's lock screen directly (it doesn't depend on the idle
@@ -45,7 +46,7 @@ FocusScope {
       return;
     }
     root.done();
-    Quickshell.execDetached(actions[i].cmd);
+    Launch.run(actions[i].cmd);
   }
 
   ColumnLayout {

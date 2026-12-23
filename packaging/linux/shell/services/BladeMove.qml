@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.common
+import qs.link
 
 // Shift+click a blade of the aperture ring: send the window in front to that
 // workspace and stay here; Ctrl+Shift+click: send it and go with it. A real
@@ -29,7 +30,7 @@ Singleton {
   function run(id, follow, onHyprland, hasWindow) {
     const c = root.command(id, follow, onHyprland, hasWindow);
     if (c.length)
-      Quickshell.execDetached(c);
+      Launch.run(c);
     return c.length > 0;
   }
 

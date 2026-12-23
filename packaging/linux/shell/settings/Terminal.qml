@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import qs.link
 
 // Opens a terminal running `friday <args>`: for the commands that need a person
 // at a terminal by design (they refuse to run from a page). Each argument goes
@@ -9,7 +10,7 @@ Item {
   visible: false
 
   function run(title, args) {
-    Quickshell.execDetached(["foot", "-T", "FRIDAY · " + title, "bash", "-c",
+    Launch.run(["foot", "-T", "FRIDAY · " + title, "bash", "-c",
       "friday \"$@\"; echo; read -rsn1 -p 'Press any key to close.'", "friday"].concat(args));
   }
 }

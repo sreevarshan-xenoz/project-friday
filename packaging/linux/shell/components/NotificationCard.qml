@@ -126,7 +126,7 @@ Rectangle {
           color: Theme.subtext
           font.pixelSize: Theme.fontS + 1
           linkColor: Theme.signal
-          onLinkActivated: link => Qt.openUrlExternally(link)
+          onLinkActivated: link => Launch.run(["xdg-open", link])
         }
       }
       RoundImage {

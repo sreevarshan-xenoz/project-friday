@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.common
+import qs.link
 
 // The coding-agent runs going or waiting now (switch: look-in), for the card
 // in FRIDAY's drawer: who, what they were asked, their state, the step
@@ -19,7 +20,7 @@ Singleton {
   readonly property var shown: on ? runs : []
 
   function answer(id, allow) {
-    Quickshell.execDetached(["friday", "agents", allow ? "allow" : "deny", id]);
+    Launch.run(["friday", "agents", allow ? "allow" : "deny", id]);
   }
 
   function filesText(files) {

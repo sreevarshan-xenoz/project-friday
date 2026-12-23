@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.common
+import qs.link
 
 // FRIDAY's Neon sound set in FRIDAY Shell (friday sounds neon; switch:
 // shell-sounds): a soft tone for a new notification (not FRIDAY's own: its
@@ -18,7 +19,7 @@ Singleton {
 
   function play(name) {
     if (root.on)
-      Quickshell.execDetached(["pw-play", "--volume", "0.5", root.dir + "/" + name + ".oga"]);
+      Launch.run(["pw-play", "--volume", "0.5", root.dir + "/" + name + ".oga"]);
   }
 
   // The flag `friday sounds` writes: missing = off, "neon" = this set.

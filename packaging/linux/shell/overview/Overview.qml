@@ -7,6 +7,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The workspace overview (Super+Tab, `friday shell overview`): every
 // workspace on this screen as a card with live pictures of its windows where
@@ -48,10 +49,10 @@ PanelWindow {
   Timer {
     id: after
     interval: 120
-    onTriggered: if (ov.pending) { Quickshell.execDetached(["hyprctl", "dispatch", ov.pending]); ov.pending = ""; }
+    onTriggered: if (ov.pending) { Launch.run(["hyprctl", "dispatch", ov.pending]); ov.pending = ""; }
   }
   function moveWindow(address, id) {
-    Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.window.move({ workspace = \"" + id + "\", window = \"address:0x" + address + "\" })"]);
+    Launch.run(["hyprctl", "dispatch", "hl.dsp.window.move({ workspace = \"" + id + "\", window = \"address:0x" + address + "\" })"]);
     Qt.callLater(() => { ov.picked = id; Hyprland.refreshToplevels(); });
   }
 

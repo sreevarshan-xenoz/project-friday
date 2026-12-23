@@ -48,7 +48,7 @@ Rectangle {
       MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: { menu.open = false; Quickshell.execDetached(["friday", "private", "off"]); }
+        onClicked: { menu.open = false; Launch.run(["friday", "private", "off"]); }
       }
     }
     Text {
@@ -61,7 +61,7 @@ Rectangle {
       MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: { menu.open = false; Quickshell.execDetached(["friday", "panic"]); }
+        onClicked: { menu.open = false; Launch.run(["friday", "panic"]); }
       }
     }
   }
