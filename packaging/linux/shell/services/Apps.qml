@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.common
+import qs.link
 
 // The apps the dock and the taskbar show: the pinned ones ("dockApps",
 // desktop entry ids, in their order), then the running ones not pinned.
@@ -37,7 +38,7 @@ Singleton {
       const i = wins.findIndex(w => w.activated);
       wins[(i + 1) % wins.length].activate();
     } else if (item.entry) {
-      item.entry.execute();
+      Launch.entry(item.entry);
     }
   }
 

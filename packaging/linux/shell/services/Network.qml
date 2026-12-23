@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.common
+import qs.link
 
 // Connection summary from NetworkManager's nmcli, polled. Without nmcli (or
 // NetworkManager) `ready` stays false and the bar shows nothing for it.
@@ -29,11 +30,11 @@ Singleton {
   function refresh() { if (!poll.running) poll.running = true; }
 
   function setWifi(on) {
-    Quickshell.execDetached(["nmcli", "radio", "wifi", on ? "on" : "off"]);
+    Launch.run(["nmcli", "radio", "wifi", on ? "on" : "off"]);
     root.wifiEnabled = on;
     delayed.restart();
   }
-  function settings() { Quickshell.execDetached(["foot", "-T", "Network", "nmtui"]); }
+  function settings() { Launch.run(["foot", "-T", "Network", "nmtui"]); }
 
   Timer { id: delayed; interval: 1500; onTriggered: root.refresh() }
   Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }

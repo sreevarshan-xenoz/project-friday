@@ -628,7 +628,7 @@ FocusScope {
 
   function skipFirstHour() {
     root.firstHourDone = true;
-    Quickshell.execDetached(["friday", "first-hour", "done"]);
+    Launch.run(["friday", "first-hour", "done"]);
   }
 
   // @file for a path, in quotes when it has spaces.

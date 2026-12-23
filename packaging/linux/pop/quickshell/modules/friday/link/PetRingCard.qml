@@ -80,11 +80,11 @@ Rectangle {
   function close() { ring.ringOpen = false; }
   function ringRun(id) {
     ring.ringOpen = false;
-    if (id === "screen") Quickshell.execDetached(["friday", "ask", "--screen", "What is on my screen, in short?"]);
-    else if (id === "selection") Quickshell.execDetached(["friday", "ask", "--selection", "Summarise this in a few sentences."]);
-    else if (id === "mute") Quickshell.execDetached(["friday", "mute", "pet", "--for", "1h"]);
-    else if (id === "private") Quickshell.execDetached(["friday", "private", Friday.privateMode ? "off" : "on"]);
-    else if (id === "panic") Quickshell.execDetached(["friday", "panic"]);
+    if (id === "screen") Launch.run(["friday", "ask", "--screen", "What is on my screen, in short?"]);
+    else if (id === "selection") Launch.run(["friday", "ask", "--selection", "Summarise this in a few sentences."]);
+    else if (id === "mute") Launch.run(["friday", "mute", "pet", "--for", "1h"]);
+    else if (id === "private") Launch.run(["friday", "private", Friday.privateMode ? "off" : "on"]);
+    else if (id === "panic") Launch.run(["friday", "panic"]);
     else if (id === "poke") ring.poked();
   }
 

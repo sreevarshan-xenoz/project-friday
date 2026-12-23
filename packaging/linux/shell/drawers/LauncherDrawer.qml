@@ -91,9 +91,9 @@ FocusScope {
   function activate(i) {
     if (i < results.length) {
       const r = results[i];
-      if (r.kind === "app") r.entry.execute();
-      else if (r.kind === "cmd") Quickshell.execDetached(r.run);
-      else Quickshell.execDetached(["xdg-open", r.path]);
+      if (r.kind === "app") Launch.entry(r.entry);
+      else if (r.kind === "cmd") Launch.run(r.run);
+      else Launch.run(["xdg-open", r.path]);
     } else if (query !== "") {
       Friday.ask(input.text.trim());
     }

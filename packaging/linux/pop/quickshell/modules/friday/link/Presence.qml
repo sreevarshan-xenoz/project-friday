@@ -61,7 +61,7 @@ Singleton {
 
   function send() {
     if (!root.on) return;
-    Quickshell.execDetached(["friday-ctl", "presence", "set",
+    Launch.run(["friday-ctl", "presence", "set",
       "--app", root.app, "--away", root.away ? "1" : "0", "--mic", root.mic ? "1" : "0",
       "--holds", root.holds]);
   }

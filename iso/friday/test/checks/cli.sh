@@ -5628,7 +5628,8 @@ trap 'exit 0' TERM
 sleep 30 & wait
 STUB
 chmod +x "$S/quickshell"
-sh_env=(env FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY=wayland-test FRIDAY_SHELL_BACKOFF=0)
+mkdir -p "$SH/drm"
+sh_env=(env FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY=wayland-test FRIDAY_SHELL_BACKOFF=0 FRIDAY_DRM_DIR="$SH/drm")
 waitfor() { local i; for i in $(seq 50); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 started() { [[ "$(cat "$SH/count" 2>/dev/null)" == "$1" ]] && [[ -f "$SH/qs.pid" ]] && kill -0 "$(cat "$SH/qs.pid")" 2>/dev/null; }
 
@@ -5670,6 +5671,79 @@ contains "on real hardware the first start uses the graphics card" "$(cat "$LOG"
 contains "two crashes in a row switch to software" "$(cat "$LOG")" "qs-start 3 backend=software"
 contains "and it says so" "$(cat "$SH/err")" "drawing it in software"
 "${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"
+# A virtual machine whose only display adapters are known virtual ones (virtio-gpu
+# without 3D, QXL, Bochs, Hyper-V's) draws in software from the first start: Mesa
+# would draw OpenGL on the CPU anyway, at three times the memory. Anything that might
+# be a real card keeps the graphics way: no hypervisor, an adapter off the list, a
+# card that cannot be read, virtio-gpu with 3D (virgl), a firmware framebuffer.
+# (Each card also has connector folders, card0-HDMI-A-1, whose device/uevent has no
+# PCI_ID: they must not count. A virtio card's feature bits sit in device/virtio0/features,
+# one character per bit, bit 0 first; bit 0 is VIRGL.)
+drm() { rm -rf "$SH/drm"; mkdir -p "$SH/drm"; local i=0 spec; for spec in "$@"; do mkdir -p "$SH/drm/card$i/device/virtio0" "$SH/drm/card$i-Virtual-1/device"; printf '%s\n' "$spec" | tr ',' '\n' >"$SH/drm/card$i/device/uevent"; printf '01000000\n' >"$SH/drm/card$i/device/virtio0/features"; printf 'DEVTYPE=drm_minor\n' >"$SH/drm/card$i-Virtual-1/device/uevent"; i=$((i+1)); done; }
+shell_backend() { : >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"; "${sh_env[@]}" "$@" bash "$F" shell start >/dev/null 2>&1 & SUP=$!; waitfor "started 1" || echo "did-not-start"; grep -o 'backend=[a-z]*' "$LOG"; "${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"; }
+vm kvm
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050"
+contains "a virtual machine with only a virtio display adapter: software" "$(shell_backend)" "backend=software"
+contains "...unless FRIDAY_SHELL_RENDER=gpu" "$(shell_backend FRIDAY_SHELL_RENDER=gpu)" "backend=gpu"
+contains "...and a Qt backend the person set is left alone" "$(shell_backend QT_QUICK_BACKEND=opengl)" "backend=opengl"
+printf '11000000\n' >"$SH/drm/card0/device/virtio0/features"
+contains "virtio-gpu with 3D (virgl): graphics card" "$(shell_backend)" "backend=gpu"
+rm -f "$SH/drm/card0/device/virtio0/features"
+contains "virtio-gpu whose feature bits cannot be read: graphics card" "$(shell_backend)" "backend=gpu"
+drm "DRIVER=bochs-drm,PCI_ID=1234:1111"
+contains "only a Bochs display adapter: software" "$(shell_backend)" "backend=software"
+drm "DRIVER=qxl,PCI_ID=1B36:0100"
+contains "only a QXL display adapter: software" "$(shell_backend)" "backend=software"
+drm "DRIVER=hyperv_drm,PCI_ID=1414:5353"
+contains "only Hyper-V's display adapter: software" "$(shell_backend)" "backend=software"
+drm "DRIVER=nvidia,PCI_ID=1414:0001"
+contains "another Microsoft PCI id is not Hyper-V's display: graphics card" "$(shell_backend)" "backend=gpu"
+for fw in simple-framebuffer simpledrm vkms; do
+  drm "DRIVER=$fw"
+  contains "only $fw (also on real machines): graphics card" "$(shell_backend)" "backend=gpu"
+done
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050" "DRIVER=i915,PCI_ID=8086:46A6"
+contains "a real adapter beside the virtual one: graphics card" "$(shell_backend)" "backend=gpu"
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050"
+rm -f "$SH/drm/card0/device/uevent"
+contains "an adapter whose uevent cannot be read: graphics card" "$(shell_backend)" "backend=gpu"
+drm "DRIVER=amdgpu,PCI_ID=1002:73BF"
+contains "a real adapter: graphics card" "$(shell_backend)" "backend=gpu"
+drm
+contains "no adapter listed: graphics card" "$(shell_backend)" "backend=gpu"
+vm none
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050"
+contains "no hypervisor detected (a passed-through card?): graphics card" "$(shell_backend)" "backend=gpu"
+vm kvm
+# FRIDAY Material and Pop need OpenGL: the adapter rule leaves them alone.
+mkdir -p "$SH/cfg/friday" "$SH/mat" "$SH/pop"; touch "$SH/mat/shell.qml" "$SH/pop/shell.qml"
+printf '#!/bin/bash\nexit 0\n' >"$S/hyprlock"; chmod +x "$S/hyprlock"
+mkdir -p "$SH/share/material/matugen"; touch "$SH/share/material/matugen/friday.toml" "$SH/wallpaper.jpg"; printf '{"wallpaper": "%s"}\n' "$SH/wallpaper.jpg" >"$SH/cfg/friday/shell.json"
+for look in material pop; do
+  printf '%s' "$look" >"$SH/cfg/friday/look-desktop"
+  contains "FRIDAY ${look^} on a virtual adapter only: graphics card" "$(shell_backend XDG_CONFIG_HOME="$SH/cfg" FRIDAY_MATERIAL_DIR="$SH/mat" FRIDAY_POP_DIR="$SH/pop" FRIDAY_SHARE_DIR="$SH/share")" "backend=gpu"
+done
+rm -f "$SH/cfg/friday/look-desktop"
+# What the shell starts through `friday` does not get the shell's own backend.
+vm none; drm
+: >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"
+QT_QUICK_BACKEND=software FRIDAY_SHELL_OWN_BACKEND=1 "${sh_env[@]}" bash "$F" shell start >/dev/null 2>&1 & SUP=$!
+waitfor "started 1"
+contains "friday drops the shell's own Qt backend" "$(cat "$LOG")" "backend=gpu"
+"${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"
+# A restart decides again, with the FRIDAY_SHELL_RENDER of whoever asks.
+vm kvm; drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050"
+: >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"
+"${sh_env[@]}" bash "$F" shell start >/dev/null 2>&1 & SUP=$!
+waitfor "started 1"
+FRIDAY_SHELL_RENDER=gpu "${sh_env[@]}" bash "$F" shell restart
+waitfor "started 2"
+contains "restart with FRIDAY_SHELL_RENDER=gpu draws with the graphics card" "$(grep -o 'qs-start 2 backend=[a-z]*' "$LOG")" "backend=gpu"
+"${sh_env[@]}" bash "$F" shell restart
+waitfor "started 3"
+contains "a plain restart decides again: software" "$(grep -o 'qs-start 3 backend=[a-z]*' "$LOG")" "backend=software"
+"${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"
+rm -rf "$SH/drm"; mkdir -p "$SH/drm"
 rm -f "$S/systemd-detect-virt"
 
 : >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"

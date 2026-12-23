@@ -34,9 +34,9 @@ ColumnLayout {
   Flow {
     Layout.fillWidth: true
     spacing: 8
-    Chip { primary: true; text: "Ask FRIDAY something"; onClicked: Quickshell.execDetached(["friday", "ask"]) }
-    Chip { text: "How is my computer doing?"; onClicked: Quickshell.execDetached(["friday", "ask", "How is my computer doing?"]) }
-    Chip { text: "Show the tour"; onClicked: Quickshell.execDetached(["friday", "tour"]) }
+    Chip { primary: true; text: "Ask FRIDAY something"; onClicked: Launch.run(["friday", "ask"]) }
+    Chip { text: "How is my computer doing?"; onClicked: Launch.run(["friday", "ask", "How is my computer doing?"]) }
+    Chip { text: "Show the tour"; onClicked: Launch.run(["friday", "tour"]) }
     Chip { visible: Friday.mode === "offline" || Friday.mode === "stopped"; text: "Start FRIDAY"; onClicked: Friday.startDaemon() }
   }
 }

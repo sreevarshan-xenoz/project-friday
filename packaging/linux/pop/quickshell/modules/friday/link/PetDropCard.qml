@@ -102,7 +102,7 @@ Rectangle {
     const cmd = ["friday", "ask"].concat(what);
     if (verb !== "ask") cmd.push(q[verb]);
     card.unstage();
-    Quickshell.execDetached(cmd);
+    Launch.run(cmd);
   }
 
   // The preview hook (PetDropBus, IPC target petdrop): staged as if it had been dropped.

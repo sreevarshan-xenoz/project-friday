@@ -105,7 +105,7 @@ Singleton {
 
   function forgetMemory(index) {
     if (index >= 0 && index < root.memories.length) {
-      Quickshell.execDetached(["friday", "memory", "used", "forget", String(index + 1), root.memories[index]]);
+      Launch.run(["friday", "memory", "used", "forget", String(index + 1), root.memories[index]]);
       const copy = root.memories.slice();
       copy.splice(index, 1);
       root.memories = copy;
@@ -341,7 +341,7 @@ Singleton {
   function close() {
     root._keepOnDismiss = false;
     root.dismiss();
-    Quickshell.execDetached(["friday", "say", "--stop"]);
+    Launch.run(["friday", "say", "--stop"]);
   }
 
   // What the pill says to do when the key is let go.
@@ -363,7 +363,7 @@ Singleton {
     root.serial++;
   }
 
-  function copy() { Quickshell.execDetached(["wl-copy", "--", root.body]); }
+  function copy() { Launch.run(["wl-copy", "--", root.body]); }
 
   // The answer's code blocks (``` fences), at most three, each copied on its own.
   readonly property var codeBlocks: {
@@ -381,7 +381,7 @@ Singleton {
   }
   function copyCode(i) {
     if (i >= 0 && i < root.codeBlocks.length)
-      Quickshell.execDetached(["wl-copy", "--", root.codeBlocks[i]]);
+      Launch.run(["wl-copy", "--", root.codeBlocks[i]]);
   }
   // Types the answer into the window that had focus, replacing a selection
   // there; the short wait lets focus go back to it first. Line breaks become
@@ -389,11 +389,11 @@ Singleton {
   function typeIt() {
     const text = root.body.replace(/\s*\n\s*/g, " ").trim();
     root.dismiss();
-    Quickshell.execDetached(["sh", "-c", "sleep 0.35; exec wtype -- \"$1\"", "sh", text]);
+    Launch.run(["sh", "-c", "sleep 0.35; exec wtype -- \"$1\"", "sh", text]);
   }
   function followUp(question) {
     const q = String(question || "").trim();
-    if (q) Quickshell.execDetached(["friday", "ask", "--follow-up", q]);
+    if (q) Launch.run(["friday", "ask", "--follow-up", q]);
   }
   function askAgain() {
     root.prepareRetry();
@@ -401,7 +401,7 @@ Singleton {
     if (["--selection", "--screen", "--region"].indexOf(root.mode) !== -1)
       args.push(root.mode);
     args.push(root.goal);
-    Quickshell.execDetached(args);
+    Launch.run(args);
   }
   // Whether another model can be asked: a question about text (not a
   // screenshot or picked control), and never in private mode or for a
@@ -417,7 +417,7 @@ Singleton {
   // Ask the same question again with a fresh screenshot of the window.
   function lookAgain() {
     root.dismiss();
-    Quickshell.execDetached(["friday", "ask", "--screen", "--picture", root.goal]);
+    Launch.run(["friday", "ask", "--screen", "--picture", root.goal]);
   }
   // The same question again, answered with more care by a different model.
   function tryAnother() {
@@ -425,11 +425,11 @@ Singleton {
     const args = ["friday", "ask"];
     if (root.mode === "--selection") args.push("--selection");
     args.push("--another", root.served || "none/none", root.goal);
-    Quickshell.execDetached(args);
+    Launch.run(args);
   }
   // A repro of this answer, no question or answer text (friday wrong).
-  function markWrong() { Quickshell.execDetached(["friday", "wrong"]); }
-  function openFull() { Quickshell.execDetached(["foot", "-H", "-T", "FRIDAY · " + root.goal, "friday", "answers", "--last"]); }
+  function markWrong() { Launch.run(["friday", "wrong"]); }
+  function openFull() { Launch.run(["foot", "-H", "-T", "FRIDAY · " + root.goal, "friday", "answers", "--last"]); }
 
   IpcHandler {
     target: "answer"

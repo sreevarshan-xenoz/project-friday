@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The shelf (shell.json "shelf": true; Look > Shelf; off unless turned on):
 // a panel on the right edge that slides out when the pointer reaches it.
@@ -72,9 +73,9 @@ PanelWindow {
   }
   function use(item) {
     if (item.kind === "file")
-      Qt.openUrlExternally(shelf.fileUrl(item.value));
+      Launch.run(["xdg-open", String(shelf.fileUrl(item.value))]);
     else
-      Quickshell.execDetached(["wl-copy", "--", item.value]);
+      Launch.run(["wl-copy", "--", item.value]);
   }
   function short(item) {
     return item.kind === "file" ? item.value.split("/").pop() : item.value.replace(/\s+/g, " ").slice(0, 70);
