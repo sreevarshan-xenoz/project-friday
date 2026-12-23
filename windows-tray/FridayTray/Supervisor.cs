@@ -178,6 +178,13 @@ internal sealed class Supervised : IDisposable
         }
     }
 
+    /// <summary>Puts a child the tray started (not by this class) in the same kill-on-close job: it ends if the tray does.</summary>
+    public static void KillWithTray(Process p)
+    {
+        if (Job.Value != IntPtr.Zero)
+            Native.AssignProcessToJobObject(Job.Value, p.Handle);
+    }
+
     private static IntPtr CreateKillOnCloseJob()
     {
         var job = Native.CreateJobObjectW(IntPtr.Zero, null);

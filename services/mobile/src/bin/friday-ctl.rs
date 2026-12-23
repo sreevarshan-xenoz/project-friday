@@ -2025,7 +2025,30 @@ async fn main() -> std::process::ExitCode {
                 raw.iter().any(|a| a == "--record"),
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
-            Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
+            Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold(
+                raw.iter().any(|a| a == "--at-press"),
+            )),
+            Some("bus") => {
+                // What the hardware pass asks: what the default microphone says about itself,
+                // and whether FRIDAY would open it before the hold.
+                match friday_sensors::audio::capture_identity() {
+                    Some(id) => println!(
+                        "{} container={} form-factor={} {}",
+                        id.enumerator,
+                        id.container,
+                        id.form_factor.map_or("-".into(), |f| f.to_string()),
+                        if friday_sensors::audio::is_built_in(&id) {
+                            "built-in (opens at the press)"
+                        } else if friday_sensors::audio::bus_is_bluetooth(&id.enumerator) {
+                            "bluetooth (opens at the hold)"
+                        } else {
+                            "not clearly built in (opens at the hold)"
+                        }
+                    ),
+                    None => println!("unknown (opens at the hold)"),
+                }
+                std::process::ExitCode::SUCCESS
+            }
             Some("file") => match raw.get(2) {
                 Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(path)),
                 None => {

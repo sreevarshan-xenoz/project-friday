@@ -100,7 +100,7 @@ contains "the box closes on Esc, a click away and the corner button (CardWindow'
 contains "the pet's window still never takes focus (the box is its own window)" "$(cat "$WT/Fluent/PetWindow.cs")" 'Native.WS_EX_NOACTIVATE'
 # The listening is Win+Y's: one place starts `friday-ctl listen hold`, and both holds go through it.
 [[ "$(grep -c 'psi.ArgumentList.Add("hold")' "$WT/TrayContext.cs")" == 1 ]] && pass "friday-ctl listen hold starts in one place only (TalkAsync)" || fail "friday-ctl listen hold starts in more than one place"
-contains "Win+Y's hold goes through TalkAsync" "$(sed -n '/private async Task AskOrTalkAsync/,/^    }/p' "$WT/TrayContext.cs")" 'TalkAsync(YHeld,'
+contains "Win+Y's hold goes through TalkAsync" "$(sed -n '/private async Task AskOrTalkAsync/,/^    }/p' "$WT/TrayContext.cs")" 'TalkAsync(AskKeyHeld,'
 contains "the pet's hold goes through TalkAsync" "$(sed -n '/private async Task PetPressAsync/,/^    }/p' "$WT/TrayContext.cs")" 'TalkAsync(_pet.TalkHeld, _pet.TalkDiscard,'
 contains "a thrown-away talk kills the listener and asks nothing" "$(sed -n '/private async Task TalkAsync/,/^    }/p' "$WT/TrayContext.cs")" 'if (discard.IsCancellationRequested)'
 contains "the pet is told when the tray quits and the listener is killed" "$(sed -n '/protected override void ExitThreadCore/,/^    }/p' "$WT/TrayContext.cs")" '_pet.Shutdown();'
