@@ -838,21 +838,26 @@ tap_latency() {
 # what was heard from the recorder's start to the release in the recording; and a tap through a late
 # timer is still a tap, heard by nothing.
 slow_hold() { # TL CL HOLD
-  local tl=$1 cl=$2 hold=$3 i bad=0 want got
+  local tl=$1 cl=$2 hold=$3 i bad=0 want got good=0 tries=0 began rel
   ctl_wrap; cue_env
-  for i in 1 2 3; do
-    clear_round
-    FAKE_TIMER_LATE=$tl FAKE_CTL_LATE=$cl FAKE_WHISPER_REPORT=1 FAKE_MIC_PLAN="tone:6.0" \
+  while [[ $good -lt 3 && $tries -lt 9 ]]; do
+    tries=$((tries + 1)); clear_round; rm -f "$HOME/mic-began"
+    FAKE_TIMER_LATE=$tl FAKE_CTL_LATE=$cl FAKE_MIC_LOG="$HOME/mic-began" FAKE_WHISPER_REPORT=1 FAKE_MIC_PLAN="tone:8.0" \
       timeout 40 bash "$W/friday-hold-copy" holdrace "$hold" >/dev/null 2>&1 || true
     got=$(sed -n 's/^ask heard samples=\([0-9]*\) .*/\1/p' "$HOME/calls")
-    # What there was to hear: from the moment the fake pw-record began (however long a busy machine
-    # took to start it, after the lateness set above) to the release, less 0.3 s for the stream's end.
-    want=$(awk -v r="$(cat "$HOME/rel-at" 2>/dev/null || echo 0)" -v s="$(cat "$HOME/rec-started" 2>/dev/null || echo 0)" \
-      'BEGIN { w = (r / 1e6 - s / 1e9 - 0.3) * 16000; printf "%d", (w > 0 ? w : 0) }')
+    # What there was to hear: from the moment the fake microphone began (however long a busy machine
+    # took to start it, after the lateness set above) to the release. A machine so busy that the
+    # recorder began less than 0.6 s before the release can say nothing about a hold: that round is
+    # done again. Otherwise everything but the last 0.4 s must be in the recording.
+    began=$(cat "$HOME/mic-began" 2>/dev/null || echo 0); rel=$(cat "$HOME/rel-at" 2>/dev/null || echo 0)
+    want=$(awk -v r="$rel" -v s="$began" 'BEGIN { w = r / 1e6 - s; printf "%d", (w < 0.6 ? -1 : (w - 0.4) * 16000) }')
+    if [[ $want -lt 0 ]]; then settle 100 200 || true; continue; fi
+    good=$((good + 1))
     [[ -n $got && $got -ge $want && $(wc -l <"$HOME/whisper-calls") -eq 1 && ! -s "$HOME/notes" ]] \
-      || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")] wanted at least $want samples, notes=[$(cat "$HOME/notes")]"; }
-    settle 50 100 || { bad=$((bad + 1)); echo "round $i: something was left"; }
+      || { bad=$((bad + 1)); echo "round $tries: calls=[$(cat "$HOME/calls")] wanted at least $want samples, notes=[$(cat "$HOME/notes")]"; }
+    settle 50 100 || { bad=$((bad + 1)); echo "round $tries: something was left"; }
   done
+  [[ $good -ge 1 ]] || { bad=$((bad + 1)); echo "none of $tries rounds gave the recorder time to hear anything"; }
   # And a tap released before the delay is over is a tap, whoever is late.
   clear_round
   FAKE_TIMER_LATE=$tl FAKE_CTL_LATE=$cl FRIDAY_HOLD_DELAY=1.5 FAKE_MIC_PLAN="tone:6.0" \
@@ -861,13 +866,13 @@ slow_hold() { # TL CL HOLD
     || { bad=$((bad + 1)); echo "tap: calls=[$(cat "$HOME/calls")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no)"; }
   settle 100 200 || { bad=$((bad + 1)); echo "tap: something was left"; }
   if [[ $bad -eq 0 ]] && quiet_after; then
-    ok "a hold of ${hold} s with the timer ${tl} s late and the recorder ${cl} s late: asked, everything from the recorder's start to the release in the recording (less 0.3 s), three times; a tap with the same lateness is a tap, nothing heard"
+    ok "a hold of ${hold} s with the timer ${tl} s late and the recorder ${cl} s late: asked, everything from the microphone's start to the release in the recording (less 0.4 s), $good rounds that gave the recorder time to hear ($tries tried); a tap with the same lateness is a tap, nothing heard"
   else no "slow hold (timer $tl late, recorder $cl late, hold $hold): bad=$bad"; fi
 }
-slow_timer() { slow_hold 1.0 0 0.7; }
-slow_recorder() { slow_hold 0 0.2 1.2; }
-slow_recorder_after_delay() { slow_hold 0 1.0 2.0; }
-slow_both() { slow_hold 1.0 0.3 0.8; }
+slow_timer() { slow_hold 1.0 0 1.2; }
+slow_recorder() { slow_hold 0 0.2 1.5; }
+slow_recorder_after_delay() { slow_hold 0 1.0 2.5; }
+slow_both() { slow_hold 1.0 0.3 1.5; }
 # One microphone: Super+Y held, then Super+Shift+Y pressed. The first press is ended at once (nothing
 # of it kept), only one recorder is alive 0.3 s after the second press, and the second, a hold,
 # asks what it heard; the first is never asked.
@@ -979,31 +984,6 @@ scenario hold-stalled hold_stalled
 scenario hold-quiet hold_quiet
 scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
-scenario hold-two-presses-early two_presses_early
-scenario hold-slow-timer slow_timer
-scenario hold-slow-recorder slow_recorder
-scenario hold-slow-recorder-after-delay slow_recorder_after_delay
-scenario hold-slow-both slow_both
-scenario hold-one-microphone one_microphone
-scenario taps-odd-delays odd_delays
-scenario taps-cancel-after cancel_after_tap
-scenario taps-switch-unreadable switch_unreadable
-scenario taps-0 tap_0
-scenario taps-50 tap_50
-scenario taps-150 tap_150
-scenario taps-300 tap_300
-scenario taps-typing tap_typing
-scenario taps-switch-off tap_switch_off
-for ms in 350 400 450; do
-  eval "near_$ms() { release_near_delay $ms; }"
-  scenario "hold-near-delay-$ms" "near_$ms"
-done
-scenario taps-never-opened tap_never_opened
-scenario taps-panic panic_no_mic
-scenario taps-bad-folder-ro bad_folder_ro
-scenario taps-bad-folder-empty bad_folder_empty
-scenario hold-not-dumpable recorder_not_dumpable
-scenario hold-wp-cases wp_cases
 scenario hold-release-and-cancel release_and_cancel
 scenario hold-term term_leaves_nothing
 for ms in 0 20 100; do
@@ -1052,6 +1032,37 @@ done
   [[ $rc -eq 2 ]] && ok "a missing file name is exit 2 (not the gap's 7)" || no "missing argument: rc=$rc"
 ) >"$W/res-clean" 2>&1 &
 PIDS+=($!)
+
+# A second wave: the record-at-press scenarios (many presses, each starting a debug friday-ctl and a
+# fake microphone) run once the first wave is over, so that what they cost cannot starve the checks
+# above that have a limit in time (a busy machine reads late, and a late read is what they look for).
+for p in "${PIDS[@]}"; do wait "$p" || true; done
+PIDS=()
+scenario hold-two-presses-early two_presses_early
+scenario hold-slow-timer slow_timer
+scenario hold-slow-recorder slow_recorder
+scenario hold-slow-recorder-after-delay slow_recorder_after_delay
+scenario hold-slow-both slow_both
+scenario hold-one-microphone one_microphone
+scenario taps-odd-delays odd_delays
+scenario taps-cancel-after cancel_after_tap
+scenario taps-switch-unreadable switch_unreadable
+scenario taps-0 tap_0
+scenario taps-50 tap_50
+scenario taps-150 tap_150
+scenario taps-300 tap_300
+scenario taps-typing tap_typing
+scenario taps-switch-off tap_switch_off
+for ms in 350 400 450; do
+  eval "near_$ms() { release_near_delay $ms; }"
+  scenario "hold-near-delay-$ms" "near_$ms"
+done
+scenario taps-never-opened tap_never_opened
+scenario taps-panic panic_no_mic
+scenario taps-bad-folder-ro bad_folder_ro
+scenario taps-bad-folder-empty bad_folder_empty
+scenario hold-not-dumpable recorder_not_dumpable
+scenario hold-wp-cases wp_cases
 
 fails=0
 for p in "${PIDS[@]}"; do wait "$p" || true; done

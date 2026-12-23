@@ -97,6 +97,10 @@ def since_press(plan: list[str], t0: float, wav: str | None) -> None:
 
 def main() -> None:
     plan = sys.argv[1].split(",")
+    if os.environ.get("FAKE_MIC_LOG"):
+        # When this microphone began (epoch seconds): what a test can expect to have heard.
+        with open(os.environ["FAKE_MIC_LOG"], "w") as f:
+            f.write(f"{time.time():.6f}")
     if os.environ.get("FAKE_MIC_T0"):
         since_press(
             plan,
