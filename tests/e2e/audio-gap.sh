@@ -191,6 +191,10 @@ answer_stalled() {
     ok "answer: a ${STALL} s stall: no yes (exit 7, no word printed, never heard), the notice"
   else no "answer stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")]"; fi
 }
+# Whether a process runs: one that was killed and not yet collected (a zombie) does not.
+running() { [[ -r "/proc/$1/stat" && "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)" != [ZX] && -n "$(cat "/proc/$1/comm" 2>/dev/null)" ]]; }
+# The same, but a process that was just told to stop has a moment to go.
+gone_soon() { local _; for _ in $(seq 20); do running "$1" || return 0; sleep 0.05; done; return 1; }
 barge() { # clean|stalled
   local plan out rc=0
   # Talk-over on needs its pipewire setting and a pw-play.
@@ -208,12 +212,12 @@ barge() { # clean|stalled
   if [[ $1 == clean ]]; then plan="silence:1.2,tone:0.5,silence:1.3"; else plan="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3"; fi
   out=$(FAKE_WHISPER_TEXT="hold on a second" FAKE_MIC_PLAN="$plan" timeout 40 "$CTL" listen barge 2>/dev/null) || rc=$?
   if [[ $1 == clean ]]; then
-    if [[ $rc -eq 0 && "$out" == "hold on a second" ]] && ! kill -0 "$say" 2>/dev/null; then ok "talk-over: clean, heard and FRIDAY's speech stopped"
-    else no "barge clean: rc=$rc out=[$out]"; fi
+    if [[ $rc -eq 0 && "$out" == "hold on a second" ]] && gone_soon "$say"; then ok "talk-over: clean, heard and FRIDAY's speech stopped"
+    else no "barge clean: rc=$rc out=[$out] speech-alive=$(running "$say" && echo yes || echo no)"; fi
   else
-    if [[ $rc -eq 7 && -z "$out" && ! -e "$HOME/whisper-calls" && "$(cat "$HOME/notes")" == "$MISSED" ]] && kill -0 "$say" 2>/dev/null; then
+    if [[ $rc -eq 7 && -z "$out" && ! -e "$HOME/whisper-calls" && "$(cat "$HOME/notes")" == "$MISSED" ]] && running "$say"; then
       ok "talk-over: a ${STALL} s stall: exit 7, never heard, speech not stopped for it"
-    else no "barge stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) speech-alive=$(kill -0 "$say" 2>/dev/null && echo yes || echo no)"; fi
+    else no "barge stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) speech-alive=$(running "$say" && echo yes || echo no)"; fi
   fi
   kill "$say" 2>/dev/null || true
 }
@@ -474,12 +478,14 @@ panic_stops_the_plain_recorder() {
   else no "panic and the plain recorder: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")] card=[$(tail -1 "$HOME/card")]"; fi
 }
 
-# This one measures how soon the recorder is up after a press, so it runs alone (beside the
-# others it measured how busy the machine was) and with friday-ctl already read from the disk
-# (the first run of the big debug build took over a second on its own).
+# These three have a limit in milliseconds, so they run first and one at a time (beside the others
+# they measured how busy the machine was), with friday-ctl already read from the disk (the first
+# run of the big debug build took over a second on its own).
 "$CTL" listen file >/dev/null 2>&1 || true
-scenario hold-clean hold_clean
-for p in "${PIDS[@]}"; do wait "$p" || true; done
+alone() { scenario "$@"; for p in "${PIDS[@]}"; do wait "$p" || true; done; }
+alone hold-clean hold_clean
+alone hold-no-signal no_signal
+alone hold-folder-deleted folder_deleted
 scenario wake-clean wake_clean
 scenario wake-stalled wake_stalled
 scenario question-clean question_clean
@@ -498,8 +504,6 @@ scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
 scenario hold-release-and-cancel release_and_cancel
 scenario hold-term term_leaves_nothing
-scenario hold-no-signal no_signal
-scenario hold-folder-deleted folder_deleted
 for ms in 0 20 100; do
   eval "latched_$ms() { latched_then_super_y $ms; }"
   scenario "hold-latched-super-y-$ms" "latched_$ms"
