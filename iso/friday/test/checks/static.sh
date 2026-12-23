@@ -1744,7 +1744,7 @@ if grep -qE '^import qs|Config\.|Theme\.' "$PAB"; then fail "the ask box imports
 pb=$(grep -v '^ *//' "$PAB")
 # The wording and the commands are FRIDAY Shell's: every string is in both files.
 for w in 'Accessible.name: "Ask FRIDAY"' 'Accessible.role: Accessible.EditableText' 'Accessible.description: "Press Enter to ask, Escape to close"' 'text: "Ask FRIDAY…"' '"Voice is off: friday voice setup"' \
-         'command: ["friday", "voice", "status"]' 'command: ["friday", "hold", "start"]' 'environment: ({ FRIDAY_HOLD_DELAY: "0" })' '["friday", "hold", "end"]' '!/^Voice: on/.test(text)' \
+         'command: ["friday", "voice", "status"]' 'command: ["friday", "hold", "start", "--pet"]' 'environment: ({ FRIDAY_HOLD_DELAY: "0" })' '["friday", "hold", "end", "--pet"]' '!/^Voice: on/.test(text)' \
          'Launch.run(["friday", "ask", q.startsWith("-") ? " " + q : q]);' 'Accessible.name: "Listening"' 'Math.max(12, 200 - px)' 'width: 320'; do
   if grep -qF -- "$w" "$SHELL_PET" && grep -qF -- "$w" "$PAB"; then :; else fail "the ask box wording or command $w differs from FRIDAY Shell's"; fi
 done

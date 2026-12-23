@@ -6209,7 +6209,7 @@ friday_hold_rm() { rm -rf "$1"; [ ! -d "$1" ] || rm -rf "$1"; }
 # told again (TERM), given a second to write its last marks, then killed.
 friday_hold_reap() {
   local q="$1" pid="" i
-  if [ -e "$q/recording" ] && [ ! -e "$q/ended" ]; then
+  if [ -e "$q/rec.pid" ] && [ ! -e "$q/ended" ]; then
     read -r pid <"$q/rec.pid" 2>/dev/null || true
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
     for i in $(seq 20); do [ -e "$q/ended" ] || [ ! -d "$q" ] && break; sleep 0.05; done
@@ -6237,6 +6237,107 @@ friday_hold_cancel_press() {
   [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
 }
 
+# One file, one word, one winner (record at press): $1 is made with noclobber, so the
+# first claim of "tap" or "hold" is the only one; whoever loses reads the winner's
+# word. $claimed is the word, waited for at most half a second when the file is not
+# there or not written yet (the winner writes at once). "" means nobody said.
+friday_hold_word() {
+  local i
+  claimed=""
+  for ((i = 0; i < 250; i++)); do
+    read -r claimed <"$1" 2>/dev/null && [ -n "$claimed" ] && return 0
+    sleep 0.002
+  done
+  claimed=""
+}
+friday_hold_claim() {
+  ( set -C; echo "$2" >"$1" ) 2>/dev/null || true
+  friday_hold_word "$1"
+}
+
+# friday_feature_on, for the one switch that opens a microphone before anyone knows it is wanted:
+# bash only (no process), and a features list that exists but cannot be read counts as off.
+friday_listen_at_press_on() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" l
+  [ -e "$f" ] || return 0
+  [ -r "$f" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do [ "$l" != listen-at-press ] || return 1; done <"$f"
+  return 0
+}
+
+# Record at press and a Bluetooth headset: WirePlumber 0.5.19 and later wait
+# bluetooth.autoswitch-switch-timeout (500 ms unless set) before they move a headset to
+# its call profile, so a tap that is over by 0.4 s never moves it; older ones move it at
+# once, on every tap. So the microphone opens at the press only when the installed
+# WirePlumber has that wait and nobody lowered it under 450 ms: its shipped settings
+# (wireplumber.conf and its wireplumber.conf.d), then /etc and the person's own
+# wireplumber.conf and wireplumber.conf.d, then the settings saved with wpctl
+# (sm-settings in WirePlumber's state folder). The lowest value found counts (more
+# careful than WirePlumber's own order). The answer, ok or no, is read once into
+# $1/wp-wait and used as it is until one of those files, or the folder one of them
+# may yet appear in, is newer than it: a press looks at it with bash builtins only.
+# No WirePlumber files, no setting found, or no way to keep the answer: no, today's
+# order. (Another session manager than WirePlumber is not looked for: that would be a
+# process at every press; the check is for FRIDAY OS and desktops that use WirePlumber.)
+friday_wp_wait_ok() {
+  local c="$1/wp-wait" share="${FRIDAY_WP_SHARE:-/usr/share/wireplumber}" etc="${FRIDAY_WP_ETC:-/etc/wireplumber}"
+  local usr="${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber" st="${XDG_STATE_HOME:-$HOME/.local/state}/wireplumber"
+  local f r="" stale=false have=()
+  # (The state folder changes whenever WirePlumber saves a volume; it is only watched
+  # while the saved settings file is not there to be watched itself.)
+  local watch=("$share" "$share/wireplumber.conf" "$share/wireplumber.conf.d" "$share"/wireplumber.conf.d/*.conf
+    "$etc" "$etc/wireplumber.conf" "$etc/wireplumber.conf.d" "$etc"/wireplumber.conf.d/*.conf
+    "$usr" "$usr/wireplumber.conf" "$usr/wireplumber.conf.d" "$usr"/wireplumber.conf.d/*.conf)
+  if [ -e "$st/sm-settings" ]; then watch+=("$st/sm-settings"); else watch+=("$st"); fi
+  [ -e "$c" ] || stale=true
+  for f in "${watch[@]}"; do
+    [ -e "$f" ] || continue
+    [ ! -f "$f" ] || have+=("$f")
+    [ "$f" -nt "$c" ] && stale=true
+  done
+  if $stale; then
+    r=no
+    if [ -r "$share/wireplumber.conf" ]; then
+      r=$(awk -v ship="$share/wireplumber.conf" '
+        # A "default = N" inside the setting'"'"'s block, or after its brace on the same line.
+        function dflt(t,   v) {
+          if (t !~ /(^|[ \t,{])default"?[ \t]*[=:][ \t]*"?[0-9]+/) return ""
+          v = t; sub(/.*default"?[ \t]*[=:][ \t]*"?/, "", v); sub(/[^0-9].*/, "", v); return v
+        }
+        function seen(v) {
+          if (v == "") return
+          if (FILENAME == ship) { if (def == "") def = v }
+          else if (min == "" || v + 0 < min + 0) min = v
+        }
+        FNR == 1 { blk = 0 }
+        {
+          line = $0; sub(/#.*/, "", line); sub(/\/\/.*/, "", line)
+          if (blk) { seen(dflt(line)); if (line ~ /\}/) blk = 0; next }
+          if (line ~ /bluetooth\.autoswitch-switch-timeout"?[ \t]*[=:][ \t]*\{/) {
+            rest = line; sub(/.*\{/, "", rest)
+            seen(dflt(rest)); if (rest !~ /\}/) blk = 1
+            next
+          }
+          if (line ~ /bluetooth\.autoswitch-switch-timeout"?[ \t]*[=:][ \t]*"?[0-9]+/) {
+            v = line; sub(/.*autoswitch-switch-timeout"?[ \t]*[=:][ \t]*"?/, "", v); sub(/[^0-9].*/, "", v)
+            if (min == "" || v + 0 < min + 0) min = v
+          }
+        }
+        END {
+          if (def == "") { print "no"; exit }
+          e = (min != "") ? min : def
+          print (e + 0 >= 450 ? "ok" : "no")
+        }' "${have[@]}" 2>/dev/null) || r=no
+      [ "$r" = ok ] || r=no
+    fi
+    # Written whole, then renamed: a press never reads half of it.
+    { printf '%s\n' "$r" >"$c.$$" && mv -f "$c.$$" "$c"; } 2>/dev/null || { rm -f "$c.$$" 2>/dev/null; return 1; }
+  else
+    read -r r <"$c" 2>/dev/null || true
+  fi
+  [ "$r" = ok ]
+}
+
 # Hold to talk. Everything of one press lives in its own private folder,
 # $d/press-<token>/ (the recording and its .part and .missed, the recorder's
 # pid, the stop flag, the "unchecked", "recording", "cancel", "ended" and "rc"
@@ -6247,7 +6348,24 @@ friday_hold_cancel_press() {
 # folder and then SIGUSR1 to the recorder, which is started with that signal
 # ignored and looks for the flag once its handler is in place: a release at
 # any moment is seen exactly once, and never kills it.
+#
+# Record at press (switch listen-at-press, F18/I3): the recorder is started at the
+# press, not after the 0.4 s that tell a tap from a hold, so the first word is
+# heard. Until the delay is over nothing is known to be a hold: the samples stay
+# in memory (friday-ctl writes a file only at the end of a hold), no card, no cue,
+# no sign of listening. Who decides is one file, $p/mode, made once with noclobber:
+# only a release says "tap", by its own clock (before the moment the delay is over,
+# written in $p/early); "hold" is claimed by the delay's timer or, with the key still
+# down, by the recorder itself (it is given that moment), and two claims of "hold"
+# agree, so a slow timer or a late start can never turn a hold into a tap. A tap is
+# thus never part of a hold: the recorder ends at once, no file of it is written,
+# nothing is transcribed, and the press's own subshell takes the folder away. Off, or with panic on, or with delay 0 (a
+# latched voice typing, `toggle`, the pet's own 0.4 s press): the recorder starts
+# after the delay, as it always did.
 friday_hold() {
+  # The very first thing: the moment of a release is read before any process runs (record at press
+  # compares it with the moment the delay is over).
+  local rel_us="${EPOCHREALTIME//[.,]/}"
   local d="$(friday_run)/friday-hold-$(id -u)"
   mkdir -p "$d" && chmod 700 "$d"
   pill() { command -v quickshell >/dev/null 2>&1 && timeout 3 bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }
@@ -6256,6 +6374,16 @@ friday_hold() {
       local prev="" pp
       read -r prev <"$d/pressed" 2>/dev/null || true
       pp="$d/press-$prev"
+      # The desktop pet's press while a talk key is held or voice typing is latched: ignored (it
+      # would end that recording); its release is ignored too. A key pressed while the pet is
+      # held still wins, as it always did.
+      if [ "${2:-}" = "--pet" ]; then
+        rm -f "$d/pet-ignored"
+        if [ -n "$prev" ] && [ -d "$pp" ] && [ ! -e "$pp/cancel" ] && { [ -e "$pp/latched" ] || [ ! -e "$pp/stop" ]; }; then
+          : >"$d/pet-ignored"
+          return 0
+        fi
+      fi
       # Voice typing latched by a double tap: this press stops it and types.
       if [ "${2:-}" = "--type" ] && [ -n "$prev" ] && [ -e "$pp/latched" ]; then
         rm -f "$pp/latched" "$d/lasttap"
@@ -6271,9 +6399,12 @@ friday_hold() {
         latch=true
       fi
       rm -f "$d/lasttap" "$d/stopping" "$d/cancelled"
-      # Another press while voice typing is latched (Super+Y): that
-      # recording stops at once; nothing of it is kept.
-      if [ -n "$prev" ] && [ -e "$pp/latched" ]; then
+      # One microphone: another press while an earlier one is still open (voice typing
+      # latched and Super+Y, or Super+Y held and Super+Shift+Y pressed) ends the earlier at
+      # once; nothing of it is kept. One whose key is up (the stop flag) is being ended by its
+      # own release, and is left to it.
+      if [ -n "$prev" ] && [ -d "$pp" ] && [ ! -e "$pp/cancel" ] \
+          && { [ -e "$pp/latched" ] || [ ! -e "$pp/stop" ]; }; then
         friday_hold_cancel_press "$pp" orphan
         pill dismiss || true
       fi
@@ -6299,48 +6430,97 @@ friday_hold() {
         [ "${2:-}" = "--type" ] && notify-send -a FRIDAY "FRIDAY" "Voice typing needs voice first: friday voice setup" 2>/dev/null
         return 0
       fi
+      # The panic switch always wins: no microphone at all, at the press or after 0.4 s.
+      # (The path of friday_panic_file, read without a process.) One notice, the same
+      # card the ask shows; the release then opens the ask, which says so too.
+      if [ -e "${XDG_STATE_HOME:-$HOME/.local/state}/friday/panic" ]; then
+        rmdir "$p" 2>/dev/null || true
+        friday_panic_notice -- "FRIDAY is stopped" "The panic switch is on, so FRIDAY is not listening. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
+        return 0
+      fi
       # Held past the delay: record until the release (or 30 s at most).
       # Latched: at once, until the next press (or 2 minutes).
       local mode="${2:-}" delay="${FRIDAY_HOLD_DELAY:-0.4}" most=30
       if $latch; then date +%s%3N >"$p/latched"; delay=0; most=120; fi
+      # Record at press: the microphone opens now, for a hold that may turn out
+      # to be a tap. Never when panic is on or voice is not ready (both checked
+      # above), nor where a tap would move a Bluetooth headset to its call profile.
+      # (No process here: the switch file is looked at before grep is.)
+      # The delay must be a plain positive number of seconds, and bash must know the
+      # time without a process ($EPOCHREALTIME, bash 5): else today's order.
+      local early=false hold_us="" dip="" dfp=""
+      if [[ ! "$delay" =~ ^0*\.?0*$ ]] && [[ "$delay" =~ ^([0-9]*)\.?([0-9]*)$ ]]; then
+        dip="${BASH_REMATCH[1]}"; dfp="${BASH_REMATCH[2]}000000"
+        if [[ "${EPOCHREALTIME:-}" =~ ^[0-9]+[.,][0-9]+$ ]] \
+            && friday_listen_at_press_on \
+            && friday_wp_wait_ok "$d"; then
+          # The moment (microseconds since 1970) the delay is over: the press plus the delay.
+          hold_us=$(( ${EPOCHREALTIME//[.,]/} + 10#${dip:-0} * 1000000 + 10#${dfp:0:6} ))
+          # (The mark is how the release knows, and holds that moment; a folder that cannot
+          # take it is not recorded at the press.)
+          if printf '%s\n' "$hold_us" 2>/dev/null >"$p/early"; then early=true; fi
+        fi
+      fi
       (
         # The recorder inherits this: a release signal that comes before it
         # has its handler is ignored (the flag says it), never fatal.
         trap '' USR1
-        sleep "$delay"
-        # Released (or cancelled) before the delay was over: nothing to record.
-        if [ -e "$p/stop" ]; then rm -rf "$p"; exit 0; fi
         umask 077
-        : >"$p/recording" || exit 0
-        # Where voice typing started: a private window there keeps nothing.
-        if [ "$mode" = "--type" ]; then timeout 2 hyprctl activewindow -j >"$p/typewin" 2>/dev/null || : >"$p/typewin"; fi
-        # The card is only a sign: it does not hold the recorder back, and it
-        # never stays: once shown, if the key is no longer held, it goes.
-        # Shown only while this press is held, and taken away only when it is
-        # not and no newer press has come (that one's card is its own).
-        (
-          held() { [ -d "$p" ] && [ ! -e "$p/stop" ]; }
-          if ! held; then :
-          elif [ "$mode" = "--type" ] && [ -e "$p/latched" ]; then pill dictatingLatched || true
-          elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
-          cur=""; read -r cur <"$d/pressed" 2>/dev/null || true
-          if ! held && [ "$cur" = "$token" ]; then pill dismiss || true; fi
-        ) &
-        friday_cue listening
         # The recorder is friday-ctl, reading the microphone's frames with the
         # lost-audio check on them: that starts at the first frame it gets, so
         # a slow start-up needs no allowance. Voice typing is typed in front
         # of you and nothing is run from it, so it is not checked.
-        local nocheck="" cpid rc=0
+        local nocheck="" cpid="" rc=0 hold=true
         [ "$mode" != "--type" ] || nocheck="--no-gap-check"
-        friday-ctl listen record "$p/rec.wav" --max "$most" --stop-flag "$p/stop" $nocheck &
-        cpid=$!
-        echo $cpid >"$p/rec.pid" 2>/dev/null || true
-        wait $cpid || rc=$?
+        if $early; then
+          friday-ctl listen record "$p/rec.wav" --max "$most" --stop-flag "$p/stop" --decide "$p/mode" --hold-at "$hold_us" $nocheck &
+          cpid=$!
+          echo $cpid >"$p/rec.pid" 2>/dev/null || true
+        fi
+        sleep "$delay"
+        if $early; then
+          # The delay is over and the key is still down: a hold. A timer never says "tap"
+          # (only a release does, by its own clock); one that finds the key already up
+          # leaves it to the release, and shows nothing.
+          if [ -e "$p/cancel" ] || [ ! -d "$p" ] || [ -e "$p/stop" ]; then hold=false
+          else
+            friday_hold_claim "$p/mode" hold
+            [ "$claimed" = hold ] || hold=false
+          fi
+        elif [ -e "$p/stop" ]; then
+          # Released (or cancelled) before the delay was over: nothing to record.
+          rm -rf "$p"; exit 0
+        fi
+        if $hold; then
+          # (The recorder of an early press is already running: it is never left behind.)
+          : >"$p/recording" 2>/dev/null || $early || exit 0
+          # Where voice typing started: a private window there keeps nothing.
+          if [ "$mode" = "--type" ]; then timeout 2 hyprctl activewindow -j >"$p/typewin" 2>/dev/null || : >"$p/typewin"; fi
+          # The card is only a sign: it does not hold the recorder back, and it
+          # never stays: once shown, if the key is no longer held, it goes.
+          # Shown only while this press is held, and taken away only when it is
+          # not and no newer press has come (that one's card is its own).
+          (
+            held() { [ -d "$p" ] && [ ! -e "$p/stop" ]; }
+            if ! held; then :
+            elif [ "$mode" = "--type" ] && [ -e "$p/latched" ]; then pill dictatingLatched || true
+            elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
+            cur=""; read -r cur <"$d/pressed" 2>/dev/null || true
+            if ! held && [ "$cur" = "$token" ]; then pill dismiss || true; fi
+          ) &
+          friday_cue listening
+          if ! $early; then
+            friday-ctl listen record "$p/rec.wav" --max "$most" --stop-flag "$p/stop" $nocheck &
+            cpid=$!
+            echo $cpid >"$p/rec.pid" 2>/dev/null || true
+          fi
+        fi
+        [ -z "$cpid" ] || wait $cpid || rc=$?
         # friday-ctl could not run (missing, or too old to record): today's
         # way, a plain recorder, which is not checked; the log says so. A
-        # release that came meanwhile is seen before it is started.
-        if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 2 ]; then
+        # release that came meanwhile is seen before it is started. Only for a
+        # hold: a tap records nothing.
+        if $hold && { [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 2 ]; }; then
           printf 'hold: not checked for lost audio (friday-ctl could not record, exit %s)\n' "$rc" >>"$d/hold.log" 2>/dev/null || true
           : >"$p/unchecked"
           rc=fallback
@@ -6362,11 +6542,25 @@ friday_hold() {
         # has its folder taken now that its recorder is done; any other is taken by
         # its release, after the cancel mark has been seen.
         [ ! -e "$p/orphan" ] || friday_hold_rm "$p"
+        # A tap that was heard from the press on: its release has gone on to the ask
+        # box, and nothing of it is kept. Whether it was a hold is what the decision file
+        # says, not this timer: a release that came before a late timer may have
+        # claimed "hold" (waited for, when the key is up: its claim follows its stop flag).
+        # (A cancel that came after the tap: its release is long gone, so the folder is taken here too.)
+        if $early; then
+          claimed=""
+          if [ -e "$p/cancel" ]; then read -r claimed <"$p/mode" 2>/dev/null || true
+          elif [ -e "$p/stop" ]; then friday_hold_word "$p/mode"
+          else read -r claimed <"$p/mode" 2>/dev/null || true; fi
+          [ "$claimed" = hold ] || friday_hold_rm "$p"
+        fi
       ) </dev/null >/dev/null 2>&1 &
       disown 2>/dev/null || true
       ;;
     end)
-      local tok="" p
+      local tok="" rpid="" p
+      # The pet's release, when its press was ignored (see start --pet): nothing to end.
+      if [ "${2:-}" = "--pet" ] && [ -e "$d/pet-ignored" ]; then rm -f "$d/pet-ignored"; return 0; fi
       read -r tok <"$d/pressed" 2>/dev/null || true
       p="$d/press-$tok"
       # The release of the press that stopped a latched recording, or of the
@@ -6387,22 +6581,55 @@ friday_hold() {
       if [ -n "$tok" ] && { [ -e "$p/cancel" ] || [ "$ctok" = "$tok" ]; }; then
         friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0
       fi
+      # Record at press, the release's own clock wins over any claim: before the moment the delay was
+      # over it is a tap, even if the timer or the recorder said "hold" in between (the word is
+      # replaced before the stop flag is made, which is what the recorder reads it after).
+      if [ -n "$tok" ] && [ -e "$p/early" ] && [ ! -e "$p/stop" ]; then
+        local hu0=""
+        read -r hu0 <"$p/early" 2>/dev/null || true
+        if [[ "$hu0" =~ ^[0-9]+$ ]] && [[ "$rel_us" =~ ^[0-9]+$ ]] && (( rel_us < hu0 )); then
+          echo tap >"$p/mode" 2>/dev/null || true
+        fi
+      fi
       # This press ends once: the flag is made first (the recorder looks for it
       # whenever it starts), then it is told. A second release of the same press
       # finds the flag already there.
       if [ -z "$tok" ] || [ ! -d "$p" ] || ! ( set -C; : >"$p/stop" ) 2>/dev/null; then
         # (A cancel may have come between the look above and the claim.)
         if [ -e "$p/cancel" ]; then friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0; fi
+        # The flag could not be made (a full or read-only folder): the recorder is told by
+        # signal as well; with no word in the decision file it ends as a tap, keeping nothing.
+        if [ -d "$p" ] && [ ! -e "$p/ended" ]; then
+          read -r rpid <"$p/rec.pid" 2>/dev/null || true
+          [ -z "$rpid" ] || kill -USR1 "$rpid" 2>/dev/null || true
+        fi
         [ "${2:-}" = "--type" ] && return 0
         exec bash "$0" ask
       fi
-      local i text rc=0 rpid="" why="" crc="" rec="$p/rec.wav" typewin=""
-      if [ ! -e "$p/recording" ]; then
+      local i text rc=0 why="" crc="" rec="$p/rec.wav" typewin="" tap=false
+      read -r rpid <"$p/rec.pid" 2>/dev/null || true
+      if [ -e "$p/early" ]; then
+        # Heard from the press on: a hold if the key was down past the delay, by this
+        # release's own clock (read when it began), else a tap. One file, $p/mode, whose
+        # first claim wins: an earlier "hold" (the timer's, the recorder's) stands, and the
+        # recorder, told below, reads the same word and drops what it heard in memory.
+        local hu="" w=tap
+        read -r hu <"$p/early" 2>/dev/null || true
+        if [[ "$hu" =~ ^[0-9]+$ ]] && [[ "$rel_us" =~ ^[0-9]+$ ]] && (( rel_us >= hu )); then w=hold; fi
+        friday_hold_claim "$p/mode" "$w"
+        [ "$claimed" = hold ] || tap=true
+        if $tap && [ -n "$rpid" ]; then kill -USR1 "$rpid" 2>/dev/null || true; fi
+      elif [ ! -e "$p/recording" ]; then
+        tap=true
+      fi
+      if $tap; then
+        # The timer may have shown the card meanwhile (a release held up past the delay that the
+        # release's own clock still calls a tap): taken away now.
+        [ ! -e "$p/recording" ] || pill dismiss || true
         # A tap, released before it recorded: a second one right after latches.
         if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
         exec bash "$0" ask
       fi
-      read -r rpid <"$p/rec.pid" 2>/dev/null || true
       # Told: friday-ctl judges what it heard and writes the recording (USR1); a
       # plain recorder, the fallback, is told to finish its file (TERM). Not
       # told if it is already done (its pid may be someone else's by now).
@@ -6430,6 +6657,9 @@ friday_hold() {
         # `friday panic` or a cancel: nothing of it is used, nothing is said.
         friday_hold_rm "$p"; pill dismiss || true; return 0
       elif [ "$rc" -eq 7 ]; then
+        :
+      elif [ "$crc" = 8 ]; then
+        # A real hold that heard nothing at all: no ask box, the notice below.
         :
       elif [ "$crc" = 5 ] || { [ "$crc" = fallback ] && [ ! -e "$p/fallback-started" ]; }; then
         # The key came up before a single frame (or before the plain recorder
@@ -9140,6 +9370,7 @@ routine-offer|After FRIDAY does the same desktop steps three times, the answer o
 event-tasks|Standing tasks that start when a download finishes, a file changes or an app opens (local events only)
 capture-receipt|Before the first word, the answer says what was sent: the app, its text and size or a screenshot, what was masked
 dictation-latch|Tap Super+Shift+Y twice to keep voice typing without holding it; the next press types the words
+listen-at-press|On Linux, with voice set up, the microphone opens the moment you press Super+Y or Super+Shift+Y, before FRIDAY knows whether it is a tap or a hold, so the first word of a hold is heard. A tap keeps nothing: what was heard stays in memory, FRIDAY keeps no recording of it, it is never transcribed, and the recorder ends at once. Your desktop's microphone indicator blinks for up to 0.4 seconds on every tap. Not while voice is not set up or panic is on (holding then opens no microphone at all), and only where a tap cannot move a Bluetooth headset to its call mode: WirePlumber 0.5.19 or later, which waits at least 450 ms before switching (another session manager is not looked for). Elsewhere, and with the switch off, the microphone opens only after the key has been held 0.4 seconds, and the first words of a hold are lost
 past-answers|What did you tell me about X last week, and friday answers search: past answers with their dates, read on this computer
 answer-cards|Answers show tables and steps, and each code block gets its own Copy
 blank-secret-fields|Password and card fields the window shows are painted over before a screenshot of it leaves

@@ -117,6 +117,15 @@ surfaces = [
         "a real WASAPI device or through the real tray: the hardware pass",
     ),
     (
+        "Record at press (the microphone opens at the key press, so a hold's first word is heard)",
+        "yes, I3: `friday hold` starts `friday-ctl listen record` at the press, behind "
+        "`listen-at-press` (on by default); a tap keeps nothing (what it hears stays in memory), "
+        "and the desktop's microphone indicator blinks for up to 0.4 s on a tap; "
+        "`tests/e2e/audio-gap.sh`, gating in CI. The pet's press-and-hold does not gain it "
+        "(its own 0.4 s press starts the hold)",
+        "no (I4, still open): the tray starts its recorder after the 0.4 s hold delay",
+    ),
+    (
         'Exact open and switch ("open Firefox", "switch to Mail": no model when exactly one)',
         "installed apps' desktop entries (I1, #1083); `tests/e2e/open.sh`, gating in CI",
         "Start menu shortcuts to programs under Program Files or the per-user Programs folder, "

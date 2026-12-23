@@ -9,9 +9,15 @@ never a recording of anyone. Writes 16 kHz mono s16le to stdout.
 PLAN is comma-separated: silence:SECS, tone:SECS, stall:SECS. A stall sends
 nothing for that long and does not send the audio it covers (what a capture
 that dropped samples looks like); the audio after it is the audio that came next.
+
+With FAKE_MIC_T0 (epoch seconds, the key press) the microphone has been running
+since then: the plan is the sound from T0 on, in frames of a tenth of a second on
+a grid from T0, and a recorder that starts late joins at the frame it starts in,
+so the sound before that is lost to it (no stalls in such a plan).
 """
 
 import math
+import os
 import signal
 import sys
 import time
@@ -53,8 +59,55 @@ def wav_header(n: int) -> bytes:
     )
 
 
+def since_press(plan: list[str], t0: float, wav: str | None) -> None:
+    """A microphone that has been on since t0: this recorder gets what comes from its start."""
+    grid: list[bytes] = []
+    for step in plan:
+        kind, secs = step.split(":")
+        grid.extend(frames(kind, float(secs)))
+    quiet = next(frames("silence", 0.1))
+    first = max(0, int((time.time() - t0) / 0.1))
+    kept: list[bytes] = []
+    out = sys.stdout.buffer
+    if wav:
+
+        def stop(*_: object) -> None:
+            data = b"".join(kept)
+            with open(wav, "wb") as f:
+                f.write(wav_header(len(data)) + data)
+            sys.exit(0)
+
+        signal.signal(signal.SIGTERM, stop)
+    j = first
+    while True:
+        wait = t0 + (j + 1) * 0.1 - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        frame = grid[j] if j < len(grid) else quiet
+        j += 1
+        if wav:
+            kept.append(frame)
+            continue
+        try:
+            out.write(frame)
+            out.flush()
+        except BrokenPipeError:
+            return
+
+
 def main() -> None:
     plan = sys.argv[1].split(",")
+    if os.environ.get("FAKE_MIC_LOG"):
+        # When this microphone began (epoch seconds): what a test can expect to have heard.
+        with open(os.environ["FAKE_MIC_LOG"], "w") as f:
+            f.write(f"{time.time():.6f}")
+    if os.environ.get("FAKE_MIC_T0"):
+        since_press(
+            plan,
+            float(os.environ["FAKE_MIC_T0"]),
+            sys.argv[sys.argv.index("--wav") + 1] if "--wav" in sys.argv else None,
+        )
+        return
     repeat = int(sys.argv[sys.argv.index("--repeat") + 1]) if "--repeat" in sys.argv else 1
     wav = sys.argv[sys.argv.index("--wav") + 1] if "--wav" in sys.argv else None
     out = sys.stdout.buffer
