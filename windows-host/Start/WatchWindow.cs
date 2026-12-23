@@ -31,19 +31,11 @@ public static class WatchWindow
         try
         {
             var p = frame.Message.Payload;
-            var id = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("id", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
-            var cancel = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("cancel", out var c) && c.ValueKind == JsonValueKind.True;
-            // {live: true}: how many watches are open now, for the end-to-end rest check.
-            var live = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("live", out var l) && l.ValueKind == JsonValueKind.True;
+            var id = IdOf(p);
             var watch = WindowWatch.Find(id);
             BridgeResponse response;
-            if (live)
+            if (watch is null)
             {
-                response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { live = WindowWatch.Live }) };
-            }
-            else if (watch is null || cancel)
-            {
-                if (cancel) watch?.Cancel();
                 response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { seen = false, watching = false }) };
             }
             else
@@ -59,6 +51,7 @@ public static class WatchWindow
                     return;
                 }
                 stop.Cancel();
+                await gone; // the read ends before the pipe is disposed below
                 var seen = await watch.Done;
                 response = new BridgeResponse { Ok = true, Output = Serde.ToElement(new { seen, ms = seen ? watch.SeenAtMs : 0, watching = true }) };
             }
@@ -80,6 +73,19 @@ public static class WatchWindow
         }
     }
 
+    /// <summary>The two requests that never wait, answered at once on the accept loop with no slot:
+    /// {id, cancel: true} ends that watch; {live: true} says how many watches are open (the rest check).</summary>
+    public static BridgeResponse Quick(JsonElement p)
+    {
+        if (HostRoute.Flag(p, "live"))
+            return new BridgeResponse { Ok = true, Output = Serde.ToElement(new { live = WindowWatch.Live }) };
+        if (HostRoute.Flag(p, "cancel")) WindowWatch.Find(IdOf(p))?.Cancel();
+        return new BridgeResponse { Ok = true, Output = Serde.ToElement(new { seen = false, watching = false }) };
+    }
+
+    private static string IdOf(JsonElement p)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty("id", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
     private static async Task<bool> Gone(NamedPipeServerStream pipe, CancellationToken token)
     {
         var one = new byte[1];
@@ -90,5 +96,6 @@ public static class WatchWindow
         }
         catch (OperationCanceledException) { return false; }
         catch (IOException) { return true; }
+        catch (ObjectDisposedException) { return true; }
     }
 }

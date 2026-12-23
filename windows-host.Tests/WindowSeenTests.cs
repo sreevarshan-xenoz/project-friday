@@ -138,13 +138,33 @@ public class WindowSeenTests
     [Fact]
     public void Only_the_watch_wait_leaves_the_accept_loop_so_every_other_verb_stays_one_at_a_time()
     {
-        Assert.True(HostRoute.HandsOver("windows.watchwindow"));
+        Assert.True(HostRoute.HandsOver("windows.watchwindow", P("{\"id\":\"a\"}")));
         foreach (var verb in new[] { "windows.open", "windows.close", "windows.focus", "windows.move", "windows.resize", "windows.capture",
             "windows.list", "windows.foreground", "windows.click", "windows.type", "windows.scroll", "windows.clipboard.read",
             "windows.clipboard.write", "windows.media", "windows.nowplaying", "windows.volume", "windows.brightness", "windows.desktops",
             "windows.findapp", "windows.health", "windows.ui_controls", "windows.ui_locate", "windows.ui_at_point", "windows.startapps",
             "windows.openstart", "windows.manifest", "windows.unknown", "", null })
-            Assert.False(HostRoute.HandsOver(verb), verb);
+            Assert.False(HostRoute.HandsOver(verb, P("{\"id\":\"a\"}")), verb);
+    }
+
+    private static System.Text.Json.JsonElement P(string json) => System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
+
+    [Fact]
+    public void A_cancel_or_a_live_count_never_waits_so_it_is_served_on_the_loop_and_takes_no_slot()
+    {
+        const string v = "windows.watchwindow";
+        Assert.False(HostRoute.HandsOver(v, P("{\"id\":\"a\",\"cancel\":true}")));
+        Assert.False(HostRoute.HandsOver(v, P("{\"live\":true}")));
+        Assert.False(HostRoute.HandsOver(v, P("{\"id\":\"\",\"live\":true}")));
+        // a false flag, or a flag of another type, is still a wait
+        Assert.True(HostRoute.HandsOver(v, P("{\"id\":\"a\",\"cancel\":false}")));
+        Assert.True(HostRoute.HandsOver(v, P("{\"id\":\"a\",\"live\":\"true\"}")));
+        // with every slot taken, the cancel is still not a thing that asks for one
+        var slots = new WatchSlots(4);
+        for (var i = 0; i < 4; i++) Assert.True(slots.TryEnter());
+        var needsSlot = HostRoute.HandsOver(v, P("{\"id\":\"a\",\"cancel\":true}"));
+        Assert.False(needsSlot);
+        Assert.Equal(4, slots.Open);
     }
 
     [Fact]

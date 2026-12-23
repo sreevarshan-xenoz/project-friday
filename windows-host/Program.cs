@@ -137,7 +137,8 @@ public static class Program
                 // The ONLY connection that leaves this loop (every other verb is served below, on this
                 // thread, one at a time: that is what keeps desktop calls from overlapping): the window
                 // watch's wait, up to WatchWindow.MaxOpen at once; one more is refused with a plain answer.
-                if (validation == null && HostRoute.HandsOver(frame.Message.Action) && OperatingSystem.IsWindows())
+                // A cancel or a live count never waits, so it is served below at once and takes no slot.
+                if (validation == null && HostRoute.HandsOver(frame.Message.Action, frame.Message.Payload) && OperatingSystem.IsWindows())
                 {
                     if (WatchWindow.Slots.TryEnter())
                     {
@@ -150,6 +151,8 @@ public static class Program
                     ? new BridgeResponse { Ok = false, Error = validation }
                     : frame.Message.Action == "windows.manifest"
                         ? new BridgeResponse { Ok = true, Output = manifest }
+                        : frame.Message.Action == HostRoute.WatchWindowIntent && OperatingSystem.IsWindows()
+                            ? WatchWindow.Quick(frame.Message.Payload)
                         : dispatcher.Dispatch(frame.Message.Action, frame.Message.Payload, registry);
 
                 var respFrame = FrameCodec.Respond(frame, response);

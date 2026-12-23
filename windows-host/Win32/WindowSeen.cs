@@ -111,7 +111,14 @@ public sealed class SeenTracker
 public static class HostRoute
 {
     public const string WatchWindowIntent = "windows.watchwindow";
-    public static bool HandsOver(string? action) => action == WatchWindowIntent;
+    /// <summary>True only for a real wait: {id} with neither <c>cancel</c> nor <c>live</c>. Those two
+    /// answer at once, on the loop, and never take a slot (so four waits cannot block a cancel).</summary>
+    public static bool HandsOver(string? action, System.Text.Json.JsonElement payload)
+        => action == WatchWindowIntent && !Flag(payload, "cancel") && !Flag(payload, "live");
+
+    public static bool Flag(System.Text.Json.JsonElement payload, string name)
+        => payload.ValueKind == System.Text.Json.JsonValueKind.Object
+            && payload.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
 }
 
 /// <summary>A small cap on the watch connections open at once: one more is refused with a plain
