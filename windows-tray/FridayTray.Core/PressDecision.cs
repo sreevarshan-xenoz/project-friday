@@ -5,53 +5,26 @@ public enum PressVerdict { Open, Hold, Tap }
 
 /// <summary>
 /// Record at press (switch <c>listen-at-press</c>): the microphone opens at the key press, before
-/// anyone knows whether it is a tap or a hold. Who says which: only a release can say "tap", by its
-/// own clock (the key-up event's time against the key-down event's, both read from the events and
-/// not from when this program got round to them: a slow machine never turns a hold into a tap).
-/// The delay timer, or a recorder that started late, can only say "hold". A release before the
-/// delay is over is a tap even if a late timer already claimed hold; a release at or after it is a
-/// hold. Times are the event clock in milliseconds (<c>GetMessageTime</c> and the keyboard hook's
-/// <c>time</c>, wrapping every 49 days: compared as a difference).
+/// anyone knows whether it is a tap or a hold. The rule, applied to one look at the ask key (no key
+/// code is read and no hook is installed: FRIDAY asks Windows whether that one key is down): a key
+/// that is not down is a tap (it was let go before the look; whether it was before the delay or the
+/// look was late, no release time is known past the delay, so nothing is transcribed), a key that is
+/// down at a look at or after the delay is a hold, and one that is down earlier is not decided yet.
+/// Times are the tick clock in milliseconds (<c>GetMessageTime</c> and <c>Environment.TickCount</c>,
+/// wrapping every 49 days: compared as a difference).
 /// </summary>
-public sealed class PressDecision
+public static class PressDecision
 {
-    private readonly uint _pressMs;
-    private readonly uint _delayMs;
-
-    public PressDecision(uint pressMs, TimeSpan delay)
+    /// <summary>What a look at the key, <paramref name="nowMs"/> by the tick clock, says about a press made at <paramref name="pressMs"/>.</summary>
+    public static PressVerdict Look(uint pressMs, uint nowMs, TimeSpan delay, bool held)
     {
-        _pressMs = pressMs;
-        _delayMs = (uint)delay.TotalMilliseconds;
-    }
-
-    /// <summary>The verdict so far; <see cref="Final"/> once a release has spoken.</summary>
-    public PressVerdict Verdict { get; private set; } = PressVerdict.Open;
-
-    public bool Final { get; private set; }
-
-    /// <summary>
-    /// The timer's claim, or a recorder that started late (late means nothing here): hold, unless
-    /// the release has already said otherwise.
-    /// </summary>
-    public PressVerdict ClaimHold()
-    {
-        if (!Final)
-            Verdict = PressVerdict.Hold;
-        return Verdict;
-    }
-
-    /// <summary>The release, at <paramref name="releaseMs"/> by the event clock: a tap before the delay is over, a hold from then on. It replaces a claim.</summary>
-    public PressVerdict Release(uint releaseMs)
-    {
-        if (Final)
-            return Verdict;
+        if (!held)
+            return PressVerdict.Tap;
         // A time from before the press (clocks that disagree by a tick) is no time at all.
-        var elapsed = unchecked(releaseMs - _pressMs);
+        var elapsed = unchecked(nowMs - pressMs);
         if (elapsed > int.MaxValue)
             elapsed = 0;
-        Verdict = elapsed < _delayMs ? PressVerdict.Tap : PressVerdict.Hold;
-        Final = true;
-        return Verdict;
+        return elapsed >= (uint)delay.TotalMilliseconds ? PressVerdict.Hold : PressVerdict.Open;
     }
 
     /// <summary>

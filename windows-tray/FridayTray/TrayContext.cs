@@ -928,7 +928,9 @@ internal sealed class TrayContext : ApplicationContext
     private uint AskKey() =>
         _hotkeys.Labels.TryGetValue(AskKind.Plain, out var label) && HotkeyChords.TryParse(label, out var chord) ? chord.Key : 'Y';
 
-    private bool AskKeyHeld() => (Native.GetAsyncKeyState((int)AskKey()) & 0x8000) != 0;
+    private bool AskKeyHeld() => KeyDown(AskKey());
+
+    private static bool KeyDown(uint key) => (Native.GetAsyncKeyState((int)key) & 0x8000) != 0;
 
     private async Task AskOrTalkAsync(uint pressMs)
     {
@@ -940,10 +942,11 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         var key = _hotkeys.Labels.TryGetValue(AskKind.Plain, out var l) ? l : "the ask key";
-        if (PressDecision.OpensAtPress(AppSettings.FeatureOn(env, "listen-at-press"), PanicSwitch.On(_install.Paths), true)
-            && PressRecorder.TryBegin(ListenStart(atPress: true), pressMs, AskKey(), AskKeyHeld) is { } press)
+        if (PressDecision.OpensAtPress(AppSettings.FeatureOn(env, "listen-at-press"), PanicSwitch.On(_install.Paths), true))
         {
-            await AskOrTalkFromPressAsync(press, pressMs, key);
+            // The key is read once here: the watch runs on a thread of its own and must not read the live settings.
+            var askKey = AskKey();
+            await AskOrTalkFromPressAsync(new PressRecorder(ListenStart(atPress: true), pressMs, () => KeyDown(askKey)), key);
             return;
         }
         // The old order: nothing listens until the delay is over. It is the open press too, so a lock, sleep, panic
@@ -985,13 +988,13 @@ internal sealed class TrayContext : ApplicationContext
     /// Record at press: the listener starts now, and the release or the delay says what this was
     /// (<see cref="PressDecision"/>). A tap ends the listener at once and opens the ask box without waiting for it.
     /// </summary>
-    private async Task AskOrTalkFromPressAsync(PressRecorder press, uint pressMs, string key)
+    private async Task AskOrTalkFromPressAsync(PressRecorder press, string key)
     {
         var entry = _open.Begin(press.Cancel);
         press.Closed = entry.Closed;
         try
         {
-            var outcome = await press.DecideAsync(pressMs);
+            var outcome = await press.DecideAsync();
             if (outcome == PressOutcome.Discard)
                 return;
             if (outcome == PressOutcome.Tap)
@@ -1140,7 +1143,7 @@ internal sealed class TrayContext : ApplicationContext
             // friday-ctl stops by itself after 30 s.
             while (held() && !p.HasExited && !discard.IsCancellationRequested)
                 await Task.Delay(30);
-            // Let go on the lock screen or a secure desktop: the key-up was never seen, and nothing heard there is used.
+            // Let go on the lock screen or a secure desktop: the release was never seen, and nothing heard there is used.
             if (early is null && !discard.IsCancellationRequested && !Native.InputDesktopIsUsers())
                 discard = new CancellationToken(true);
             if (discard.IsCancellationRequested)

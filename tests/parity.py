@@ -124,10 +124,12 @@ surfaces = [
         "`tests/e2e/audio-gap.sh`, gating in CI. The pet's press-and-hold does not gain it "
         "(its own 0.4 s press starts the hold)",
         "yes, I4: the tray starts `friday-ctl listen hold --at-press` at the press, behind "
-        "`listen-at-press` (on by default); only the key-up event's own time says tap, a tap "
+        "`listen-at-press` (on by default); a thread of its own looks at the ask key only (no "
+        "keyboard hook) until the delay is over, a tap "
         "kills the process and keeps nothing, a microphone that is not clearly built in waits "
         "for the hold; `PressDecisionTests` and `tests/e2e/hold_press.py` (real recognizer, fake "
-        "microphone), gating in the Windows job; the tray's key events are not driven there",
+        "microphone), gating in the Windows job; the tray's own watch is not driven with "
+        "real keys there",
     ),
     (
         'Exact open and switch ("open Firefox", "switch to Mail": no model when exactly one)',

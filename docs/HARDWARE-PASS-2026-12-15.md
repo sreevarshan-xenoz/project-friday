@@ -97,7 +97,9 @@ radio, second monitor, sleep, Bluetooth, GPU.
       silently and a hold says so. With the panic switch on, holding Win+Y shows
       no microphone sign. Lock the screen, raise a UAC prompt, or sleep with Win+Y
       down: nothing is transcribed. Hold Win+Y and press Win+Alt+Y: the second
-      one opens its box.
+      one opens its box. While the machine is busy (a build running, 100% CPU)
+      hold Win+Y for a second: it must still be a hold (a hold is lost only if
+      the watch thread gets no turn from before 0.4 s until after the release).
 - [ ] `friday wake on`, then say "Hey Friday, what time is it" in an ordinary
       room: it answers; `friday wake off`.
 - [ ] After a spoken answer needing your OK ("delete the file named
