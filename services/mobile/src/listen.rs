@@ -3476,7 +3476,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
     fn a_press_is_held_stopped_or_cancelled_by_its_folder() {
         let dir = std::env::temp_dir().join(format!("friday-press-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let w = PressWatch::new(dir.join("stop").to_str().unwrap());
+        let w = PressWatch::new(dir.join("stop").to_str().unwrap(), None);
         assert!(matches!(w.state(), PressState::Held));
         std::fs::write(dir.join("stop"), "").unwrap();
         assert!(matches!(w.state(), PressState::Stopped));
