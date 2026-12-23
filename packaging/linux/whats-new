@@ -2,6 +2,11 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.8
+- FRIDAY hears your first word: the microphone now opens the moment you press the talk key (Super+Y, or Win+Y on Windows) instead of 0.4 seconds later. A quick tap still opens the ask box, and nothing from it is saved or worked out. On Windows this is for microphones built into the computer (with a USB or Bluetooth one it still listens after 0.4 seconds); on Linux it needs WirePlumber 0.5.19 or later, so that a tap does not switch a Bluetooth headset to call mode. Your desktop's microphone sign can show for up to 0.4 seconds on a tap. `friday feature listen-at-press off`, or Settings, Features, brings the old way back.
+- With the panic switch on, holding the talk key no longer opens the microphone at all, on Linux and on Windows; FRIDAY says it is stopped.
+- On Windows, locking the screen, a permission prompt or going to sleep while you hold the talk key ends the recording and throws it away, and pressing another FRIDAY key while you talk is no longer lost.
+- FRIDAY Shell uses much less memory in a virtual machine without 3D graphics (about 0.16 GB instead of 0.65 GB at rest). Real computers draw as before.
 ## 0.33.7
 - On Windows, "open Notepad", "launch Notepad" and "switch to Notepad" now happen right away, without asking an AI model, when exactly one program in the Start menu (or, for a switch, one open window) has that name. Only ordinary installed programs count; Store apps, uninstallers, anything that runs as administrator and unclear names still go to the model. Settings, Features: find-launch.
 - On Windows, FRIDAY's status changes to "Notepad opened." once a new window of that program has really appeared; if it cannot tell, it keeps saying it only asked for it. Window titles are never read, and nothing watches when no program is being opened.

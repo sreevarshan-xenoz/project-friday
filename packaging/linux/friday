@@ -6499,13 +6499,14 @@ friday_hold() {
           # The card is only a sign: it does not hold the recorder back, and it
           # never stays: once shown, if the key is no longer held, it goes.
           # Shown only while this press is held, and taken away only when it is
-          # not and no newer press has come (that one's card is its own).
+          # not and it is still this press's ($d/card: the press whose card came last).
           (
             held() { [ -d "$p" ] && [ ! -e "$p/stop" ]; }
-            if ! held; then :
-            elif [ "$mode" = "--type" ] && [ -e "$p/latched" ]; then pill dictatingLatched || true
+            held || exit 0
+            printf '%s\n' "$token" >"$d/card" 2>/dev/null || true
+            if [ "$mode" = "--type" ] && [ -e "$p/latched" ]; then pill dictatingLatched || true
             elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
-            cur=""; read -r cur <"$d/pressed" 2>/dev/null || true
+            cur=""; read -r cur <"$d/card" 2>/dev/null || true
             if ! held && [ "$cur" = "$token" ]; then pill dismiss || true; fi
           ) &
           friday_cue listening
@@ -6624,8 +6625,11 @@ friday_hold() {
       fi
       if $tap; then
         # The timer may have shown the card meanwhile (a release held up past the delay that the
-        # release's own clock still calls a tap): taken away now.
-        [ ! -e "$p/recording" ] || pill dismiss || true
+        # release's own clock still calls a tap): taken away now, if it is this press's. (The press
+        # folder is no witness: the recorder's end may have taken it already.)
+        local ccard=""
+        read -r ccard <"$d/card" 2>/dev/null || true
+        [ -z "$tok" ] || [ "$ccard" != "$tok" ] || pill dismiss || true
         # A tap, released before it recorded: a second one right after latches.
         if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
         exec bash "$0" ask
