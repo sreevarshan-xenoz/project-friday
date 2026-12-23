@@ -6237,6 +6237,54 @@ friday_hold_cancel_press() {
   [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
 }
 
+# Record at press and a Bluetooth headset: WirePlumber 0.5.19 and later wait
+# bluetooth.autoswitch-switch-timeout (500 ms unless set) before they move a headset to
+# its call profile, so a tap that is over by 0.4 s never moves it; older ones move it at
+# once, on every tap. So the microphone opens at the press only when the installed
+# WirePlumber has that wait and nobody lowered it under 450 ms (its shipped settings, then
+# /etc and the person's own wireplumber.conf.d, then its stored settings). The answer,
+# ok or no, is read once into $1/wp-wait and used as it is until one of those files is
+# newer than it: a press looks at it with bash builtins only. No WirePlumber (another
+# session manager), no setting found, or no way to keep the answer: no, today's order.
+friday_wp_wait_ok() {
+  local c="$1/wp-wait" share="${FRIDAY_WP_SHARE:-/usr/share/wireplumber}" etc="${FRIDAY_WP_ETC:-/etc/wireplumber}"
+  local usr="${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber" st="${XDG_STATE_HOME:-$HOME/.local/state}/wireplumber"
+  local f r="" stale=false have=()
+  local watch=("$share/wireplumber.conf" "$etc/wireplumber.conf" "$etc/wireplumber.conf.d" "$etc"/wireplumber.conf.d/*.conf
+    "$usr/wireplumber.conf" "$usr/wireplumber.conf.d" "$usr"/wireplumber.conf.d/*.conf "$st/stored-settings")
+  [ -e "$c" ] || stale=true
+  for f in "${watch[@]}"; do
+    [ -e "$f" ] || continue
+    [ ! -f "$f" ] || have+=("$f")
+    [ "$f" -nt "$c" ] && stale=true
+  done
+  if $stale; then
+    r=no
+    if [ -r "$share/wireplumber.conf" ]; then
+      r=$(awk -v ship="$share/wireplumber.conf" '
+        FILENAME == ship {
+          if ($0 ~ /bluetooth\.autoswitch-switch-timeout[ \t]*=[ \t]*\{/) found = 1
+          else if (found && def == "" && $0 ~ /^[ \t]*default[ \t]*=[ \t]*[0-9]+/) { v = $0; gsub(/[^0-9]/, "", v); def = v }
+          next
+        }
+        /bluetooth\.autoswitch-switch-timeout[ \t]*[=:][ \t]*"?[0-9]+/ {
+          v = $0; sub(/.*autoswitch-switch-timeout[ \t]*[=:][ \t]*"?/, "", v); sub(/[^0-9].*/, "", v)
+          if (min == "" || v + 0 < min + 0) min = v
+        }
+        END {
+          if (def == "") { print "no"; exit }
+          e = (min != "") ? min : def
+          print (e + 0 >= 450 ? "ok" : "no")
+        }' "${have[@]}" 2>/dev/null) || r=no
+      [ "$r" = ok ] || r=no
+    fi
+    printf '%s\n' "$r" >"$c" 2>/dev/null || return 1
+  else
+    read -r r <"$c" 2>/dev/null || true
+  fi
+  [ "$r" = ok ]
+}
+
 # Hold to talk. Everything of one press lives in its own private folder,
 # $d/press-<token>/ (the recording and its .part and .missed, the recorder's
 # pid, the stop flag, the "unchecked", "recording", "cancel", "ended" and "rc"
@@ -6324,11 +6372,15 @@ friday_hold() {
       local mode="${2:-}" delay="${FRIDAY_HOLD_DELAY:-0.4}" most=30
       if $latch; then date +%s%3N >"$p/latched"; delay=0; most=120; fi
       # Record at press: the microphone opens now, for a hold that may turn out
-      # to be a tap. Never when panic is on (voice is ready: checked above).
+      # to be a tap. Never when panic is on or voice is not ready (both checked
+      # above), nor where a tap would move a Bluetooth headset to its call profile.
+      # (No process here: the switch file is looked at before grep is.)
       local early=false
-      if [[ ! "$delay" =~ ^0*\.?0*$ ]] && friday_feature_on listen-at-press && [ ! -e "$(friday_panic_file)" ]; then
-        early=true
-        : >"$p/early"
+      if [[ ! "$delay" =~ ^0*\.?0*$ ]] \
+          && { [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" ] || friday_feature_on listen-at-press; } \
+          && friday_wp_wait_ok "$d"; then
+        # (The mark is how the release knows; a folder that cannot take it is not recorded at the press.)
+        if : >"$p/early" 2>/dev/null; then early=true; fi
       fi
       (
         # The recorder inherits this: a release signal that comes before it
@@ -6339,7 +6391,7 @@ friday_hold() {
         # lost-audio check on them: that starts at the first frame it gets, so
         # a slow start-up needs no allowance. Voice typing is typed in front
         # of you and nothing is run from it, so it is not checked.
-        local nocheck="" cpid="" rc=0 hold=true m=""
+        local nocheck="" cpid="" rc=0 hold=true
         [ "$mode" != "--type" ] || nocheck="--no-gap-check"
         if $early; then
           friday-ctl listen record "$p/rec.wav" --max "$most" --stop-flag "$p/stop" --decide "$p/mode" $nocheck &
@@ -6409,15 +6461,14 @@ friday_hold() {
         [ ! -e "$p/orphan" ] || friday_hold_rm "$p"
         # A tap that was heard from the press on: its release has gone on to the ask
         # box, and nothing of it is kept.
-        if $early && ! $hold; then
-          read -r m <"$p/mode" 2>/dev/null || true
-          [ "$m" != tap ] || friday_hold_rm "$p"
-        fi
+        # (Any press that was not a hold and was not cancelled: a tap, or one nobody could
+        # decide because its folder cannot be written.)
+        if $early && ! $hold && [ ! -e "$p/cancel" ]; then friday_hold_rm "$p"; fi
       ) </dev/null >/dev/null 2>&1 &
       disown 2>/dev/null || true
       ;;
     end)
-      local tok="" p
+      local tok="" rpid="" p
       read -r tok <"$d/pressed" 2>/dev/null || true
       p="$d/press-$tok"
       # The release of the press that stopped a latched recording, or of the
@@ -6444,10 +6495,16 @@ friday_hold() {
       if [ -z "$tok" ] || [ ! -d "$p" ] || ! ( set -C; : >"$p/stop" ) 2>/dev/null; then
         # (A cancel may have come between the look above and the claim.)
         if [ -e "$p/cancel" ]; then friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0; fi
+        # The flag could not be made (a full or read-only folder): the recorder is told by
+        # signal as well, and gives up by itself 0.6 s after the press when nobody decides.
+        if [ -d "$p" ] && [ ! -e "$p/ended" ]; then
+          read -r rpid <"$p/rec.pid" 2>/dev/null || true
+          [ -z "$rpid" ] || kill -USR1 "$rpid" 2>/dev/null || true
+        fi
         [ "${2:-}" = "--type" ] && return 0
         exec bash "$0" ask
       fi
-      local i text rc=0 rpid="" why="" crc="" rec="$p/rec.wav" typewin="" tap=false
+      local i text rc=0 why="" crc="" rec="$p/rec.wav" typewin="" tap=false
       read -r rpid <"$p/rec.pid" 2>/dev/null || true
       if [ -e "$p/early" ]; then
         # Heard from the press on: a tap unless the hold timer got there first
