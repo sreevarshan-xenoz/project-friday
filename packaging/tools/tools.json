@@ -27,17 +27,17 @@
   },
   "llmfit": {
     "repo": "AlexsJones/llmfit",
-    "version": "1.1.26",
+    "version": "1.1.27",
     "license": "MIT",
     "about": "says which local models fit this computer (friday local-ai fit)",
     "assets": {
       "linux-x86_64": {
         "name": "llmfit-v{version}-x86_64-unknown-linux-musl.tar.gz",
-        "sha256": "d8b509a1a22d0285862dbb7278f16c3070d1272b1ad1aeefe0e6ab0d884309f1"
+        "sha256": "1bf2ffd4797360f6b5aabcedf58193348763f89f4e5209d07f3f20d0f27c3759"
       },
       "windows-x86_64": {
         "name": "llmfit-v{version}-x86_64-pc-windows-msvc.zip",
-        "sha256": "5c6dfa8e7b8ab4e8bdd267f107b2f892eedfe02245eb5ef3e37503f1ae468173"
+        "sha256": "019204e80bf3e2da16208833bd0b93445ed3e83dd33113b65a53d88e9030a118"
       }
     },
     "smoke": {
