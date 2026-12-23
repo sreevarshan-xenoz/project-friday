@@ -326,7 +326,7 @@ function Start-Stack([string]$name, [hashtable]$extra = @{}, [switch]$Stub) {
         LOCALAPPDATA = (Join-Path $P 'local'); APPDATA = (Join-Path $P 'roaming')
         TEMP = (Join-Path $P 'tmp'); TMP = (Join-Path $P 'tmp')
         FRIDAY_SESSION = ('seen-' + $PID + '-' + $name)
-        FRIDAY_TEST_APP_DIRS = $menuDirs; FRIDAY_TEST_PLACES = $bins; FRIDAY_LAUNCH_SEEN_SECS = '4'
+        FRIDAY_TEST_APP_DIRS = $menuDirs; FRIDAY_TEST_PLACES = $bins; FRIDAY_LAUNCH_SEEN_SECS = '6'
         FAKE_MODEL_PORT = "$port"; FAKE_MODEL_PAUSE = '0'; FAKE_MODEL_CALL_LOG = (Join-Path $P 'calls')
         PATH = ($nobin + ';' + [Environment]::GetEnvironmentVariable('PATH'))
     }
@@ -457,6 +457,15 @@ function State-Field($stack, [string]$id, [string]$field) {
     foreach ($g in $all) { if ([string]$g.id -eq $id) { $v = $g.$field; if ($v) { return [string]$v } } }
     return ''
 }
+# The stage lines timings.jsonl holds for one request id, in file order.
+function Timing-Lines($stack, [string]$id) {
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($l in (Lines-Of (Join-Path $stack.P 'timings.jsonl'))) {
+        try { $o = $l | ConvertFrom-Json } catch { continue }
+        if ([string]$o.goal_id -eq $id) { $out.Add($o) }
+    }
+    return $out.ToArray()
+}
 function Ctl-Cancel($stack, [string]$id) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ctlExe; $psi.Arguments = (Join-Args @('cancel', '--id', $id))
@@ -545,7 +554,7 @@ try {
     $live = -1; $null = Wait-Until 10 { $script:live = Live-Watches $session; $script:live -eq 1 }
     if ($live -eq 1) { Pass 'a watch is open while it waits (and the host answered another call meanwhile)' } else { Fail "open watches while waiting: $live" }
     $waiter.Dispose()
-    if (Wait-Until 10 { (Live-Watches $session) -eq 0 }) { Pass 'the connection closing ended the watch at once (long before its 10 s bound)' } else { Fail 'the watch stayed open after its connection closed' }
+    if (Wait-Until 5 { (Live-Watches $session) -eq 0 }) { Pass 'the connection closing ended the watch at once (within 5 s, its bound is 10 s)' } else { Fail 'the watch stayed open after its connection closed' }
     # At most 4 watch connections are open at once; a fifth is refused with a plain answer, and the host goes on serving.
     $a = Row 'Seen None'; $id = [guid]::NewGuid().ToString()
     $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target; watch = $id; bound_ms = 10000 }
@@ -553,8 +562,12 @@ try {
     $fifth = Host-Call $session 'windows.watchwindow' @{ id = $id }
     if (-not $fifth.ok -and $fifth.error -eq 'Busy') { Pass 'a fifth watch connection is refused with a plain answer (Busy)' } else { Fail "the fifth watch connection: $($fifth | ConvertTo-Json -Compress -Depth 3)" }
     if ((Live-Watches $session) -eq 1) { Pass '(the host still answered another call, and the watch is still the one)' } else { Fail 'the host did not serve a call while four watches waited' }
+    # A cancel never waits, so it takes no slot: with all four taken it still ends the watch, well before its bound.
+    $cx = Host-Call $session 'windows.watchwindow' @{ id = $id; cancel = $true }
+    if ($cx.ok) { Pass 'a cancel was served while all four slots were taken' } else { Fail "the cancel with four waits open: $($cx | ConvertTo-Json -Compress -Depth 3)" }
+    if (Wait-Until 5 { (Live-Watches $session) -eq 0 }) { Pass 'and it ended the watch (within 5 s, its bound is 10 s)' } else { Fail 'the cancel did not end the watch while four waits were open' }
     foreach ($c in $waiters) { $c.Dispose() }
-    if (Wait-Until 10 { (Live-Watches $session) -eq 0 }) { Pass 'all closed: the hook is removed and the watch thread has ended (0 open)' } else { Fail 'a watch is still open after every connection closed' }
+    if (Wait-Until 5 { (Live-Watches $session) -eq 0 }) { Pass 'all closed: the hook is removed and the watch thread has ended (0 open)' } else { Fail 'a watch is still open after every connection closed' }
     $a = Row 'Seen One'; $id = [guid]::NewGuid().ToString()
     $o = Host-Call $session 'windows.openstart' @{ name = $a.name; key = $a.key; target = $a.target; watch = $id; bound_ms = 100 }
     $w = Host-Call $session 'windows.watchwindow' @{ id = $id }
@@ -565,7 +578,7 @@ try {
     if ($o.ok -and -not $o.output.seen -and -not $o.output.watching) { Pass 'an unknown watch id is answered "not seen", at once' } else { Fail 'an unknown watch id was not answered' }
     Stop-Fixtures
 
-    # ============ the daemon on the real host (the bound is 4 s) ============
+    # ============ the daemon on the real host (the bound is 6 s) ============
     Write-Host 'the daemon: an exact open is answered at once, then verified by the window'
     $c0 = Calls-Model $main; $v0 = Log-Count $main 'launch watch: verified'
     $r = Ask $main 'open Seen One'; $one = $r.RequestId
@@ -575,6 +588,14 @@ try {
     if ((State-Field $main $one 'evidence') -like 'checked:*') { Pass "with evidence: $(State-Field $main $one 'evidence')" } else { Fail "evidence: $(State-Field $main $one 'evidence')" }
     if ((Log-Count $main 'launch watch: verified') -gt $v0) { Pass '(the log names no window, only the effect)' } else { Fail 'no "verified" log line' }
     if (Wait-Until 20 { (Read-Text (Join-Path $main.P 'timings.jsonl')) -match '"verification"' }) { Pass 'the I0 verification stage was written from the window seen' } else { Fail 'no verification line in timings.jsonl' }
+    # The answer did not wait for the window: its own request's lines say the dispatch stage was written
+    # first, and the wait for the window began (verification: at minus the time it waited) only after it.
+    $lines = @(Timing-Lines $main $one)
+    $di = -1; $vi = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].stage -eq 'dispatch' -and $di -lt 0) { $di = $i }; if ($lines[$i].stage -eq 'verification') { $vi = $i } }
+    if ($di -ge 0 -and $vi -gt $di -and ([int64]$lines[$vi].at - [int64]$lines[$vi].ms) -ge ([int64]$lines[$di].at - 2)) {
+        Pass "the answer did not wait for the window: dispatched at $($lines[$di].at) ms, the wait began at $([int64]$lines[$vi].at - [int64]$lines[$vi].ms) ms"
+    } else { Fail "the dispatch stage did not come before the wait for the window: $(($lines | ForEach-Object { "$($_.stage)@$($_.at)/$($_.ms)" }) -join ' ')" }
     $leak = (Read-Text (Join-Path $main.P 'state.json')) + (Read-Text (Join-Path $main.P 'daemon.out')) + (Read-Text (Join-Path $main.P 'daemon.err'))
     if ($leak -notmatch 'friday fixture') { Pass 'no window title in the log or state.json' } else { Fail 'a window title reached the log or state' }
     if ((Live-Watches $session) -eq 0) { Pass 'at rest: the host has no watch open' } else { Fail 'the host still has a watch open' }
@@ -582,7 +603,10 @@ try {
     Write-Host 'no window, a window after the bound, a window after private mode began during the wait'
     $n0 = Log-Count $main 'launch watch: nothing seen'; $c0 = Calls-Model $main
     $r = Ask $main 'open Seen None'; $none = $r.RequestId
+    $nAtAnswer = Log-Count $main 'launch watch: nothing seen'
     Check-Answer $main $r $c0 'Seen None' 'open Seen None'
+    # The answer (dispatched) was in hand while the watch was still waiting: its end is logged only later.
+    if ($nAtAnswer -eq $n0 -and (State-Field $main $none 'effect') -eq 'dispatched') { Pass 'the answer came first: the watch had not ended when it was given' } else { Fail "the watch had already ended ($nAtAnswer vs $n0) or effect=$(State-Field $main $none 'effect')" }
     if (Wait-Until 40 { (Log-Count $main 'launch watch: nothing seen') -gt $n0 }) { Pass 'no window within the bound: nothing seen' } else { Fail 'the watch never ended' }
     if ((State-Field $main $none 'effect') -eq 'dispatched') { Pass 'the answer stays dispatched' } else { Fail "effect=$(State-Field $main $none 'effect')" }
     $n0 = Log-Count $main 'launch watch: nothing seen'
@@ -612,8 +636,8 @@ try {
     $k0 = Log-Count $main 'ended by a cancel'
     $r = Ask $main 'open Seen None'; $cid = $r.RequestId
     Ctl-Cancel $main $cid
-    if (Wait-Until 15 { (Log-Count $main 'ended by a cancel') -gt $k0 }) { Pass 'the cancel ended the watch (no wait for the bound)' } else { Fail 'no end after the cancel' }
-    if (Wait-Until 10 { (Live-Watches $session) -eq 0 }) { Pass 'and the host closed its watch' } else { Fail 'the host still has the watch open after the cancel' }
+    if (Wait-Until 4 { (Log-Count $main 'ended by a cancel') -gt $k0 }) { Pass 'the cancel ended the watch (within 4 s, its bound is 6 s)' } else { Fail 'no end after the cancel' }
+    if (Wait-Until 4 { (Live-Watches $session) -eq 0 }) { Pass 'and the host closed its watch' } else { Fail 'the host still has the watch open after the cancel' }
     if ((State-Field $main $cid 'effect') -eq 'dispatched') { Pass 'the answer stays dispatched' } else { Fail "effect=$(State-Field $main $cid 'effect')" }
 
     Write-Host 'the host killed during the wait'
