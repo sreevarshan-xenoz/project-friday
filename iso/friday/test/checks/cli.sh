@@ -5628,7 +5628,8 @@ trap 'exit 0' TERM
 sleep 30 & wait
 STUB
 chmod +x "$S/quickshell"
-sh_env=(env FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY=wayland-test FRIDAY_SHELL_BACKOFF=0)
+mkdir -p "$SH/drm"
+sh_env=(env FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY=wayland-test FRIDAY_SHELL_BACKOFF=0 FRIDAY_DRM_DIR="$SH/drm")
 waitfor() { local i; for i in $(seq 50); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 started() { [[ "$(cat "$SH/count" 2>/dev/null)" == "$1" ]] && [[ -f "$SH/qs.pid" ]] && kill -0 "$(cat "$SH/qs.pid")" 2>/dev/null; }
 
@@ -5670,6 +5671,24 @@ contains "on real hardware the first start uses the graphics card" "$(cat "$LOG"
 contains "two crashes in a row switch to software" "$(cat "$LOG")" "qs-start 3 backend=software"
 contains "and it says so" "$(cat "$SH/err")" "drawing it in software"
 "${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"
+# A computer whose only display adapter is virtual (virtio-gpu here) draws in
+# software from the first start: Mesa would draw OpenGL on the CPU anyway, at
+# three times the memory. Any real adapter beside it keeps the graphics card.
+# (Each card also has connector folders, card0-HDMI-A-1, whose device/uevent has no PCI_ID: they must not count.)
+drm() { rm -rf "$SH/drm"; mkdir -p "$SH/drm"; local i=0 spec; for spec in "$@"; do mkdir -p "$SH/drm/card$i/device" "$SH/drm/card$i-Virtual-1/device"; printf '%s\n' "$spec" | tr ',' '\n' >"$SH/drm/card$i/device/uevent"; printf 'DEVTYPE=drm_minor\n' >"$SH/drm/card$i-Virtual-1/device/uevent"; i=$((i+1)); done; }
+shell_backend() { : >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"; "${sh_env[@]}" "$@" bash "$F" shell start 2>/dev/null & SUP=$!; waitfor "started 1"; grep -o 'backend=[a-z]*' "$LOG"; "${sh_env[@]}" bash "$F" shell stop; waitfor "! kill -0 $SUP 2>/dev/null"; }
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050"
+contains "only a virtio display adapter: software" "$(shell_backend)" "backend=software"
+contains "...unless FRIDAY_SHELL_RENDER=gpu" "$(shell_backend FRIDAY_SHELL_RENDER=gpu)" "backend=gpu"
+drm "DRIVER=simple-framebuffer"
+contains "only a firmware framebuffer: software" "$(shell_backend)" "backend=software"
+drm "DRIVER=virtio-pci,PCI_ID=1AF4:1050" "DRIVER=i915,PCI_ID=8086:46A6"
+contains "a real adapter beside the virtual one: graphics card" "$(shell_backend)" "backend=gpu"
+drm "DRIVER=amdgpu,PCI_ID=1002:73BF"
+contains "a real adapter: graphics card" "$(shell_backend)" "backend=gpu"
+drm
+contains "no adapter listed: graphics card" "$(shell_backend)" "backend=gpu"
+rm -rf "$SH/drm"; mkdir -p "$SH/drm"
 rm -f "$S/systemd-detect-virt"
 
 : >"$LOG"; rm -f "$SH/count" "$SH/qs.pid"

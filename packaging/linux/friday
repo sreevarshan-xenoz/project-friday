@@ -1825,8 +1825,30 @@ friday_lock_conf() {
 
 # Whether FRIDAY Shell should draw in software: FRIDAY_SHELL_RENDER=software,
 # or (the default, auto) in VirtualBox, VMware and Parallels, whose virtual
-# graphics make Quickshell die with "Wayland connection ... fatal error".
+# graphics make Quickshell die with "Wayland connection ... fatal error", and
+# on a computer whose only display adapter is virtual (virtio, QXL, Bochs,
+# VMware, VirtualBox, Hyper-V, a firmware framebuffer): there Mesa draws
+# OpenGL on the CPU (llvmpipe) and quickshell holds about 500 MB, where Qt's
+# own software renderer holds about 160 MB for the same shell. (Only FRIDAY
+# Shell's own look: Material and Pop use effects that need the OpenGL one.)
 # gpu never; a QT_QUICK_BACKEND the person set is left alone.
+# (FRIDAY_DRM_DIR is for the tests: a copy of /sys/class/drm.)
+shell_virtual_display_only() {
+  local c k v id drv seen=0
+  for c in "${FRIDAY_DRM_DIR:-/sys/class/drm}"/card[0-9] "${FRIDAY_DRM_DIR:-/sys/class/drm}"/card[0-9][0-9]; do
+    [ -r "$c/device/uevent" ] || continue
+    id="" drv=""
+    while IFS='=' read -r k v; do
+      case "$k" in PCI_ID) id=${v%%:*} ;; DRIVER) drv=$v ;; esac
+    done <"$c/device/uevent"
+    case "${id,,}$drv" in
+      1af4*|1b36*|1234*|15ad*|80ee*|1414*|*simple-framebuffer|*simpledrm|*vkms) seen=1 ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$seen" = 1 ]
+}
+
 shell_software_render() {
   [ -z "${QT_QUICK_BACKEND:-}" ] || return 1
   case "${FRIDAY_SHELL_RENDER:-auto}" in
@@ -1836,7 +1858,8 @@ shell_software_render() {
   case "$(systemd-detect-virt --vm 2>/dev/null || true)" in
     oracle|vmware|parallels) return 0 ;;
   esac
-  return 1
+  case "${1:-}" in */material/*|*/pop/*) return 1 ;; esac
+  shell_virtual_display_only
 }
 
 shell_supervise() {
@@ -1844,7 +1867,7 @@ shell_supervise() {
   echo $$ >"$pidfile"
   rm -f "$pidfile.restart"
   trap 'stopping=1; [ -n "$qs" ] && kill -TERM "$qs" 2>/dev/null' TERM INT HUP
-  if shell_software_render; then software=1; echo "friday: drawing FRIDAY Shell in software (virtual machine graphics)" >&2; fi
+  if shell_software_render "$dir"; then software=1; echo "friday: drawing FRIDAY Shell in software (virtual machine graphics)" >&2; fi
   while [ "$stopping" = 0 ]; do
     if [ "$software" = 1 ]; then QT_QUICK_BACKEND=software quickshell -n -p "$dir" &
     else quickshell -n -p "$dir" &
