@@ -6311,6 +6311,14 @@ friday_hold() {
         [ "${2:-}" = "--type" ] && notify-send -a FRIDAY "FRIDAY" "Voice typing needs voice first: friday voice setup" 2>/dev/null
         return 0
       fi
+      # The panic switch always wins: no microphone at all, at the press or after 0.4 s.
+      # (The path of friday_panic_file, read without a process.) One notice, the same
+      # card the ask shows; the release then opens the ask, which says so too.
+      if [ -e "${XDG_STATE_HOME:-$HOME/.local/state}/friday/panic" ]; then
+        rmdir "$p" 2>/dev/null || true
+        friday_panic_notice -- "FRIDAY is stopped" "The panic switch is on, so FRIDAY is not listening. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
+        return 0
+      fi
       # Held past the delay: record until the release (or 30 s at most).
       # Latched: at once, until the next press (or 2 minutes).
       local mode="${2:-}" delay="${FRIDAY_HOLD_DELAY:-0.4}" most=30
