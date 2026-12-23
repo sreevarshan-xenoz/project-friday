@@ -6303,7 +6303,7 @@ friday_wp_wait_ok() {
 # no sign of listening. Who decides is one file, $p/mode, made once with noclobber
 # (the recorder's own `--decide` claim is the same): the delay's timer claims
 # "hold"; the release claims "tap". A tap is thus never part of a hold: the
-# recorder ends at once with nothing written, nothing transcribed, and the press's
+# recorder ends at once, FRIDAY writes no file of it, nothing is transcribed, and the press's
 # own subshell takes the folder away. Off, or with panic on, or with delay 0 (a
 # latched voice typing, `toggle`, the pet's own 0.4 s press): the recorder starts
 # after the delay, as it always did.
@@ -9263,7 +9263,7 @@ routine-offer|After FRIDAY does the same desktop steps three times, the answer o
 event-tasks|Standing tasks that start when a download finishes, a file changes or an app opens (local events only)
 capture-receipt|Before the first word, the answer says what was sent: the app, its text and size or a screenshot, what was masked
 dictation-latch|Tap Super+Shift+Y twice to keep voice typing without holding it; the next press types the words
-listen-at-press|On Linux, with voice set up, the microphone opens the moment you press Super+Y or Super+Shift+Y, before FRIDAY knows whether it is a tap or a hold, so the first word of a hold is heard. A tap keeps nothing: what was heard stays in memory, is never written to disk or transcribed, and the recorder ends at once. Your desktop's microphone indicator blinks for up to 0.4 seconds on every tap. Never while voice is not set up or panic is on. Off: the microphone opens only after the key has been held 0.4 seconds, and the first words of a hold are lost
+listen-at-press|On Linux, with voice set up, the microphone opens the moment you press Super+Y or Super+Shift+Y, before FRIDAY knows whether it is a tap or a hold, so the first word of a hold is heard. A tap keeps nothing: what was heard stays in memory, FRIDAY writes no file of it, it is never transcribed, and the recorder ends at once. Your desktop's microphone indicator blinks for up to 0.4 seconds on every tap. Not while voice is not set up or panic is on (holding then opens no microphone at all), and only where a tap cannot move a Bluetooth headset to its call mode: WirePlumber 0.5.19 or later, which waits at least 450 ms before switching. Elsewhere, and with the switch off, the microphone opens only after the key has been held 0.4 seconds, and the first words of a hold are lost
 past-answers|What did you tell me about X last week, and friday answers search: past answers with their dates, read on this computer
 answer-cards|Answers show tables and steps, and each code block gets its own Copy
 blank-secret-fields|Password and card fields the window shows are painted over before a screenshot of it leaves
