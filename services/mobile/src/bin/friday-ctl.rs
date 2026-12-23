@@ -2039,6 +2039,11 @@ async fn main() -> std::process::ExitCode {
                         None => Some(friday_mobile::listen::HOLD_MAX_SECS),
                         Some(i) => raw.get(i + 1).and_then(|s| s.parse().ok()),
                     };
+                    let decide_at = raw.iter().position(|a| a == "--decide");
+                    if decide_at.is_some_and(|i| raw.get(i + 1).is_none()) {
+                        eprintln!("friday-ctl: --decide needs a file");
+                        return std::process::ExitCode::from(2);
+                    }
                     match max {
                         Some(max) => {
                             std::process::ExitCode::from(friday_mobile::listen::run_record(
@@ -2049,10 +2054,7 @@ async fn main() -> std::process::ExitCode {
                                     .position(|a| a == "--stop-flag")
                                     .and_then(|i| raw.get(i + 1))
                                     .map(String::as_str),
-                                raw.iter()
-                                    .position(|a| a == "--decide")
-                                    .and_then(|i| raw.get(i + 1))
-                                    .map(String::as_str),
+                                decide_at.and_then(|i| raw.get(i + 1)).map(String::as_str),
                             ))
                         }
                         None => {

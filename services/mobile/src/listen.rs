@@ -1186,6 +1186,13 @@ pub fn run_record(
     stop_flag: Option<&str>,
     decide: Option<&str>,
 ) -> u8 {
+    if decide.is_some() {
+        // What a tap heard is in this process's memory only: no core dump of it.
+        // SAFETY: a plain prctl on this process.
+        unsafe {
+            libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        }
+    }
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: a two-int array for pipe2 to fill in.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -1199,7 +1206,7 @@ pub fn run_record(
     // The press is looked at on every frame, not only when the signal comes:
     // the signal only makes the stop quicker, so one that was never sent, or
     // came too early, costs at most a frame.
-    let watch = stop_flag.map(PressWatch::new);
+    let watch = stop_flag.map(|f| PressWatch::new(f, decide));
     // A release before the handler was in place was ignored (the caller starts
     // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
     match watch.as_ref().map(PressWatch::state) {
@@ -1747,7 +1754,16 @@ enum PressState {
     Held,
     Stopped,
     Cancelled,
+    /// A press that was to be told hold or tap and never was, within [`DECIDE_MS`] of
+    /// the recorder's start (its folder cannot be written, or the claim never came):
+    /// nothing is kept, the recorder ends.
+    Undecided,
 }
+
+/// How long a press may stay undecided (neither the hold timer nor the release made
+/// the `decide` file): the hold timer claims at 0.4 s.
+#[cfg(unix)]
+const DECIDE_MS: u64 = 600;
 
 /// A hold's press folder, looked at while the microphone is open: its stop
 /// flag (the key came up), its cancel mark or its absence (cancelled).
@@ -1756,11 +1772,14 @@ struct PressWatch {
     dir: std::path::PathBuf,
     stop: std::path::PathBuf,
     cancel: std::path::PathBuf,
+    /// The `decide` file and when the recorder began, while the press is undecided.
+    decide: Option<(std::path::PathBuf, std::time::Instant)>,
+    decided: std::cell::Cell<bool>,
 }
 
 #[cfg(unix)]
 impl PressWatch {
-    fn new(stop_flag: &str) -> Self {
+    fn new(stop_flag: &str, decide: Option<&str>) -> Self {
         let stop = std::path::PathBuf::from(stop_flag);
         let dir = match stop.parent() {
             Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
@@ -1770,7 +1789,36 @@ impl PressWatch {
             cancel: dir.join("cancel"),
             dir,
             stop,
+            decide: decide.map(|d| (std::path::PathBuf::from(d), std::time::Instant::now())),
+            decided: std::cell::Cell::new(false),
         }
+    }
+
+    /// Milliseconds until the press must be decided, while it is not.
+    fn undecided_in(&self) -> Option<libc::c_int> {
+        let (_, born) = self.decide.as_ref()?;
+        if self.decided.get() {
+            return None;
+        }
+        let left = DECIDE_MS.saturating_sub(born.elapsed().as_millis() as u64);
+        Some(left as libc::c_int + 5)
+    }
+
+    /// Whether the decide file names a hold or a tap by now (read once the time is up;
+    /// a file that is absent, or stays empty, is not a decision).
+    fn is_undecided(&self) -> bool {
+        let Some((file, born)) = &self.decide else {
+            return false;
+        };
+        if self.decided.get() || born.elapsed().as_millis() < DECIDE_MS as u128 {
+            return false;
+        }
+        let word = std::fs::read_to_string(file).unwrap_or_default();
+        if word.is_empty() {
+            return true;
+        }
+        self.decided.set(true);
+        false
     }
 
     fn state(&self) -> PressState {
@@ -1778,6 +1826,8 @@ impl PressWatch {
             PressState::Cancelled
         } else if self.stop.exists() {
             PressState::Stopped
+        } else if self.is_undecided() {
+            PressState::Undecided
         } else {
             PressState::Held
         }
@@ -1816,6 +1866,12 @@ impl PipeFeed {
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // No core dump of what the recorder holds either (kept across exec).
+                let none = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::setrlimit(libc::RLIMIT_CORE, &none);
                 Ok(())
             });
         }
@@ -1849,8 +1905,10 @@ impl PipeFeed {
                         self.buf.clear();
                         return Pull::Nothing;
                     }
-                    // What the pipe holds is still read (and counted) by the caller.
-                    Some(PressState::Stopped) => {
+                    // What the pipe holds is still read (and counted) by the caller. A press
+                    // that was never decided ends like a release: the claim finds no word
+                    // and it is a tap, nothing kept.
+                    Some(PressState::Stopped | PressState::Undecided) => {
                         self.stopped = true;
                         self.stop = None;
                         return Pull::Nothing;
@@ -1881,6 +1939,15 @@ impl PipeFeed {
             let watched = self.watch.is_some() && !self.stopped && !self.cancelled;
             if watched && !(0..=WATCH_MS).contains(&wait_ms) {
                 wait_ms = WATCH_MS;
+            }
+            // Woken when the time to decide is up, not a poll: one wait to a known moment.
+            if let Some(left) = self
+                .watch
+                .as_ref()
+                .filter(|_| watched)
+                .and_then(PressWatch::undecided_in)
+            {
+                wait_ms = wait_ms.min(left);
             }
             let mut fds = [
                 libc::pollfd {
