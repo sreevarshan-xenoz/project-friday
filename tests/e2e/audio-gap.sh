@@ -664,7 +664,7 @@ release_near_delay() { # MS
       *) bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]" ;;
     esac
   done
-  local heard; heard=$(wc -l <"$HOME/whisper-calls" 2>/dev/null || echo 0)
+  local heard=0; [[ ! -e "$HOME/whisper-calls" ]] || heard=$(wc -l <"$HOME/whisper-calls")
   sleep 0.6
   if [[ $bad -eq 0 && ! -s "$HOME/notes" && $heard -eq $asks ]] && quiet_after; then
     ok "hold: 20 releases $ms ms after the press (the delay is 400): $taps taps, $asks asks, each exactly one, only the asks heard, no notice, nothing left"
