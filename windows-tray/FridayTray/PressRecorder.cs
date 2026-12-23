@@ -51,8 +51,10 @@ internal sealed class PressRecorder : IDisposable
     /// <summary>Starts the hook's thread and waits (a moment) until the hook is in or refused.</summary>
     private bool StartHookThread()
     {
-        using var ready = new ManualResetEventSlim();
+        // Not disposed here: a thread that starts after the wait below gave up still sets it.
+        var ready = new ManualResetEventSlim();
         var installed = false;
+        var givenUp = 0;
         var thread = new Thread(() =>
         {
             var hook = Native.SetWindowsHookExW(Native.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_hookProc), Native.GetModuleHandleW(null), 0);
@@ -64,13 +66,20 @@ internal sealed class PressRecorder : IDisposable
             ready.Set();
             if (!installed)
                 return;
+            // Too late: this press already went the old order, so the hook goes at once.
+            if (Interlocked.Exchange(ref givenUp, 1) != 0)
+            {
+                Native.UnhookWindowsHookEx(hook);
+                return;
+            }
             // Blocked here, with no polling, until the press is over (WM_QUIT): the hook's callbacks run in this call.
             while (Native.GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
             Native.UnhookWindowsHookEx(hook);
         })
         { IsBackground = true, Name = "friday-press-hook" };
         thread.Start();
-        ready.Wait(TimeSpan.FromSeconds(2));
+        if (!ready.Wait(TimeSpan.FromSeconds(2)) && Interlocked.Exchange(ref givenUp, 1) == 0)
+            return false;
         return installed;
     }
 
