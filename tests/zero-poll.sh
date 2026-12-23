@@ -4,6 +4,8 @@
 # (code before the file's `#[cfg(test)]` only; test files such as tests.rs and *_tests.rs are skipped) and fails when one is not in
 # tests/zero-poll-allow.txt. Allow-list lines: `path|exact trimmed source line|reason`.
 # `tests/zero-poll.sh --list` prints the current findings in that format.
+# Only Rust is scanned. The short waits in packaging/linux/friday (friday_hold_word: up to 0.5 s for a
+# claim that lands a moment after its flag, only after a key release) are not a poll of anything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ALLOW=tests/zero-poll-allow.txt

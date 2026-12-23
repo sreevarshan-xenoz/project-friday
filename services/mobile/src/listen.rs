@@ -1174,10 +1174,13 @@ pub const EXIT_CANCEL: u8 = 6;
 ///
 /// `decide` (record at press, `listen-at-press`): the microphone is opened at the
 /// key press, before anyone knows whether it is a hold or a tap. Everything heard
-/// stays in memory. The file names who decides: the hold timer claims "hold" with
-/// it once the delay is over; the release claims "tap" if it comes first. A
-/// release that finds "tap" (its own claim, or the shell's) returns [`EXIT_TAP`]
-/// with nothing written and nothing transcribed.
+/// stays in memory. The file names who decided: only a release says "tap" (it
+/// claims by its own clock, before `hold_at`, the wall-clock moment in
+/// microseconds that the hold delay is over); "hold" is claimed by the shell's
+/// timer or, when `hold_at` is passed with no release, by this recorder, the same
+/// word, so a late timer or a late start cannot turn a hold into a tap. A
+/// release that finds "tap" returns [`EXIT_TAP`] with nothing written and nothing
+/// transcribed.
 #[cfg(unix)]
 pub fn run_record(
     path: &str,
@@ -1185,6 +1188,7 @@ pub fn run_record(
     check: bool,
     stop_flag: Option<&str>,
     decide: Option<&str>,
+    hold_at: Option<u64>,
 ) -> u8 {
     if decide.is_some() {
         // What a tap heard is in this process's memory only: no core dump of it.
@@ -1206,12 +1210,15 @@ pub fn run_record(
     // The press is looked at on every frame, not only when the signal comes:
     // the signal only makes the stop quicker, so one that was never sent, or
     // came too early, costs at most a frame.
-    let watch = stop_flag.map(|f| PressWatch::new(f, decide));
+    let hold_at = hold_at.map(|us| std::time::UNIX_EPOCH + std::time::Duration::from_micros(us));
+    let mut watch = stop_flag.map(|f| PressWatch::new(f, decide, hold_at));
     // A release before the handler was in place was ignored (the caller starts
     // this with SIGUSR1 ignored) but left the flag: seen now, no recorder needed.
-    match watch.as_ref().map(PressWatch::state) {
+    match watch.as_mut().map(PressWatch::state) {
         Some(PressState::Cancelled) => return EXIT_CANCEL,
         Some(PressState::Stopped) => {
+            // A release is seen before the recorder began: its word (hold, when the
+            // key was down past the delay) decides, and a hold has heard nothing.
             release_is_tap(decide);
             return EXIT_TAP;
         }
@@ -1293,32 +1300,33 @@ fn missed_file(path: &str) -> u8 {
     EXIT_MISSED
 }
 
-/// Whether the release that was just seen is a tap, by `decide`'s file (made
-/// with `create_new`, so exactly one claim wins and the loser reads its word):
-/// the release claims "tap" if nobody has; "hold" is the hold timer's. Without a
-/// file every release is a hold's. A file that cannot be made or read keeps nothing.
+/// Whether the release that was just seen is a tap, by `decide`'s file: the word
+/// of whoever claimed it ("tap" is the release's, by its own clock, "hold" the
+/// timer's or this recorder's). The release makes its claim a moment after its
+/// stop flag, so an absent or still empty file is waited for (half a second at
+/// most; the claimant writes at once). No word, or no file: a tap, nothing kept.
+/// Without a file every release is a hold's.
 #[cfg(unix)]
 fn release_is_tap(decide: Option<&str>) -> bool {
     let Some(path) = decide else { return false };
+    for _ in 0..250 {
+        match std::fs::read_to_string(path) {
+            Ok(word) if !word.is_empty() => return !word.starts_with("hold"),
+            _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    }
+    true
+}
+
+/// Claims "hold" in `decide`'s file when nobody has (`create_new`: exactly one
+/// claim wins; if the other was a "hold" too, nothing is different).
+#[cfg(unix)]
+fn claim_hold(path: &std::path::Path) {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    match opts.open(path) {
-        Ok(mut f) => {
-            let _ = std::io::Write::write_all(&mut f, b"tap\n");
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // The one that made it writes its word at once; wait for it.
-            for _ in 0..50 {
-                match std::fs::read_to_string(path) {
-                    Ok(word) if !word.is_empty() => return !word.starts_with("hold"),
-                    _ => std::thread::sleep(std::time::Duration::from_millis(2)),
-                }
-            }
-            true
-        }
-        Err(_) => true,
+    if let Ok(mut f) = opts.open(path) {
+        let _ = std::io::Write::write_all(&mut f, b"hold\n");
     }
 }
 
@@ -1329,6 +1337,7 @@ pub fn run_record(
     _check: bool,
     _stop_flag: Option<&str>,
     _decide: Option<&str>,
+    _hold_at: Option<u64>,
 ) -> u8 {
     4
 }
@@ -1754,16 +1763,7 @@ enum PressState {
     Held,
     Stopped,
     Cancelled,
-    /// A press that was to be told hold or tap and never was, within [`DECIDE_MS`] of
-    /// the recorder's start (its folder cannot be written, or the claim never came):
-    /// nothing is kept, the recorder ends.
-    Undecided,
 }
-
-/// How long a press may stay undecided (neither the hold timer nor the release made
-/// the `decide` file): the hold timer claims at 0.4 s.
-#[cfg(unix)]
-const DECIDE_MS: u64 = 600;
 
 /// A hold's press folder, looked at while the microphone is open: its stop
 /// flag (the key came up), its cancel mark or its absence (cancelled).
@@ -1772,14 +1772,14 @@ struct PressWatch {
     dir: std::path::PathBuf,
     stop: std::path::PathBuf,
     cancel: std::path::PathBuf,
-    /// The `decide` file and when the recorder began, while the press is undecided.
-    decide: Option<(std::path::PathBuf, std::time::Instant)>,
-    decided: std::cell::Cell<bool>,
+    /// Record at press: the `decide` file and the moment (wall clock) the hold
+    /// delay is over, until this recorder has claimed "hold" there.
+    claim: Option<(std::path::PathBuf, std::time::SystemTime)>,
 }
 
 #[cfg(unix)]
 impl PressWatch {
-    fn new(stop_flag: &str, decide: Option<&str>) -> Self {
+    fn new(stop_flag: &str, decide: Option<&str>, hold_at: Option<std::time::SystemTime>) -> Self {
         let stop = std::path::PathBuf::from(stop_flag);
         let dir = match stop.parent() {
             Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
@@ -1789,48 +1789,39 @@ impl PressWatch {
             cancel: dir.join("cancel"),
             dir,
             stop,
-            decide: decide.map(|d| (std::path::PathBuf::from(d), std::time::Instant::now())),
-            decided: std::cell::Cell::new(false),
+            claim: decide
+                .zip(hold_at)
+                .map(|(d, t)| (std::path::PathBuf::from(d), t)),
         }
     }
 
-    /// Milliseconds until the press must be decided, while it is not.
-    fn undecided_in(&self) -> Option<libc::c_int> {
-        let (_, born) = self.decide.as_ref()?;
-        if self.decided.get() {
-            return None;
-        }
-        let left = DECIDE_MS.saturating_sub(born.elapsed().as_millis() as u64);
-        Some(left as libc::c_int + 5)
+    /// Milliseconds until the hold delay is over, while "hold" is not claimed.
+    fn claim_in(&self) -> Option<libc::c_int> {
+        let (_, at) = self.claim.as_ref()?;
+        let left = at
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        Some(left.as_millis().min(60_000) as libc::c_int + 1)
     }
 
-    /// Whether the decide file names a hold or a tap by now (read once the time is up;
-    /// a file that is absent, or stays empty, is not a decision).
-    fn is_undecided(&self) -> bool {
-        let Some((file, born)) = &self.decide else {
-            return false;
-        };
-        if self.decided.get() || born.elapsed().as_millis() < DECIDE_MS as u128 {
-            return false;
-        }
-        let word = std::fs::read_to_string(file).unwrap_or_default();
-        if word.is_empty() {
-            return true;
-        }
-        self.decided.set(true);
-        false
-    }
-
-    fn state(&self) -> PressState {
+    fn state(&mut self) -> PressState {
         if !self.dir.is_dir() || self.cancel.exists() {
-            PressState::Cancelled
-        } else if self.stop.exists() {
-            PressState::Stopped
-        } else if self.is_undecided() {
-            PressState::Undecided
-        } else {
-            PressState::Held
+            return PressState::Cancelled;
         }
+        if self.stop.exists() {
+            // The release decides, by its own clock: nothing is claimed here.
+            return PressState::Stopped;
+        }
+        // The delay is over and the key is still down: a hold, the same claim the
+        // shell's timer makes (two claims of "hold" agree, so who is first does
+        // not matter, and a slow timer cannot turn a hold into a tap).
+        if let Some((file, at)) = &self.claim {
+            if std::time::SystemTime::now() >= *at {
+                claim_hold(file);
+                self.claim = None;
+            }
+        }
+        PressState::Held
     }
 }
 
@@ -1898,17 +1889,15 @@ impl PipeFeed {
         use std::os::fd::AsRawFd;
         loop {
             if !self.stopped && !self.cancelled {
-                match self.watch.as_ref().map(PressWatch::state) {
+                match self.watch.as_mut().map(PressWatch::state) {
                     Some(PressState::Cancelled) => {
                         self.cancelled = true;
                         self.ended = true;
                         self.buf.clear();
                         return Pull::Nothing;
                     }
-                    // What the pipe holds is still read (and counted) by the caller. A press
-                    // that was never decided ends like a release: the claim finds no word
-                    // and it is a tap, nothing kept.
-                    Some(PressState::Stopped | PressState::Undecided) => {
+                    // What the pipe holds is still read (and counted) by the caller.
+                    Some(PressState::Stopped) => {
                         self.stopped = true;
                         self.stop = None;
                         return Pull::Nothing;
@@ -1940,12 +1929,12 @@ impl PipeFeed {
             if watched && !(0..=WATCH_MS).contains(&wait_ms) {
                 wait_ms = WATCH_MS;
             }
-            // Woken when the time to decide is up, not a poll: one wait to a known moment.
+            // Woken when the hold delay is over, not a poll: one wait to a known moment.
             if let Some(left) = self
                 .watch
                 .as_ref()
                 .filter(|_| watched)
-                .and_then(PressWatch::undecided_in)
+                .and_then(PressWatch::claim_in)
             {
                 wait_ms = wait_ms.min(left);
             }
@@ -2905,23 +2894,62 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
 
     #[cfg(unix)]
     #[test]
-    fn a_release_is_a_tap_only_when_the_tap_claim_is_first() {
+    fn a_release_is_a_tap_by_the_word_in_the_decide_file() {
         let dir = std::env::temp_dir().join(format!("friday-decide-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mark = dir.join("mode");
         let mark = mark.to_str().unwrap();
         // No file given: every release is a hold's.
         assert!(!release_is_tap(None));
-        // Nobody decided: the release is a tap, and says so for whoever asks next.
+        // The release's own claim, "tap", is a tap; the timer's or recorder's "hold" is not.
+        std::fs::write(mark, "tap\n").unwrap();
         assert!(release_is_tap(Some(mark)));
-        assert_eq!(std::fs::read_to_string(mark).unwrap(), "tap\n");
-        assert!(release_is_tap(Some(mark)));
-        // The hold timer was first: this release is a hold's.
         std::fs::write(mark, "hold\n").unwrap();
         assert!(!release_is_tap(Some(mark)));
-        // A folder that is gone keeps nothing.
+        // The claim that comes a moment after the stop flag is waited for, not guessed.
+        std::fs::remove_file(mark).unwrap();
+        let late = mark.to_string();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::write(late, "hold\n").unwrap();
+        });
+        assert!(!release_is_tap(Some(mark)));
+        writer.join().unwrap();
+        // No claim at all (folder gone): nothing is kept.
         let _ = std::fs::remove_dir_all(&dir);
         assert!(release_is_tap(Some(mark)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_recorder_claims_hold_when_the_delay_is_over_without_a_release() {
+        let dir = std::env::temp_dir().join(format!("friday-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = dir.join("stop");
+        let mode = dir.join("mode");
+        let now = std::time::SystemTime::now();
+        let soon = now + std::time::Duration::from_secs(30);
+        let mut w = PressWatch::new(stop.to_str().unwrap(), mode.to_str(), Some(soon));
+        // Not over yet: held, nothing claimed, and a wait to the known moment.
+        assert!(matches!(w.state(), PressState::Held));
+        assert!(!mode.exists());
+        assert!(w.claim_in().is_some_and(|ms| ms > 25_000));
+        // Over (a recorder that started late, or a timer that did): hold is claimed.
+        let mut w = PressWatch::new(stop.to_str().unwrap(), mode.to_str(), Some(now));
+        assert!(matches!(w.state(), PressState::Held));
+        assert_eq!(std::fs::read_to_string(&mode).unwrap(), "hold\n");
+        assert!(w.claim_in().is_none());
+        // The release's word is never overwritten, and a stop it has made is not claimed over.
+        std::fs::write(&mode, "tap\n").unwrap();
+        let mut w = PressWatch::new(stop.to_str().unwrap(), mode.to_str(), Some(now));
+        assert!(matches!(w.state(), PressState::Held));
+        assert_eq!(std::fs::read_to_string(&mode).unwrap(), "tap\n");
+        std::fs::remove_file(&mode).unwrap();
+        std::fs::write(&stop, "").unwrap();
+        let mut w = PressWatch::new(stop.to_str().unwrap(), mode.to_str(), Some(now));
+        assert!(matches!(w.state(), PressState::Stopped));
+        assert!(!mode.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3476,7 +3504,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
     fn a_press_is_held_stopped_or_cancelled_by_its_folder() {
         let dir = std::env::temp_dir().join(format!("friday-press-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let w = PressWatch::new(dir.join("stop").to_str().unwrap(), None);
+        let mut w = PressWatch::new(dir.join("stop").to_str().unwrap(), None, None);
         assert!(matches!(w.state(), PressState::Held));
         std::fs::write(dir.join("stop"), "").unwrap();
         assert!(matches!(w.state(), PressState::Stopped));

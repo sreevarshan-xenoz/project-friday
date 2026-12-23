@@ -2044,6 +2044,13 @@ async fn main() -> std::process::ExitCode {
                         eprintln!("friday-ctl: --decide needs a file");
                         return std::process::ExitCode::from(2);
                     }
+                    let hold_at_at = raw.iter().position(|a| a == "--hold-at");
+                    let hold_at =
+                        hold_at_at.map(|i| raw.get(i + 1).and_then(|s| s.parse::<u64>().ok()));
+                    if hold_at == Some(None) {
+                        eprintln!("friday-ctl: --hold-at needs a time in microseconds since 1970");
+                        return std::process::ExitCode::from(2);
+                    }
                     match max {
                         Some(max) => {
                             std::process::ExitCode::from(friday_mobile::listen::run_record(
@@ -2055,6 +2062,7 @@ async fn main() -> std::process::ExitCode {
                                     .and_then(|i| raw.get(i + 1))
                                     .map(String::as_str),
                                 decide_at.and_then(|i| raw.get(i + 1)).map(String::as_str),
+                                hold_at.flatten(),
                             ))
                         }
                         None => {
@@ -2064,7 +2072,7 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
                 None => {
-                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check] [--stop-flag <file>] [--decide <file>]");
+                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check] [--stop-flag <file>] [--decide <file> [--hold-at <microseconds>]]");
                     std::process::ExitCode::from(2)
                 }
             },

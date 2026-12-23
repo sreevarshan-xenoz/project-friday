@@ -273,10 +273,11 @@ if [[ "\$1" == listen && "\$2" == record ]]; then
   done
   [ "\$RECORD_STUB" = tap ] && exit 5
   while [ ! -e "\$flag" ]; do sleep 0.05; done
-  # Record at press: the release claims "tap" if the hold timer has not claimed "hold"; a tap keeps nothing.
+  # Record at press: the release's own claim ("tap", or "hold" when the key was down past the delay)
+  # is waited for, as the real recorder does; a tap keeps nothing.
   if [ -n "\$decide" ]; then
-    ( set -C; echo tap >"\$decide" ) 2>/dev/null
-    [ "\$(cat "\$decide")" = hold ] || { echo "friday-ctl-tap-dropped" >> "$LOG"; exit 5; }
+    for ((k = 0; k < 100; k++)); do [ -s "\$decide" ] && break; sleep 0.02; done
+    [ "\$(cat "\$decide" 2>/dev/null)" = hold ] || { echo "friday-ctl-tap-dropped" >> "$LOG"; exit 5; }
   fi
   [ "\$RECORD_STUB" = missed ] && { : >"\$wav.missed"; exit 7; }
   echo RIFFstub >"\$wav"
