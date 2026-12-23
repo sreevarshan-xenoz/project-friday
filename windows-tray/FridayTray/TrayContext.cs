@@ -78,7 +78,6 @@ internal sealed class TrayContext : ApplicationContext
         // A lock, a disconnect or a sleep ends an open recording with nothing asked (events, no poll).
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerMode;
-        _ui = ui;
         _hotkeys.RegisterAll(EnvFile.Load(install.Paths.EnvFile));
         // When each clipboard text was copied: an old one isn't used as context.
         // FRIDAY's own copy and put-back while reading a selection don't
@@ -892,27 +891,38 @@ internal sealed class TrayContext : ApplicationContext
     /// </summary>
     private async Task OnHotkeyAsync(AskKind kind, uint pressMs)
     {
-        await _open.CancelAndWaitAsync(TimeSpan.FromSeconds(2));
+        // Of several fast presses only the newest runs.
+        var mine = Interlocked.Increment(ref _pressSeq);
+        var ended = await _open.CancelAndWaitAsync(TimeSpan.FromSeconds(2));
+        if (Volatile.Read(ref _pressSeq) != mine)
+            return;
+        if (!ended)
+        {
+            Notify("FRIDAY", "The last recording is still being closed. Press again in a moment.", ToolTipIcon.Info);
+            return;
+        }
         if (kind == AskKind.Plain)
             await AskOrTalkAsync(pressMs);
         else
             await AskAsync(kind);
     }
 
+    // Called on the system's own thread, and ended there at once (not posted to the UI thread, which may be busy,
+    // or asleep before it runs): OpenPress.Cancel and PressRecorder.Cancel touch no UI and are thread-safe.
     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
-            _ui.Post(_ => _open.Cancel(), null);
+            _open.Cancel();
     }
 
     private void OnPowerMode(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend)
-            _ui.Post(_ => _open.Cancel(), null);
+            _open.Cancel();
     }
 
-    private readonly SynchronizationContext _ui = null!;
     private readonly OpenPress _open = new();
+    private int _pressSeq;
 
     /// <summary>The key the ask chord is really bound to (a key picked in Settings is not Y).</summary>
     private uint AskKey() =>
@@ -936,20 +946,32 @@ internal sealed class TrayContext : ApplicationContext
             await AskOrTalkFromPressAsync(press, pressMs, key);
             return;
         }
-        // The old order: nothing listens until the delay is over.
-        await Task.Delay(Listening.HoldDelay);
-        if (!AskKeyHeld())
+        // The old order: nothing listens until the delay is over. It is the open press too, so a lock, sleep, panic
+        // or a new press ends it the same way, and nothing heard meanwhile is worked out.
+        using var discard = new CancellationTokenSource();
+        var entry = _open.Begin(discard.Cancel);
+        try
         {
-            await AskAsync(AskKind.Plain);
-            return;
+            try { await Task.Delay(Listening.HoldDelay, discard.Token); }
+            catch (OperationCanceledException) { return; }
+            if (!AskKeyHeld())
+            {
+                entry.End();
+                await AskAsync(AskKind.Plain);
+                return;
+            }
+            // Panic wins: a held key opens no microphone, and says why.
+            if (PanicSwitch.On(_install.Paths))
+            {
+                NotifyStopped();
+                return;
+            }
+            await TalkAsync(AskKeyHeld, discard.Token, key, () => AskAsync(AskKind.Plain), closed: entry.Closed);
         }
-        // Panic wins: a held key opens no microphone, and says why.
-        if (PanicSwitch.On(_install.Paths))
+        finally
         {
-            NotifyStopped();
-            return;
+            entry.End();
         }
-        await TalkAsync(AskKeyHeld, CancellationToken.None, key, () => AskAsync(AskKind.Plain));
     }
 
     private void NotifyStopped() =>
@@ -1090,7 +1112,7 @@ internal sealed class TrayContext : ApplicationContext
     /// If <paramref name="discard"/> is cancelled the listener is killed and nothing is asked. A tap
     /// that was over almost at once is <paramref name="onTap"/>. The one place `listen hold` starts.
     /// </summary>
-    private async Task TalkAsync(Func<bool> held, CancellationToken discard, string key, Func<Task>? onTap, PressRecorder? early = null)
+    private async Task TalkAsync(Func<bool> held, CancellationToken discard, string key, Func<Task>? onTap, PressRecorder? early = null, Action? closed = null)
     {
         string text;
         int code;
@@ -1114,6 +1136,9 @@ internal sealed class TrayContext : ApplicationContext
             // friday-ctl stops by itself after 30 s.
             while (held() && !p.HasExited && !discard.IsCancellationRequested)
                 await Task.Delay(30);
+            // Let go on the lock screen or a secure desktop: the key-up was never seen, and nothing heard there is used.
+            if (early is null && !discard.IsCancellationRequested && !Native.InputDesktopIsUsers())
+                discard = new CancellationToken(true);
             if (discard.IsCancellationRequested)
             {
                 // Thrown away: nothing is transcribed or asked.
@@ -1124,6 +1149,8 @@ internal sealed class TrayContext : ApplicationContext
                 early.InputClosed();
             else
             {
+                // Its input is closed: it is being worked out, and a new press no longer ends it.
+                closed?.Invoke();
                 try { p.StandardInput.Close(); } catch (IOException) { }
             }
             _icon.Text = "FRIDAY: working out what you said…";

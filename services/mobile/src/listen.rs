@@ -1426,7 +1426,10 @@ pub fn record_with(
 /// the same way) when the microphone is opened, so a test can tell it was not opened early;
 /// `FRIDAY_TEST_MIC_BUS` (`wired`) stands for a microphone that is clearly built in. A
 /// recorder that opens later hears only what comes after it opens, like a real microphone.
-/// A file that cannot be read is a microphone that cannot be opened.
+/// A file that cannot be read, or is not a regular file (a pipe or a device), is a microphone
+/// that cannot be opened. Not gated on debug builds, unlike `show_me.rs`'s controls file: the
+/// Windows CI step drives the installed release `friday-ctl` through these variables. They are
+/// read by nothing else, and the files are the caller's own.
 enum HoldMic {
     Real(friday_sensors::audio::Mic),
     Fake(FakeMic),
@@ -1467,7 +1470,8 @@ impl FakeMic {
         t0: Option<std::time::SystemTime>,
         now: std::time::SystemTime,
     ) -> Option<Self> {
-        if std::fs::metadata(path).ok()?.len() > FAKE_MIC_MAX_BYTES {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > FAKE_MIC_MAX_BYTES {
             return None;
         }
         let pcm = crate::speech::read_wav(&std::fs::read(path).ok()?).ok()?;
@@ -1602,7 +1606,7 @@ fn open_hold_mic(at_press: bool, signal: &HoldSignal) -> Result<HoldMic, u8> {
         .ok_or(4)
 }
 
-/// Hold-to-talk: records until stdin closes (the tray closes it when the key
+/// Hold-to-talk: records until stdin closes (with `--at-press`, until `end` or a close; the tray closes it when the key
 /// is let go), then prints what was said. Exit 0 with the text; 1 when
 /// nothing was caught; 7 when audio went missing while it listened (nothing
 /// is heard: the tray says so); 3 when voice isn't set up; 4 with no
@@ -3235,6 +3239,11 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
             samples: vec![1_000; 8_000],
         };
         std::fs::write(&wav, crate::speech::write_wav(&pcm)).unwrap();
+        // Only a regular file: a directory (or, on Unix, a pipe or a device) is no microphone.
+        let now = std::time::SystemTime::now();
+        assert!(FakeMic::open_at(&dir, None, now).is_none());
+        #[cfg(unix)]
+        assert!(FakeMic::open_at(Path::new("/dev/null"), None, now).is_none());
         // The clock is given, not read: it began 300 ms before this recorder opened.
         let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
         let ms = |n| t0 + std::time::Duration::from_millis(n);

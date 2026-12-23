@@ -21,6 +21,32 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     public static partial short GetAsyncKeyState(int vKey);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSG
+    {
+        public IntPtr Hwnd;
+        public uint Message;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int X, Y;
+    }
+
+    public const uint WM_QUIT = 0x0012;
+
+    /// <summary>Blocks until a message comes (no polling); 0 for WM_QUIT. Also what runs a low-level hook's callbacks on this thread.</summary>
+    [LibraryImport("user32.dll", EntryPoint = "GetMessageW")]
+    public static partial int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+
+    /// <summary>Only asks that the calling thread have a message queue (the first call makes one).</summary>
+    [LibraryImport("user32.dll", EntryPoint = "PeekMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PeekMessage(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
+
+    [LibraryImport("user32.dll", EntryPoint = "PostThreadMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PostThreadMessage(uint thread, uint msg, UIntPtr wParam, IntPtr lParam);
+
     [LibraryImport("user32.dll", SetLastError = true)]
     private static partial IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
 

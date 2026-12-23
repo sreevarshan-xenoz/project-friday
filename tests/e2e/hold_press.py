@@ -132,6 +132,7 @@ def main() -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--first-word")
     mode.add_argument("--marks", action="store_true")
+    ap.add_argument("--late-word", help="a word spoken after 0.7 s: a late hold must still have it")
     a = ap.parse_args()
     fails: list[str] = []
     if os.path.isdir(a.wav):
@@ -153,6 +154,13 @@ def main() -> int:
         if a.marks:
             return "first-word-frames=3" in text
         return re.search(rf"\b{re.escape(a.first_word or '')}\b", text, re.I) is not None
+
+    def wait_opened(p: Press) -> bool:
+        """True once the fake microphone has been opened (the process is up and running)."""
+        deadline = time.time() + 10
+        while p.opened_at() is None and time.time() < deadline:
+            time.sleep(0.02)
+        return p.opened_at() is not None
 
     def samples_heard(text: str) -> int | None:
         found = re.search(r"samples=(\d+)", text)
@@ -249,12 +257,21 @@ def main() -> int:
 
     # 4. A process killed before the tray said open never opens the microphone, however
     # late it starts.
+    # A second process, started after the first and told `open`, opens its microphone: that
+    # shows the first has had time to start too (a slow start cannot make this pass for nothing).
     p = make()
     p.start(say_open=False)
+    q = make()
+    q.start()
+    started = wait_opened(q)
     p.at(0.5)
     never = p.opened_at() is None
     p.kill()
-    check(never and p.opened_at() is None, "killed before `open`: the microphone was never opened")
+    q.kill()
+    check(
+        started and never and p.opened_at() is None,
+        "killed before `open`, started and waiting: the microphone was never opened",
+    )
 
     # 5. Twenty taps, ended both ways at different moments: no process, no file, no transcript.
     procs: list[subprocess.Popen[bytes]] = []
@@ -286,6 +303,11 @@ def main() -> int:
     code, text = p.finish()
     heard = samples_heard(text)
     check(code == 0 and text != "", f"a hold after a late start is heard ({code}, {text!r})")
+    if a.late_word:
+        check(
+            re.search(rf"\b{re.escape(a.late_word)}\b", text, re.I) is not None,
+            f"a hold after a late start has its first word ({a.late_word}) ({text!r})",
+        )
     if a.marks:
         check(
             heard is not None and heard >= int((1.8 - 0.7 - 0.35) * 16_000),
@@ -307,13 +329,14 @@ def main() -> int:
     # 8. The tray crashes after hold (input closes with no `end`): nothing is transcribed.
     p = make()
     p.start()
+    up = wait_opened(p)
     p.at(DELAY)
     p.say(b"hold\n")
     p.at(1.0)
     p.stdin().close()
     code, text = p.finish(timeout=20)
     check(
-        code == EXIT_TAP and text == "",
+        up and code == EXIT_TAP and text == "",
         f"the tray is gone after hold: nothing is transcribed ({code})",
     )
 

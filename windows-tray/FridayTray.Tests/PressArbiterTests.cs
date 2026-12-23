@@ -45,6 +45,19 @@ public class PressArbiterTests
     }
 
     [Fact]
+    public async Task A_hold_stays_a_hold_when_the_ui_side_was_held_up_for_a_second()
+    {
+        // The key was down 0.8 s. The hook (its own thread) saw the key-up at once, while the UI thread was
+        // busy for 1 s and only then asked for the verdict: the event's own time decides, not the late look.
+        var w = new World { Held = false, Now = 11_800 };
+        var a = w.Arbiter();
+        var hook = new Thread(() => a.KeyUp(10_800));
+        hook.Start();
+        hook.Join();
+        Assert.Equal(PressOutcome.Hold, await Within(a.DecideAsync(10_000, Delay, Grace)));
+    }
+
+    [Fact]
     public async Task A_key_up_event_after_the_delay_is_a_hold()
     {
         var w = new World();

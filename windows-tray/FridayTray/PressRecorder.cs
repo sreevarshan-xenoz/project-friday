@@ -12,8 +12,13 @@ namespace FridayTray;
 /// <c>hold</c> once the delay is over with the key still down, <c>end</c> when the key is up (it then closes the
 /// microphone and works out what was said). A tap is ended by killing it: nothing is transcribed. A low-level
 /// keyboard hook, installed only from the press until the verdict, gives the release its own time; it reads
-/// only whether an event is the ask key's release and keeps nothing. If the hook cannot be installed there is
-/// no recording at the press at all (<see cref="TryBegin"/> says so and the old order is used).
+/// only whether an event is the ask key's release and keeps nothing. The hook lives on its own small thread
+/// with a message loop (blocked in GetMessage, no polling) for the length of one press, not on the tray's UI
+/// thread: a UI thread that is busy for a second would otherwise deliver a real hold's key-up late, or Windows
+/// would skip the hook, and the hold would be taken for a tap. One thread per press rather than one for the
+/// tray's life: nothing idles between presses, and the hook is installed and removed by the thread that owns it.
+/// If the hook cannot be installed there is no recording at the press at all (<see cref="TryBegin"/> says so
+/// and the old order is used).
 /// </summary>
 internal sealed class PressRecorder : IDisposable
 {
@@ -22,7 +27,8 @@ internal sealed class PressRecorder : IDisposable
     private readonly TaskCompletionSource<Process?> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _lock = new();
     private readonly Native.HookProc _hookProc;
-    private IntPtr _hook;
+    private uint _hookThread;
+    private bool _hookInstalled;
     private Process? _process;
     private bool _killed, _holdSaid, _inputClosed, _taken;
 
@@ -37,9 +43,35 @@ internal sealed class PressRecorder : IDisposable
         _arbiter = arbiter;
         _key = key;
         _hookProc = HookProc;
-        _hook = Native.SetWindowsHookExW(Native.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_hookProc), Native.GetModuleHandleW(null), 0);
-        if (_hook != IntPtr.Zero)
+        _hookInstalled = StartHookThread();
+        if (_hookInstalled)
             _ = Task.Run(() => Start(start));
+    }
+
+    /// <summary>Starts the hook's thread and waits (a moment) until the hook is in or refused.</summary>
+    private bool StartHookThread()
+    {
+        using var ready = new ManualResetEventSlim();
+        var installed = false;
+        var thread = new Thread(() =>
+        {
+            var hook = Native.SetWindowsHookExW(Native.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_hookProc), Native.GetModuleHandleW(null), 0);
+            installed = hook != IntPtr.Zero;
+            // The thread has a message queue before anyone can post to it.
+            Native.PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
+            if (installed)
+                Interlocked.Exchange(ref _hookThread, Native.GetCurrentThreadId());
+            ready.Set();
+            if (!installed)
+                return;
+            // Blocked here, with no polling, until the press is over (WM_QUIT): the hook's callbacks run in this call.
+            while (Native.GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+            Native.UnhookWindowsHookEx(hook);
+        })
+        { IsBackground = true, Name = "friday-press-hook" };
+        thread.Start();
+        ready.Wait(TimeSpan.FromSeconds(2));
+        return installed;
     }
 
     /// <summary>The recorder for a press, or null when the keyboard hook could not be installed (the old order is used then).</summary>
@@ -47,7 +79,7 @@ internal sealed class PressRecorder : IDisposable
     {
         var arbiter = new PressArbiter(new PressDecision(pressMs, Listening.HoldDelay), held, NowMs, Native.InputDesktopIsUsers);
         var recorder = new PressRecorder(start, arbiter, key);
-        if (recorder._hook != IntPtr.Zero)
+        if (recorder._hookInstalled)
             return recorder;
         recorder.Dispose();
         return null;
@@ -129,11 +161,12 @@ internal sealed class PressRecorder : IDisposable
         return Native.CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
     }
 
+    /// <summary>Ends the hook's thread; it removes the hook itself (the thread that owns a hook removes it).</summary>
     private void RemoveHook()
     {
-        var hook = Interlocked.Exchange(ref _hook, IntPtr.Zero);
-        if (hook != IntPtr.Zero)
-            Native.UnhookWindowsHookEx(hook);
+        var thread = Interlocked.Exchange(ref _hookThread, 0);
+        if (thread != 0)
+            Native.PostThreadMessage(thread, Native.WM_QUIT, UIntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>The key is still down after the delay: tells the listener (a hold).</summary>
@@ -210,16 +243,26 @@ internal sealed class PressRecorder : IDisposable
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         if (afterHold && id != 0)
-        {
-            foreach (var name in new[] { $"friday-listen-{id}.wav", $"friday-hear-{id}.wav" })
-            {
-                try { File.Delete(Path.Combine(Path.GetTempPath(), name)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            }
-        }
+            _ = Task.Run(() => RemoveRecordings(p, id));
         // A process nobody took (a tap) is finished with here.
         if (!_taken)
         {
             try { p.Dispose(); } catch (InvalidOperationException) { }
+        }
+    }
+
+    /// <summary>After a tree kill: waits (bounded, off the calling thread) until the process is really gone, then deletes the recordings it may have left.</summary>
+    private static void RemoveRecordings(Process p, int id)
+    {
+        try { p.WaitForExit(3000); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { Thread.Sleep(500); }
+        foreach (var name in new[] { $"friday-listen-{id}.wav", $"friday-hear-{id}.wav" })
+        {
+            for (var tries = 0; tries < 5; tries++)
+            {
+                try { File.Delete(Path.Combine(Path.GetTempPath(), name)); break; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }
+            }
         }
     }
 

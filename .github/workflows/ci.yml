@@ -399,7 +399,7 @@ jobs:
           & $ctl say "Hello. Please open the notes and read the first page."
           if ($LASTEXITCODE -ne 0) { throw "friday-ctl say exited $LASTEXITCODE" }
           Remove-Item Env:FRIDAY_SAY_DUMP
-          python "$PWD\tests\e2e\hold_press.py" $ctl $dump --first-word hello
+          python "$PWD\tests\e2e\hold_press.py" $ctl $dump --first-word hello --late-word please
           if ($LASTEXITCODE -ne 0) { throw "tests/e2e/hold_press.py exited $LASTEXITCODE" }
       - name: Smoke test (tray --smoke)
         timeout-minutes: 10
