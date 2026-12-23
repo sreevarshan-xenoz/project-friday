@@ -1144,7 +1144,7 @@ internal sealed class TrayContext : ApplicationContext
             while (held() && !p.HasExited && !discard.IsCancellationRequested)
                 await Task.Delay(30);
             // Let go on the lock screen or a secure desktop: the release was never seen, and nothing heard there is used.
-            if (early is null && !discard.IsCancellationRequested && !Native.InputDesktopIsUsers())
+            if (!discard.IsCancellationRequested && !Native.InputDesktopIsUsers())
                 discard = new CancellationToken(true);
             if (discard.IsCancellationRequested)
             {
