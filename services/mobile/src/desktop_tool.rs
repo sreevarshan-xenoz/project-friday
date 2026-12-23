@@ -574,7 +574,7 @@ impl DesktopControlTool {
             };
             cell
         };
-        if !crate::evidence_labels::enabled() || self.private_now() {
+        if !self.evidence_labels_on() || self.private_now() {
             return;
         }
         let Some(ticket) = self.ticket.lock().unwrap().clone() else {
@@ -627,6 +627,15 @@ impl DesktopControlTool {
             return crate::features::on_in_dir(dir, "stale-plan-guard").then_some(source);
         }
         crate::features::on("stale-plan-guard").then_some(source)
+    }
+
+    /// `evidence-labels`: the exact open on Windows asks the host to watch only while it is on.
+    fn evidence_labels_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::on_in_dir(dir, "evidence-labels");
+        }
+        crate::evidence_labels::enabled()
     }
 
     fn input_while_away_on(&self) -> bool {
@@ -1183,8 +1192,8 @@ fn desktop_done_status(
         return None;
     }
     // Steps that ran are "dispatched", not checked (K9): each one returned ok, and nothing
-    // looked at the screen afterwards to see the effect (the window-event observers of I7
-    // and I13 will). So only a failure says more than "reported done, nothing checked it".
+    // looked at the screen afterwards to see the effect (a launch's window watch looks later,
+    // and says so by its own update). So only a failure says more than "reported done, nothing checked it".
     Some(if !steps.is_empty() && !failed.is_empty() {
         let why = if last_failure.trim().is_empty() {
             format!("{} step(s) failed", failed.len())
@@ -1349,7 +1358,19 @@ impl ActionAdapter for Guarded<'_> {
                 }
                 res
             }
-            Err(stop) => friday_actions::ActionResult::error(stop.sentence()),
+            Err(stop) => {
+                // The stop landed after the start's own check of it (so the start task did not end
+                // the host's watch) and while the call is still out: the host is told to end it here.
+                // A host that has no such watch (yet) answers "none" and does nothing; one that
+                // starts it later is told by the start task, which then reads the stop.
+                if stop == Stop::StillRunning {
+                    let id = armed.lock().unwrap().clone().map(|a| a.0);
+                    if let Some(id) = id {
+                        drop(crate::launch_seen::Watch::host(id, host));
+                    }
+                }
+                friday_actions::ActionResult::error(stop.sentence())
+            }
         }
     }
 }
@@ -5956,6 +5977,8 @@ mod tests {
         refuse_open: bool,
         /// Set (a cancel) the moment the host is asked to start a program.
         cancel_on_open: Mutex<Option<Arc<AtomicBool>>>,
+        /// When set, the start waits for this before it answers (a start that is still running).
+        hold_open: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     #[async_trait]
@@ -5984,6 +6007,10 @@ mod tests {
                 "start_open" => {
                     if let Some(flag) = self.cancel_on_open.lock().unwrap().as_ref() {
                         flag.store(true, Ordering::SeqCst);
+                    }
+                    let hold = self.hold_open.lock().unwrap().clone();
+                    if let Some(hold) = hold {
+                        hold.notified().await;
                     }
                     friday_actions::ActionResult::success(
                         json!({"started": "x", "watching": req.parameters.get("watch").is_some() && !self.old_host}),
@@ -6025,6 +6052,7 @@ mod tests {
             old_host,
             refuse_open,
             cancel_on_open: Mutex::new(None),
+            hold_open: Mutex::new(None),
         });
         let mut t = DesktopControlTool::with_adapter(
             desk.clone(),
@@ -6132,7 +6160,11 @@ mod tests {
     /// switch turned off during that wait leaves the open without one.
     #[tokio::test]
     async fn the_host_watch_is_decided_after_the_wait_for_an_earlier_action() {
-        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let (mut t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let cfg = std::env::temp_dir().join(format!("friday-i13-labels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap();
+        t.features_dir = Some(cfg.clone());
         let t = Arc::new(t);
         *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-8", 1));
         *t.watch_slot.lock().unwrap() = WatchSlot {
@@ -6167,6 +6199,42 @@ mod tests {
             calls.iter().find(|c| c.0 == "start_open").unwrap().1["watch"],
             "req-8"
         );
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    /// The same wait, with the switch turned off while it lasts: the open goes out without a watch.
+    #[tokio::test]
+    async fn a_switch_turned_off_during_the_wait_leaves_the_open_without_a_watch() {
+        let (mut t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let cfg = std::env::temp_dir().join(format!("friday-i13-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap();
+        t.features_dir = Some(cfg.clone());
+        let t = Arc::new(t);
+        *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-8b", 1));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            ..WatchSlot::default()
+        };
+        let busy = t.hold.begin();
+        let t2 = t.clone();
+        let task = tokio::spawn(async move {
+            let guarded = Guarded { tool: &t2 };
+            let body = json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+            ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body))
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(t.watch_slot.lock().unwrap().allowed, "still waiting");
+        std::fs::write(cfg.join("features-off"), "evidence-labels\n").unwrap();
+        drop(busy);
+        let res = task.await.unwrap();
+        assert!(res.success, "{:?}", res.error);
+        let calls = desk.calls.lock().unwrap().clone();
+        let open = calls.iter().find(|c| c.0 == "start_open").unwrap();
+        assert!(open.1.get("watch").is_none(), "no watch: {}", open.1);
+        assert!(t.watch_slot.lock().unwrap().watch.is_none());
+        let _ = std::fs::remove_dir_all(&cfg);
     }
 
     /// I13: a stop that lands while the start is still running also ends the host's watch.
@@ -6202,6 +6270,58 @@ mod tests {
         })
         .await
         .expect("the host's watch was ended");
+    }
+
+    /// I13: a stop that is taken while the start is still out (the dispatch gives up on it) ends the
+    /// host's watch at once, before the start has even answered.
+    #[tokio::test]
+    async fn a_stop_taken_while_the_start_is_out_ends_the_host_watch_then() {
+        let (t, desk) = windows_tool(host_list(&["Notepad"]), Script::new(&[]), json!([]));
+        let t = Arc::new(t);
+        *t.ticket.lock().unwrap() = Some(crate::dispatch::Ticket::for_test("req-10", 1));
+        *t.watch_slot.lock().unwrap() = WatchSlot {
+            allowed: true,
+            ..WatchSlot::default()
+        };
+        let release = Arc::new(tokio::sync::Notify::new());
+        *desk.hold_open.lock().unwrap() = Some(release.clone());
+        let t2 = t.clone();
+        let task = tokio::spawn(async move {
+            let guarded = Guarded { tool: &t2 };
+            let body = json!({"name": "Notepad", "key": "0123456789abcdef", "target": "C:\\n\\notepad.exe"});
+            ActionAdapter::execute(&guarded, ActionRequest::new("desktop", "start_open", body))
+                .await
+        });
+        let step = |what: &'static str| {
+            let desk = desk.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        let calls = desk.calls.lock().unwrap().clone();
+                        let hit = match what {
+                            "open" => calls.iter().any(|c| c.0 == "start_open"),
+                            _ => calls
+                                .iter()
+                                .any(|c| c.0 == "watch_window" && c.1["cancel"] == true),
+                        };
+                        if hit {
+                            return;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect(what);
+            }
+        };
+        step("open").await;
+        // The stop lands now, with the start still out (the host has not answered).
+        t.abort.store(true, Ordering::SeqCst);
+        t.wake.notify_one();
+        let res = task.await.unwrap();
+        assert!(!res.success, "the call was given up on");
+        step("cancel").await;
+        release.notify_one();
     }
 
     #[tokio::test]
