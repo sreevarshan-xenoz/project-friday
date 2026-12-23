@@ -436,7 +436,7 @@ jobs:
         # bounded.ps1: a limit that really ends a bash script here, and keeps its log. First it must
         # end one that hangs with a background process on its output.
         run: |
-          Set-Content -NoNewline "$env:RUNNER_TEMP\hang.sh" "echo started; sleep 300 & sleep 300"
+          Set-Content -NoNewline -Path "$env:RUNNER_TEMP\hang.sh" -Value "echo started; sleep 300 & sleep 300"
           $t = [Diagnostics.Stopwatch]::StartNew()
           pwsh tests/e2e/bounded.ps1 5 "$env:RUNNER_TEMP\hang.sh"
           if ($LASTEXITCODE -ne 124 -or $t.Elapsed.TotalSeconds -gt 60) { throw "bounded.ps1 did not end a hanging script (exit $LASTEXITCODE)" }

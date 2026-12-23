@@ -5,8 +5,8 @@
 # (not proven, there was no log): a background process of the script outlives it and holds the runner's
 # output pipe, and the runner waits for that pipe. So the script is started without any handle of
 # this process (UseShellExecute), writes to a file, and is ended here with everything it started.
-# Paths may be given with backslashes (bash gets slashes). $BASH, not `bash`: on Windows
-# the name can also find the Linux subsystem's, which does not know these paths. Exit code: the script's own; 124 when the time was up (then what still ran is listed).
+# Paths may be given with backslashes (bash gets slashes). Exit code: the script's own; 124 when the
+# time was up (then what still ran is listed); 127 when the script cannot be read.
 param([Parameter(Mandatory)][int]$Seconds, [Parameter(Mandatory)][string]$Script, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
 $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
