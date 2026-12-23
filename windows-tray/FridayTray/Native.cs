@@ -21,6 +21,30 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     public static partial short GetAsyncKeyState(int vKey);
 
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseDesktop(IntPtr desktop);
+
+    /// <summary>
+    /// Whether the desktop in front is the person's own: it can be opened for switching. The lock screen and a UAC
+    /// prompt run on a secure desktop that a user program cannot open, and the keys are not seen there.
+    /// </summary>
+    public static bool InputDesktopIsUsers()
+    {
+        var desktop = OpenInputDesktop(0, false, 0x0100); // DESKTOP_SWITCHDESKTOP
+        if (desktop == IntPtr.Zero)
+            return false;
+        CloseDesktop(desktop);
+        return true;
+    }
+
+    /// <summary>When the message being handled was posted, in milliseconds on the tick clock (<c>Environment.TickCount</c>).</summary>
+    [LibraryImport("user32.dll")]
+    public static partial int GetMessageTime();
+
     [LibraryImport("user32.dll")]
     public static partial uint GetClipboardSequenceNumber();
 

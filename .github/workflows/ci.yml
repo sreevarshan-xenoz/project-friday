@@ -79,6 +79,9 @@ jobs:
       - name: Audio-gap safety (the real friday-ctl listen paths, a fake microphone that stalls 3 s; no audio device)
         timeout-minutes: 6
         run: bash tests/e2e/audio-gap.sh
+      - name: Record at press, the Windows tray's protocol (friday-ctl listen hold --at-press on a fake microphone; no audio device)
+        timeout-minutes: 4
+        run: bash tests/e2e/hold-press.sh
       - name: Responsiveness (provider held 30 s, then 8 loads; real daemon, fake model, no network)
         # Gating (FRIDAY Live roadmap T2, G7): all 16 scenarios pass or the job fails; a skipped one
         # (a missing tool, the voice) counts as a failure. The table is in the job summary. The voice
@@ -384,6 +387,20 @@ jobs:
           $out = & "$hear\bin\sherpa-onnx-offline.exe" "--num-threads=2" "--moonshine-encoder=$model\encoder_model.ort" "--moonshine-merged-decoder=$model\decoder_model_merged.ort" "--tokens=$model\tokens.txt" $wav.FullName 2>&1 | Out-String
           if ($out -notmatch '"text": "[^"]*(hello|test|voice|friday)') { throw "Moonshine did not hear the spoken sentence: $out" }
           Write-Host "Moonshine heard: $(($out -split "`n" | Select-String '"text"' | Select-Object -First 1))"
+      - name: Record at press (the first word of a hold is heard, a tap keeps nothing; real recognizer, fake microphone, no audio device)
+        timeout-minutes: 8
+        run: |
+          # The tray's own key events cannot be driven here: this drives friday-ctl the way the tray does
+          # (started at the press, "hold" after the delay, the input closed at the release, or killed for a tap);
+          # the tray's decision class has its own tests (PressDecisionTests).
+          $ctl = "$env:LOCALAPPDATA\Programs\FRIDAY\friday-ctl.exe"
+          $dump = "$env:RUNNER_TEMP\press-say"
+          $env:FRIDAY_SAY_DUMP = $dump
+          & $ctl say "Hello. Please open the notes and read the first page."
+          if ($LASTEXITCODE -ne 0) { throw "friday-ctl say exited $LASTEXITCODE" }
+          Remove-Item Env:FRIDAY_SAY_DUMP
+          python "$PWD\tests\e2e\hold_press.py" $ctl $dump --first-word hello --late-word please
+          if ($LASTEXITCODE -ne 0) { throw "tests/e2e/hold_press.py exited $LASTEXITCODE" }
       - name: Smoke test (tray --smoke)
         timeout-minutes: 10
         run: |

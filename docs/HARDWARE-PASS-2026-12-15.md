@@ -83,6 +83,23 @@ radio, second monitor, sleep, Bluetooth, GPU.
       words. `friday say --stop` cuts it off at once.
 - [ ] With a Bluetooth headset (**real hardware**): the same hold-to-talk
       works through the headset's microphone, and the answer plays in it.
+- [ ] Windows, record at press (`listen-at-press`, slice I4): press Win+Y and
+      say a word at the same instant, hold a second: the word is in what was
+      asked. A tap opens the ask box as fast as before; note how long
+      Windows' microphone sign shows on a tap (up to 0.4 s is expected).
+- [ ] `friday-ctl listen bus` on a built-in, a USB, a USB headset dongle and a
+      Bluetooth microphone (and a laptop with Intel offload and a headset): it
+      prints enumerator, container, form factor and whether it opens at the
+      press. Only the built-in one should say so; the names and the machine
+      container value are a guess until seen. With a Bluetooth headset as the
+      default microphone a tap must not move it to its call mode. With the
+      microphone blocked in Windows' privacy settings a tap opens the ask box
+      silently and a hold says so. With the panic switch on, holding Win+Y shows
+      no microphone sign. Lock the screen, raise a UAC prompt, or sleep with Win+Y
+      down: nothing is transcribed. Hold Win+Y and press Win+Alt+Y: the second
+      one opens its box. While the machine is busy (a build running, 100% CPU)
+      hold Win+Y for a second: it must still be a hold (a hold is lost only if
+      the watch thread gets no turn from before 0.4 s until after the release).
 - [ ] `friday wake on`, then say "Hey Friday, what time is it" in an ordinary
       room: it answers; `friday wake off`.
 - [ ] After a spoken answer needing your OK ("delete the file named

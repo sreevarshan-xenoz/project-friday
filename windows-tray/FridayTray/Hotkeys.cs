@@ -16,6 +16,9 @@ internal sealed class Hotkeys : NativeWindow, IDisposable
 
     public event Action<AskKind>? Pressed;
 
+    /// <summary>When the hotkey being handled was pressed (the message's own time, not when this program got to it).</summary>
+    public uint PressMs { get; private set; }
+
     /// <summary>The clipboard changed (once <see cref="WatchClipboard"/> is on).</summary>
     public event Action? ClipboardChanged;
 
@@ -77,7 +80,10 @@ internal sealed class Hotkeys : NativeWindow, IDisposable
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == Native.WM_HOTKEY && _ids.TryGetValue((int)m.WParam, out var kind))
+        {
+            PressMs = unchecked((uint)Native.GetMessageTime());
             Pressed?.Invoke(kind);
+        }
         else if (m.Msg == Native.WM_CLIPBOARDUPDATE)
             ClipboardChanged?.Invoke();
         base.WndProc(ref m);
