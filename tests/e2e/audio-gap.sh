@@ -121,6 +121,9 @@ for old, new in [
     ('exec bash "$0" ask\n', '{ echo tap >>"$HOME/calls"; return 0; }\n'),
     # A release that is held up after its clock was read (a busy machine): FAKE_END_HOLDUP s.
     ('    end)\n      local tok="" rpid="" p\n', '    end)\n      sleep "${FAKE_END_HOLDUP:-0}"\n      local tok="" rpid="" p\n'),
+    # ... or held up right after its stop flag is made, so the recorder has ended and the press
+    # folder is gone before the release looks at it again: FAKE_STOP_HOLDUP s.
+    ('      local i text rc=0 why="" crc="" rec="$p/rec.wav"', '      sleep "${FAKE_STOP_HOLDUP:-0}"\n      local i text rc=0 why="" crc="" rec="$p/rec.wav"'),
     # A shell timer that is late (a busy machine): the delay's sleep takes FAKE_TIMER_LATE more.
     ('        sleep "$delay"\n        if $early; then', '        sleep "$delay"; sleep "${FAKE_TIMER_LATE:-0}"\n        if $early; then'),
     # What a press folder holds when it is taken away: a recording written for a tap is found
@@ -946,12 +949,12 @@ switch_unreadable() {
 # The release's own clock wins: a release before the delay was over is a tap even when it is held
 # up (a busy machine) until the timer and the recorder have said "hold" in between. Nothing asked,
 # nothing heard, and the card, if it had come, is dismissed.
-late_release() {
-  local i bad=0 good=0 tries=0 rel hu _
+late_release() { # [hold-up after the stop flag]
+  local i bad=0 good=0 tries=0 rel hu _ after="${1:-0}"
   ctl_wrap
   while [[ $good -lt 3 && $tries -lt 9 ]]; do
     tries=$((tries + 1)); clear_round
-    FAKE_END_HOLDUP=0.3 FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" \
+    FAKE_END_HOLDUP=0.3 FAKE_STOP_HOLDUP=$after FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:6.0" \
       timeout 30 bash "$W/friday-hold-copy" holdrace 0.15 >/dev/null 2>&1 || true
     rel=$(cat "$HOME/rel-at" 2>/dev/null || echo 0); hu=$(tr -dc 0-9 <"$HOME/hold-us" 2>/dev/null); hu=${hu:-0}
     if [[ $rel -ge $hu ]]; then settle 100 200 || true; continue; fi   # (not a release before the delay: a slow start)
@@ -963,9 +966,10 @@ late_release() {
     [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] || { bad=$((bad + 1)); echo "round $tries: the card's last call was [$(tail -1 "$HOME/card")]"; }
   done
   [[ $good -ge 1 ]] || { bad=$((bad + 1)); echo "no round gave a release before the delay was over"; }
-  if [[ $bad -eq 0 ]] && quiet_after; then ok "a release 0.15 s after the press, held up 0.3 s until the timer and recorder had said hold: still a tap, nothing asked or heard, the card dismissed ($good rounds, $tries tried)"
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "a release 0.15 s after the press, held up 0.3 s until the timer and recorder had said hold: still a tap, nothing asked or heard, the card dismissed (the press folder gone first: $after s; $good rounds, $tries tried)"
   else no "late release: bad=$bad"; fi
 }
+late_release_folder_gone() { late_release 0.3; }
 # pw-record ends by itself (a microphone that goes away) while the key is down for what turns out to
 # be a tap: nothing is written for it, for a plain press (no .missed mark) or voice typing (no recording).
 recorder_ends_in_a_tap() {
@@ -1122,6 +1126,7 @@ for p in "${PIDS[@]}"; do wait "$p" || true; done
 PIDS=()
 scenario hold-two-presses-early two_presses_early
 scenario hold-late-release late_release
+scenario hold-late-release-folder-gone late_release_folder_gone
 scenario hold-recorder-ends-in-a-tap recorder_ends_in_a_tap
 scenario hold-heard-nothing hold_heard_nothing
 scenario hold-pet-while-key pet_while_key_held

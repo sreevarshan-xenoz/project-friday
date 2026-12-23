@@ -6584,8 +6584,8 @@ friday_hold() {
       # Record at press, the release's own clock wins over any claim: before the moment the delay was
       # over it is a tap, even if the timer or the recorder said "hold" in between (the word is
       # replaced before the stop flag is made, which is what the recorder reads it after).
+      local hu0=""
       if [ -n "$tok" ] && [ -e "$p/early" ] && [ ! -e "$p/stop" ]; then
-        local hu0=""
         read -r hu0 <"$p/early" 2>/dev/null || true
         if [[ "$hu0" =~ ^[0-9]+$ ]] && [[ "$rel_us" =~ ^[0-9]+$ ]] && (( rel_us < hu0 )); then
           echo tap >"$p/mode" 2>/dev/null || true
@@ -6624,8 +6624,9 @@ friday_hold() {
       fi
       if $tap; then
         # The timer may have shown the card meanwhile (a release held up past the delay that the
-        # release's own clock still calls a tap): taken away now.
-        [ ! -e "$p/recording" ] || pill dismiss || true
+        # release's own clock still calls a tap): taken away now. It can only have come once the
+        # delay was over; the press folder is no witness, the recorder's end may have taken it.
+        if [[ "$hu0" =~ ^[0-9]+$ ]] && (( ${EPOCHREALTIME//[.,]/} >= hu0 )); then pill dismiss || true; fi
         # A tap, released before it recorded: a second one right after latches.
         if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
         exec bash "$0" ask
