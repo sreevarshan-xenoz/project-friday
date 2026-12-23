@@ -4,6 +4,10 @@
 
 set -eo pipefail
 
+# FRIDAY Shell drawing in software sets QT_QUICK_BACKEND for itself only
+# (FRIDAY_SHELL_OWN_BACKEND says so): what it starts through `friday` must not get it.
+if [ -n "${FRIDAY_SHELL_OWN_BACKEND:-}" ]; then unset QT_QUICK_BACKEND FRIDAY_SHELL_OWN_BACKEND; fi
+
 _friday_self="${BASH_SOURCE[0]:-$0}"
 if command -v readlink >/dev/null 2>&1; then
   _friday_real=$(readlink -f "$_friday_self" 2>/dev/null || printf '%s' "$_friday_self")
@@ -1823,32 +1827,52 @@ friday_lock_conf() {
   echo "$out"
 }
 
-# Whether FRIDAY Shell should draw in software: FRIDAY_SHELL_RENDER=software,
-# or (the default, auto) in VirtualBox, VMware and Parallels, whose virtual
-# graphics make Quickshell die with "Wayland connection ... fatal error", and
-# on a computer whose only display adapter is virtual (virtio, QXL, Bochs,
-# VMware, VirtualBox, Hyper-V, a firmware framebuffer): there Mesa draws
-# OpenGL on the CPU (llvmpipe) and quickshell holds about 500 MB, where Qt's
-# own software renderer holds about 160 MB for the same shell. (Only FRIDAY
-# Shell's own look: Material and Pop use effects that need the OpenGL one.)
-# gpu never; a QT_QUICK_BACKEND the person set is left alone.
+# Whether FRIDAY Shell should draw in software (Qt's own renderer, no OpenGL).
+# FRIDAY_SHELL_RENDER=software always, gpu never. By default (auto):
+#  - in VirtualBox, VMware and Parallels, whose virtual graphics make Quickshell
+#    die with "Wayland connection ... fatal error" (every look, as before);
+#  - in a virtual machine whose only display adapters are known virtual ones
+#    (QEMU's virtio-gpu without 3D, QXL, Bochs, Hyper-V's): there Mesa draws
+#    OpenGL on the CPU (llvmpipe) and quickshell holds about 500 MB, where Qt's
+#    own renderer holds about 160 MB for the same shell. Only FRIDAY's own look
+#    (Material and Pop use effects that need OpenGL).
+# Anything that might be a real graphics card is left alone: no hypervisor
+# detected, an adapter that is not on the list, a card that cannot be read, a
+# virtio-gpu with 3D (virgl). A QT_QUICK_BACKEND the person set is left alone.
 # (FRIDAY_DRM_DIR is for the tests: a copy of /sys/class/drm.)
+shell_virtio_gpu_3d() {
+  # The device's feature bits are one character per bit, bit 0 first;
+  # VIRTIO_GPU_F_VIRGL is bit 0. Unreadable: assume 3D, so do not switch.
+  local f bits
+  for f in "$1"/device/virtio*/features; do
+    [ -r "$f" ] || continue
+    read -r bits <"$f" || true
+    [ "${bits:0:1}" = 1 ] && return 0
+    return 1
+  done
+  return 0
+}
 shell_virtual_display_only() {
-  local c k v id drv seen=0
-  for c in "${FRIDAY_DRM_DIR:-/sys/class/drm}"/card[0-9] "${FRIDAY_DRM_DIR:-/sys/class/drm}"/card[0-9][0-9]; do
-    [ -r "$c/device/uevent" ] || continue
-    id="" drv=""
+  local d="${FRIDAY_DRM_DIR:-/sys/class/drm}" c k v id virt seen=0
+  virt=$(systemd-detect-virt --vm 2>/dev/null || true)
+  case "$virt" in "" | none) return 1 ;; esac
+  for c in "$d"/card[0-9] "$d"/card[0-9][0-9]; do
+    [ -e "$c" ] || continue
+    [ -r "$c/device/uevent" ] || return 1
+    id=""
     while IFS='=' read -r k v; do
-      case "$k" in PCI_ID) id=${v%%:*} ;; DRIVER) drv=$v ;; esac
+      case "$k" in PCI_ID) id=${v,,} ;; esac
     done <"$c/device/uevent"
-    case "${id,,}$drv" in
-      1af4*|1b36*|1234*|15ad*|80ee*|1414*|*simple-framebuffer|*simpledrm|*vkms) seen=1 ;;
+    case "$id" in
+      1af4:1050) ! shell_virtio_gpu_3d "$c" || return 1 ;;
+      1b36:0100 | 1234:1111 | 1414:5353) ;;
       *) return 1 ;;
     esac
+    seen=1
   done
   [ "$seen" = 1 ]
 }
-
+# $1: 1 for FRIDAY's own look, 0 for Material or Pop.
 shell_software_render() {
   [ -z "${QT_QUICK_BACKEND:-}" ] || return 1
   case "${FRIDAY_SHELL_RENDER:-auto}" in
@@ -1858,18 +1882,20 @@ shell_software_render() {
   case "$(systemd-detect-virt --vm 2>/dev/null || true)" in
     oracle|vmware|parallels) return 0 ;;
   esac
-  case "${1:-}" in */material/*|*/pop/*) return 1 ;; esac
+  [ "${1:-1}" = 1 ] || return 1
   shell_virtual_display_only
 }
 
 shell_supervise() {
-  local dir="$1" pidfile="$2" qs="" status stopping=0 starts=0 window=$SECONDS software=0
+  local dir="$1" pidfile="$2" own="${3:-1}" qs="" status stopping=0 starts=0 window=$SECONDS software=0 r
   echo $$ >"$pidfile"
   rm -f "$pidfile.restart"
   trap 'stopping=1; [ -n "$qs" ] && kill -TERM "$qs" 2>/dev/null' TERM INT HUP
-  if shell_software_render "$dir"; then software=1; echo "friday: drawing FRIDAY Shell in software (virtual machine graphics)" >&2; fi
+  if shell_software_render "$own"; then software=1; echo "friday: drawing FRIDAY Shell in software (a virtual machine, no graphics card; FRIDAY_SHELL_RENDER=gpu draws with OpenGL)" >&2; fi
   while [ "$stopping" = 0 ]; do
-    if [ "$software" = 1 ]; then QT_QUICK_BACKEND=software quickshell -n -p "$dir" &
+    # (FRIDAY_SHELL_OWN_BACKEND tells FRIDAY Shell and `friday` that the
+    # Qt backend is the shell's own: programs it starts do not get it.)
+    if [ "$software" = 1 ]; then QT_QUICK_BACKEND=software FRIDAY_SHELL_OWN_BACKEND=1 quickshell -n -p "$dir" &
     else quickshell -n -p "$dir" &
     fi
     qs=$!
@@ -1879,7 +1905,14 @@ shell_supervise() {
     while kill -0 "$qs" 2>/dev/null; do status=0; wait "$qs" || status=$?; done
     qs=""
     [ "$stopping" = 1 ] && break
-    if [ -f "$pidfile.restart" ]; then rm -f "$pidfile.restart"; continue; fi
+    if [ -f "$pidfile.restart" ]; then
+      # A restart decides again, with the FRIDAY_SHELL_RENDER of whoever asked.
+      r=$(cat "$pidfile.restart" 2>/dev/null || true); rm -f "$pidfile.restart"
+      software=0
+      if [ -n "$r" ]; then FRIDAY_SHELL_RENDER=$r shell_software_render "$own" && software=1
+      else shell_software_render "$own" && software=1; fi
+      continue
+    fi
     [ "$status" -eq 0 ] && break
     # The session is gone (logout): nothing to draw on.
     [ -e "${XDG_RUNTIME_DIR:-/nonexistent}/${WAYLAND_DISPLAY:-wayland-0}" ] || break
@@ -13542,7 +13575,7 @@ In three to five short lines say what you would look at, what you might change (
     [ -f "$dir/shell.qml" ] || dir="$FRIDAY_SHARE_DIR/shell"
     # With FRIDAY Material chosen (friday look desktop material) every `friday shell`
     # command talks to it; if it can't run here, FRIDAY Shell comes up instead.
-    mat="" pop=""
+    mat="" pop="" own=1
     # With suzuha chosen and this a niri session, suzuha is the shell: FRIDAY Shell stays down (it would be a
     # second bar and a second notification server). Anywhere else (Hyprland) FRIDAY Shell runs as usual.
     if [ "$(friday_look_desktop)" = suzuha ] && [ -n "${NIRI_SOCKET:-}" ] && friday_suzuha_installed; then
@@ -13554,7 +13587,7 @@ In three to five short lines say what you would look at, what you might change (
     if [ "$(friday_look_desktop)" = pop ]; then
       pdir="$(friday_pop_dir)"
       if [ -f "$pdir/shell.qml" ] && friday_feature_on pop-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then
-        dir="$pdir"; pop=1
+        dir="$pdir"; pop=1 own=0
         case "${1:-start}" in start | restart) friday_pop_env "$dir" ;; esac
       else
         echo "friday: FRIDAY Pop is chosen but can't run here; using FRIDAY Shell (friday look desktop friday makes it the choice)" >&2
@@ -13563,7 +13596,7 @@ In three to five short lines say what you would look at, what you might change (
     if [ "$(friday_look_desktop)" = material ]; then
       mdir="$(friday_material_dir)"
       if [ -f "$mdir/shell.qml" ] && friday_feature_on material-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then
-        dir="$mdir"; mat=1
+        dir="$mdir"; mat=1 own=0
         case "${1:-start}" in start | restart) friday_material_env "$dir"; (friday_material_first_start >/dev/null 2>&1 </dev/null &) ;; esac
       else
         echo "friday: FRIDAY Material is chosen but can't run here; using FRIDAY Shell (friday look desktop friday makes it the choice)" >&2
@@ -13581,11 +13614,11 @@ In three to five short lines say what you would look at, what you might change (
         look="${XDG_CONFIG_HOME:-$HOME/.config}/friday/hypr-look.lua"
         # (Or one that blurs every FRIDAY surface, which kept it redrawing.)
         if [ -f "$look" ] && { ! grep -q layer_rule "$look" || grep -qF '"^friday-.*$"' "$look"; }; then shell_window_look; fi
-        shell_supervise "$dir" "$pidfile" ;;
+        shell_supervise "$dir" "$pidfile" "$own" ;;
       restart)
         if [ -n "$supervisor" ]; then
           # The supervisor starts it again; the flag says this exit is wanted.
-          : >"$pidfile.restart"
+          printf '%s' "${FRIDAY_SHELL_RENDER:-}" >"$pidfile.restart"
           quickshell kill -p "$dir" >/dev/null 2>&1 || true
         else
           quickshell kill -p "$dir" >/dev/null 2>&1 || true
