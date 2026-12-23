@@ -950,7 +950,7 @@ switch_unreadable() {
 # up (a busy machine) until the timer and the recorder have said "hold" in between. Nothing asked,
 # nothing heard, and the card, if it had come, is dismissed.
 late_release() { # [hold-up after the stop flag]
-  local i bad=0 good=0 tries=0 rel hu _ after="${1:-0}"
+  local i bad=0 good=0 tries=0 rel hu _ after="${1:-0}" shown=0
   ctl_wrap
   while [[ $good -lt 3 && $tries -lt 9 ]]; do
     tries=$((tries + 1)); clear_round
@@ -963,13 +963,30 @@ late_release() { # [hold-up after the stop flag]
       || { bad=$((bad + 1)); echo "round $tries: calls=[$(cat "$HOME/calls")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) notes=[$(cat "$HOME/notes")]"; }
     settle 50 100 || { bad=$((bad + 1)); echo "round $tries: something was left"; }
     for _ in $(seq 40); do [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] && break; sleep 0.1; done
+    ! grep -q listening "$HOME/card" || shown=$((shown + 1))
     [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] || { bad=$((bad + 1)); echo "round $tries: the card's last call was [$(tail -1 "$HOME/card")]"; }
   done
   [[ $good -ge 1 ]] || { bad=$((bad + 1)); echo "no round gave a release before the delay was over"; }
+  [[ $shown -ge 1 ]] || { bad=$((bad + 1)); echo "the card never came, so nothing was shown about taking it away"; }
   if [[ $bad -eq 0 ]] && quiet_after; then ok "a release 0.15 s after the press, held up 0.3 s until the timer and recorder had said hold: still a tap, nothing asked or heard, the card dismissed (the press folder gone first: $after s; $good rounds, $tries tried)"
   else no "late release: bad=$bad"; fi
 }
 late_release_folder_gone() { late_release 0.3; }
+# A release in time whose own work is late (the timer has found the key up and shown nothing): no
+# card of this press ever came, so none is taken away (it would be an answer you are reading).
+late_tap_leaves_other_cards() {
+  local i bad=0
+  ctl_wrap
+  for i in 1 2 3; do
+    clear_round
+    FAKE_STOP_HOLDUP=0.6 FAKE_MIC_PLAN="tone:6.0" timeout 30 bash "$W/friday-hold-copy" holdrace 0.05 >/dev/null 2>&1 || true
+    settle 50 100 || { bad=$((bad + 1)); echo "round $i: something was left"; }
+    # (A dismiss may only follow a card of this press: a slow start can make one come.)
+    [[ "$(cat "$HOME/calls")" == tap && "$(head -1 "$HOME/card")" != dismiss ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")] card=[$(tr '\n' ' ' <"$HOME/card")]"; }
+  done
+  if [[ $bad -eq 0 ]] && quiet_after; then ok "a tap whose release is slow to finish: another card on screen is left alone (3 rounds)"
+  else no "late tap, other cards: bad=$bad"; fi
+}
 # pw-record ends by itself (a microphone that goes away) while the key is down for what turns out to
 # be a tap: nothing is written for it, for a plain press (no .missed mark) or voice typing (no recording).
 recorder_ends_in_a_tap() {
@@ -1127,6 +1144,7 @@ PIDS=()
 scenario hold-two-presses-early two_presses_early
 scenario hold-late-release late_release
 scenario hold-late-release-folder-gone late_release_folder_gone
+scenario hold-late-tap-other-cards late_tap_leaves_other_cards
 scenario hold-recorder-ends-in-a-tap recorder_ends_in_a_tap
 scenario hold-heard-nothing hold_heard_nothing
 scenario hold-pet-while-key pet_while_key_held
