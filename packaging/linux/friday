@@ -6255,6 +6255,16 @@ friday_hold_claim() {
   friday_hold_word "$1"
 }
 
+# friday_feature_on, for the one switch that opens a microphone before anyone knows it is wanted:
+# bash only (no process), and a features list that exists but cannot be read counts as off.
+friday_listen_at_press_on() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" l
+  [ -e "$f" ] || return 0
+  [ -r "$f" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do [ "$l" != listen-at-press ] || return 1; done <"$f"
+  return 0
+}
+
 # Record at press and a Bluetooth headset: WirePlumber 0.5.19 and later wait
 # bluetooth.autoswitch-switch-timeout (500 ms unless set) before they move a headset to
 # its call profile, so a tap that is over by 0.4 s never moves it; older ones move it at
@@ -6429,7 +6439,7 @@ friday_hold() {
       if [[ ! "$delay" =~ ^0*\.?0*$ ]] && [[ "$delay" =~ ^([0-9]*)\.?([0-9]*)$ ]]; then
         dip="${BASH_REMATCH[1]}"; dfp="${BASH_REMATCH[2]}000000"
         if [[ "${EPOCHREALTIME:-}" =~ ^[0-9]+[.,][0-9]+$ ]] \
-            && { [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" ] || friday_feature_on listen-at-press; } \
+            && friday_listen_at_press_on \
             && friday_wp_wait_ok "$d"; then
           # The moment (microseconds since 1970) the delay is over: the press plus the delay.
           hold_us=$(( ${EPOCHREALTIME//[.,]/} + 10#${dip:-0} * 1000000 + 10#${dfp:0:6} ))
@@ -6523,9 +6533,12 @@ friday_hold() {
         # box, and nothing of it is kept. Whether it was a hold is what the decision file
         # says, not this timer: a release that came before a late timer may have
         # claimed "hold" (waited for, when the key is up: its claim follows its stop flag).
-        if $early && [ ! -e "$p/cancel" ]; then
+        # (A cancel that came after the tap: its release is long gone, so the folder is taken here too.)
+        if $early; then
           claimed=""
-          if [ -e "$p/stop" ]; then friday_hold_word "$p/mode"; else read -r claimed <"$p/mode" 2>/dev/null || true; fi
+          if [ -e "$p/cancel" ]; then read -r claimed <"$p/mode" 2>/dev/null || true
+          elif [ -e "$p/stop" ]; then friday_hold_word "$p/mode"
+          else read -r claimed <"$p/mode" 2>/dev/null || true; fi
           [ "$claimed" = hold ] || friday_hold_rm "$p"
         fi
       ) </dev/null >/dev/null 2>&1 &
