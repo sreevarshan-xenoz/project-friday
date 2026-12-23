@@ -432,21 +432,26 @@ jobs:
           $apps = & $exe list-apps | ConvertFrom-Json
           Write-Host "list-apps ok=$($apps.ok), $(@($apps.data.apps).Count) app(s)"
       - name: End-to-end ask on the installed binaries (fake model, no network)
-        shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 12
+        # bounded.ps1: a limit that really ends a bash script here, and keeps its log. First it must
+        # end one that hangs with a background process on its output.
         run: |
-          bash tests/e2e/ask.sh "$LOCALAPPDATA/Programs/FRIDAY"
-          bash tests/e2e/conversation.sh "$LOCALAPPDATA/Programs/FRIDAY"
+          Set-Content -NoNewline -Path "$env:RUNNER_TEMP\hang.sh" -Value "echo started; sleep 300 & sleep 300"
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          pwsh tests/e2e/bounded.ps1 5 "$env:RUNNER_TEMP\hang.sh"
+          if ($LASTEXITCODE -ne 124 -or $t.Elapsed.TotalSeconds -gt 60) { throw "bounded.ps1 did not end a hanging script (exit $LASTEXITCODE)" }
+          pwsh tests/e2e/bounded.ps1 420 tests/e2e/ask.sh "$env:LOCALAPPDATA/Programs/FRIDAY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh tests/e2e/bounded.ps1 180 tests/e2e/conversation.sh "$env:LOCALAPPDATA/Programs/FRIDAY"
+          exit $LASTEXITCODE
       # Informational: becomes a gate (drop continue-on-error) after three green runs.
       - name: Core-ask eval on the installed daemon (informational; fake model, no network)
-        shell: bash
         timeout-minutes: 10
         continue-on-error: true
-        run: bash tests/e2e/core-eval.sh "$LOCALAPPDATA/Programs/FRIDAY"
+        run: pwsh tests/e2e/bounded.ps1 300 tests/e2e/core-eval.sh "$env:LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end desktop control (the real daemon and Windows host; fake model lists the windows)
-        shell: bash
         timeout-minutes: 10
-        run: bash tests/e2e/desktop.sh "$LOCALAPPDATA/Programs/FRIDAY"
+        run: pwsh tests/e2e/bounded.ps1 300 tests/e2e/desktop.sh "$env:LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
         timeout-minutes: 10
         run: pwsh tests/e2e/hotkeys.ps1
