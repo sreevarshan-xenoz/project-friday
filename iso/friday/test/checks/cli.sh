@@ -4727,6 +4727,11 @@ contains "text-only providers keep screen context on gemini" "$(cat "$envf")" "F
 
 echo "voice (hold Super+Y)"
 export XDG_RUNTIME_DIR="$W/run"; mkdir -p "$XDG_RUNTIME_DIR"
+# A WirePlumber that waits 500 ms before it moves a Bluetooth headset (0.5.19 or later): record at press needs one.
+mkdir -p "$W/wp-new" "$W/wp-old"
+printf 'wireplumber.settings.schema = {\n  bluetooth.autoswitch-switch-timeout = {\n    type = "int"\n    default = 500\n  }\n}\n' >"$W/wp-new/wireplumber.conf"
+printf 'wireplumber.settings.schema = {\n  bluetooth.autoswitch-to-headset-profile = {\n    type = "bool"\n    default = true\n  }\n}\n' >"$W/wp-old/wireplumber.conf"
+export FRIDAY_WP_SHARE="$W/wp-new" FRIDAY_WP_ETC="$W/wp-none"
 contains "voice status says it's off" "$(bash "$F" voice status)" "friday voice setup"
 : >"$LOG"; PICK="typed after a tap" bash "$F" hold start; PICK="typed after a tap" bash "$F" hold end; sleep 0.3
 contains "voice off: a tap opens the prompt and asks" "$(cat "$LOG")" "typed after a tap"
@@ -4858,7 +4863,9 @@ contains "hold: its recording is heard and asked" "$(cat "$LOG")" "what time is 
 if grep -q "^pw-record" "$LOG"; then fail "the plain recorder ran though friday-ctl recorded"; else pass "hold: the plain recorder stays out when friday-ctl records"; fi
 contains "hold: the recorder starts at the press and is given the press's decision file" "$(cat "$LOG")" "--decide"
 # Record at press (switch listen-at-press, on by default): a tap opens the recorder at the press and keeps nothing.
-: >"$LOG"; RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold start; RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold end; sleep 0.8
+# (A long delay, so that a slow machine cannot turn the tap into a hold.)
+: >"$LOG"; export FRIDAY_HOLD_DELAY=1.5
+RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold start; RECORD_STUB=ok PICK="tap with the microphone open" bash "$F" hold end; sleep 0.8
 contains "listen-at-press: a tap starts the recorder at the press" "$(cat "$LOG")" "friday-ctl-record "
 contains "listen-at-press: and the recorder is told it was a tap and drops what it heard" "$(cat "$LOG")" "friday-ctl-tap-dropped"
 contains "listen-at-press: and the tap still opens the prompt" "$(cat "$LOG")" "tap with the microphone open"
@@ -4869,6 +4876,19 @@ bash "$F" feature listen-at-press off >/dev/null
 contains "listen-at-press off: a tap still opens the prompt" "$(cat "$LOG")" "tap with the switch off"
 if grep -q "friday-ctl-record " "$LOG"; then fail "the recorder started on a tap with listen-at-press off"; else pass "listen-at-press off: a tap starts no recorder (today's order)"; fi
 bash "$F" feature listen-at-press on >/dev/null
+# A WirePlumber without the wait (before 0.5.19) would move a headset to its call profile on every tap: today's order.
+rm -f "$XDG_RUNTIME_DIR"/friday-hold-*/wp-wait
+: >"$LOG"; FRIDAY_WP_SHARE="$W/wp-old" RECORD_STUB=ok PICK="tap with an old WirePlumber" bash "$F" hold start; FRIDAY_WP_SHARE="$W/wp-old" RECORD_STUB=ok PICK="tap with an old WirePlumber" bash "$F" hold end; sleep 0.8
+contains "an old WirePlumber: a tap still opens the prompt" "$(cat "$LOG")" "tap with an old WirePlumber"
+if grep -q "friday-ctl-record " "$LOG"; then fail "the recorder started on a tap with a WirePlumber that has no switch wait"; else pass "an old WirePlumber: a tap starts no recorder (today's order)"; fi
+rm -f "$XDG_RUNTIME_DIR"/friday-hold-*/wp-wait
+# Panic on: holding opens no microphone at all, and says so.
+mkdir -p "$XDG_STATE_HOME/friday"; : >"$XDG_STATE_HOME/friday/panic"
+: >"$LOG"; RECORD_STUB=ok PICK="held while stopped" bash "$F" hold start; sleep 0.3; RECORD_STUB=ok PICK="held while stopped" bash "$F" hold end; sleep 0.5
+if grep -qE "friday-ctl-record |pw-record" "$LOG"; then fail "a hold opened the microphone with panic on"; else pass "panic on: a hold opens no microphone"; fi
+contains "panic on: a hold says FRIDAY is stopped" "$(cat "$LOG")" "FRIDAY is stopped"
+rm -f "$XDG_STATE_HOME/friday/panic"
+unset FRIDAY_HOLD_DELAY
 : >"$LOG"; RECORD_STUB=missed bash "$F" hold start; sleep 0.9; RECORD_STUB=missed bash "$F" hold end; sleep 0.5
 contains "hold: audio lost while it listened says so" "$(cat "$LOG")" "I missed part of that"
 if grep -qE "^friday-ctl |wtype" "$LOG"; then fail "a hold with lost audio was asked"; else pass "hold: and asks nothing"; fi
