@@ -124,22 +124,26 @@ radio, second monitor, sleep, Bluetooth, GPU.
       (L-7: the VM, with no GPU, went from 600 MB at 5 minutes to 1,030 MB at
       80; measured in 0.33.6 it is Mesa's CPU OpenGL, llvmpipe: 640 MB at rest
       and 880 MB after every drawer was used, but 160 and 250 MB with Qt's own
-      software renderer, and the shell now picks that one on a virtual-only
-      display). The one measurement still owed is a machine WITH a GPU (a VM
-      with a passed-through card counts): run
-      `tests/hardware/shell-memory.sh 30` at rest. Its first line must say
-      "software GL mapped: no" and "backend=opengl"; if it says
-      backend=software on a machine with a real card, send `ls
-      /sys/class/drm` and `cat /sys/class/drm/card*/device/uevent` (numbers
-      only matter: PCI_ID and DRIVER), then `friday shell stop` and
-      `FRIDAY_SHELL_RENDER=gpu friday shell start`. Then use every part (the
+      software renderer, and the shell now picks that one in a virtual machine
+      whose only display adapters are virtual). The one measurement still owed
+      is a machine WITH a GPU (a VM with a passed-through card counts): run
+      `tests/hardware/shell-memory.sh 30` at rest. Its first line says what the
+      shell draws with, read from the process: expect "backend=opengl",
+      "drm=" naming your card's driver (amdgpu, i915, xe, nouveau...) and
+      "draws with: the graphics card". "draws with: OpenGL on the CPU (Mesa
+      llvmpipe)" or "Qt's software renderer" on a machine with a real card is a
+      finding: send `ls /sys/class/drm`, `cat /sys/class/drm/card*/device/uevent`
+      (only PCI_ID and DRIVER matter), then `friday shell stop` and
+      `FRIDAY_SHELL_RENDER=gpu friday shell start`. Do not expect "mesa" to be
+      0: libgallium and libLLVM hold Mesa's drivers, GPU ones too, and are
+      mapped on a card as well. Then use every part (the
       overview on Super+Tab, each drawer, the wallpaper picker, ten answers,
       twenty notifications) and run `tests/hardware/shell-memory.sh 15`
       again. Send both tables, the display's size and `friday-ctl check
-      --pass` taken at the same moments. UNVERIFIED expectation: the "mesa"
-      column 0, well under the VM's 640 MB at rest, and a level that stops
-      rising after the first use of each part; a column that keeps rising for
-      an hour is a real finding.
+      --pass` taken at the same moments. UNVERIFIED expectation: well under
+      the VM's 640 MB at rest and a level that stops rising after the first
+      use of each part; a column that keeps rising for an hour is a real
+      finding.
 - [ ] `friday shell pet cookie` (or the Control drawer's pet row): the pet
       appears and thinks while you ask
       something, cheers once on a good answer. Then try each of
