@@ -1148,6 +1148,9 @@ pub const EXIT_TAP: u8 = 5;
 /// `listen record`: its press was cancelled (a cancel mark, or its folder gone):
 /// nothing is kept.
 pub const EXIT_CANCEL: u8 = 6;
+/// `listen record` with a decision file: a real hold (not a tap) whose recorder heard
+/// nothing at all: no ask box, "I didn't catch that".
+pub const EXIT_HEARD_NOTHING: u8 = 8;
 
 /// Hold to talk on Linux: records the microphone (`pw-record` through a pipe,
 /// the same frames and the same lost-audio check as the wake and answer
@@ -1219,8 +1222,11 @@ pub fn run_record(
         Some(PressState::Stopped) => {
             // A release is seen before the recorder began: its word (hold, when the
             // key was down past the delay) decides, and a hold has heard nothing.
-            release_is_tap(decide);
-            return EXIT_TAP;
+            return if decide.is_some() && !release_is_tap(decide) {
+                EXIT_HEARD_NOTHING
+            } else {
+                EXIT_TAP
+            };
         }
         _ => {}
     }
@@ -1252,6 +1258,14 @@ pub fn run_record(
         if samples.is_empty() {
             return 4;
         }
+        // Record at press: a tap is not a hold that lost its microphone, and nothing of
+        // it is written: whether it is one is settled first (by the delay's moment, a
+        // release, or a cancel), and only a hold goes on to a verdict and a file.
+        if decide.is_some() {
+            if let Some(code) = ended_press_is_tap(&feed, fds[0], hold_at, decide) {
+                return code;
+            }
+        }
         if check {
             return missed_file(path);
         }
@@ -1270,7 +1284,11 @@ pub fn run_record(
         samples.extend(tail);
     }
     if samples.is_empty() {
-        return EXIT_TAP;
+        return if decide.is_some() {
+            EXIT_HEARD_NOTHING
+        } else {
+            EXIT_TAP
+        };
     }
     if check && gaps.judge_to(samples.len() as u64) {
         return missed_file(path);
@@ -1289,6 +1307,36 @@ pub fn run_record(
         return 4;
     }
     0
+}
+
+/// The recorder ended by itself with a press that is not decided yet: wait (one `poll` on
+/// the release signal, to the moment the delay is over, no timer of its own) and look:
+/// `Some(code)` when it was a tap or was cancelled, `None` when it is a hold.
+#[cfg(unix)]
+fn ended_press_is_tap(
+    feed: &std::rc::Rc<std::cell::RefCell<PipeFeed>>,
+    stop_fd: std::os::fd::RawFd,
+    hold_at: Option<std::time::SystemTime>,
+    decide: Option<&str>,
+) -> Option<u8> {
+    if let Some(at) = hold_at {
+        let left = at
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        if !left.is_zero() {
+            let mut fd = libc::pollfd {
+                fd: stop_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd, a count of one.
+            unsafe { libc::poll(&mut fd, 1, left.as_millis().min(60_000) as libc::c_int + 1) };
+        }
+    }
+    match feed.borrow_mut().watch.as_mut().map(PressWatch::state) {
+        Some(PressState::Cancelled) => Some(EXIT_CANCEL),
+        _ => release_is_tap(decide).then_some(EXIT_TAP),
+    }
 }
 
 #[cfg(unix)]

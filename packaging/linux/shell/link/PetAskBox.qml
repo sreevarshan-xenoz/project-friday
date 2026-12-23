@@ -96,7 +96,7 @@ Item {
     box.talking = false;
     // After `hold start` has returned, so the end cannot overtake the start.
     if (holdStart.running) box.endPending = true;
-    else Launch.run(["friday", "hold", "end"]);
+    else Launch.run(["friday", "hold", "end", "--pet"]);
   }
   Process {
     id: voiceCmd
@@ -116,10 +116,10 @@ Item {
   // before the recorder starts would otherwise open the ask box.
   Process {
     id: holdStart
-    command: ["friday", "hold", "start"]
+    command: ["friday", "hold", "start", "--pet"]
     environment: ({ FRIDAY_HOLD_DELAY: "0" })
     onExited: {
-      if (box.endPending) { box.endPending = false; Launch.run(["friday", "hold", "end"]); }
+      if (box.endPending) { box.endPending = false; Launch.run(["friday", "hold", "end", "--pet"]); }
     }
   }
 

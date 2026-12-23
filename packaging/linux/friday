@@ -6363,6 +6363,9 @@ friday_wp_wait_ok() {
 # latched voice typing, `toggle`, the pet's own 0.4 s press): the recorder starts
 # after the delay, as it always did.
 friday_hold() {
+  # The very first thing: the moment of a release is read before any process runs (record at press
+  # compares it with the moment the delay is over).
+  local rel_us="${EPOCHREALTIME//[.,]/}"
   local d="$(friday_run)/friday-hold-$(id -u)"
   mkdir -p "$d" && chmod 700 "$d"
   pill() { command -v quickshell >/dev/null 2>&1 && timeout 3 bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }
@@ -6371,6 +6374,16 @@ friday_hold() {
       local prev="" pp
       read -r prev <"$d/pressed" 2>/dev/null || true
       pp="$d/press-$prev"
+      # The desktop pet's press while a talk key is held or voice typing is latched: ignored (it
+      # would end that recording); its release is ignored too. A key pressed while the pet is
+      # held still wins, as it always did.
+      if [ "${2:-}" = "--pet" ]; then
+        rm -f "$d/pet-ignored"
+        if [ -n "$prev" ] && [ -d "$pp" ] && [ ! -e "$pp/cancel" ] && { [ -e "$pp/latched" ] || [ ! -e "$pp/stop" ]; }; then
+          : >"$d/pet-ignored"
+          return 0
+        fi
+      fi
       # Voice typing latched by a double tap: this press stops it and types.
       if [ "${2:-}" = "--type" ] && [ -n "$prev" ] && [ -e "$pp/latched" ]; then
         rm -f "$pp/latched" "$d/lasttap"
@@ -6545,7 +6558,9 @@ friday_hold() {
       disown 2>/dev/null || true
       ;;
     end)
-      local tok="" rpid="" p rel_us="${EPOCHREALTIME//[.,]/}"
+      local tok="" rpid="" p
+      # The pet's release, when its press was ignored (see start --pet): nothing to end.
+      if [ "${2:-}" = "--pet" ] && [ -e "$d/pet-ignored" ]; then rm -f "$d/pet-ignored"; return 0; fi
       read -r tok <"$d/pressed" 2>/dev/null || true
       p="$d/press-$tok"
       # The release of the press that stopped a latched recording, or of the
@@ -6565,6 +6580,16 @@ friday_hold() {
       read -r ctok <"$d/cancelled" 2>/dev/null || true
       if [ -n "$tok" ] && { [ -e "$p/cancel" ] || [ "$ctok" = "$tok" ]; }; then
         friday_hold_reap "$p"; rm -f "$d/cancelled"; pill dismiss || true; return 0
+      fi
+      # Record at press, the release's own clock wins over any claim: before the moment the delay was
+      # over it is a tap, even if the timer or the recorder said "hold" in between (the word is
+      # replaced before the stop flag is made, which is what the recorder reads it after).
+      if [ -n "$tok" ] && [ -e "$p/early" ] && [ ! -e "$p/stop" ]; then
+        local hu0=""
+        read -r hu0 <"$p/early" 2>/dev/null || true
+        if [[ "$hu0" =~ ^[0-9]+$ ]] && [[ "$rel_us" =~ ^[0-9]+$ ]] && (( rel_us < hu0 )); then
+          echo tap >"$p/mode" 2>/dev/null || true
+        fi
       fi
       # This press ends once: the flag is made first (the recorder looks for it
       # whenever it starts), then it is told. A second release of the same press
@@ -6598,6 +6623,9 @@ friday_hold() {
         tap=true
       fi
       if $tap; then
+        # The timer may have shown the card meanwhile (a release held up past the delay that the
+        # release's own clock still calls a tap): taken away now.
+        [ ! -e "$p/recording" ] || pill dismiss || true
         # A tap, released before it recorded: a second one right after latches.
         if [ "${2:-}" = "--type" ]; then date +%s%3N >"$d/lasttap"; return 0; fi
         exec bash "$0" ask
@@ -6629,6 +6657,9 @@ friday_hold() {
         # `friday panic` or a cancel: nothing of it is used, nothing is said.
         friday_hold_rm "$p"; pill dismiss || true; return 0
       elif [ "$rc" -eq 7 ]; then
+        :
+      elif [ "$crc" = 8 ]; then
+        # A real hold that heard nothing at all: no ask box, the notice below.
         :
       elif [ "$crc" = 5 ] || { [ "$crc" = fallback ] && [ ! -e "$p/fallback-started" ]; }; then
         # The key came up before a single frame (or before the plain recorder
