@@ -1509,7 +1509,7 @@ inactive_tab_foreground #$subtext
 inactive_tab_background #$surface
 tab_bar_background #$bg
 color0 #$surface
-color8 #$outline
+color8 #$faint
 color1 #$error
 color9 #$error
 color2 #$ok
@@ -1550,7 +1550,7 @@ cyan = "#$signal"
 white = "#$subtext"
 
 [colors.bright]
-black = "#$outline"
+black = "#$faint"
 red = "#$error"
 green = "#$ok"
 yellow = "#$warn"
@@ -1575,7 +1575,7 @@ palette = 4=#$signal
 palette = 5=#$accent
 palette = 6=#$signal
 palette = 7=#$subtext
-palette = 8=#$outline
+palette = 8=#$faint
 palette = 9=#$error
 palette = 10=#$ok
 palette = 11=#$warn
@@ -1644,6 +1644,7 @@ EOT
   # btop looks for named themes in ~/.config/btop/themes.
   local bt="${XDG_CONFIG_HOME:-$HOME/.config}/btop/themes"
   mkdir -p "$bt" && ln -sf "$dir/btop.theme" "$bt/friday.theme"
+  friday_theme_foot "$surface" "$error" "$ok" "$warn" "$signal" "$accent" "$subtext" "$faint" "$text" "$bg" "$onAccent" || true
   # Running kitty windows pick up the new colours.
   if command -v kitten >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
     local sock
@@ -1652,6 +1653,52 @@ EOT
     done
   fi
   return 0
+}
+
+# foot's colours. foot won't start when a file it includes is missing, so they
+# go into its own foot.ini, between two marks. A file without the marks is the
+# user's and is left alone, unless it is still the one FRIDAY OS shipped before
+# the marks (known by its checksum). New foot windows pick them up.
+friday_theme_foot() {
+  local ini="${XDG_CONFIG_HOME:-$HOME/.config}/foot/foot.ini" new
+  local black=$1 red=$2 green=$3 yellow=$4 blue=$5 accent=$6 white=$7 grey=$8 text=$9 bg=${10} onAccent=${11}
+  [ -f "$ini" ] && [ -w "$ini" ] || return 0
+  new=$(cat "$ini") || return 1
+  if [ "$(sha256sum <"$ini" | cut -d' ' -f1)" = 81fbbe069aefd7668d4872abd988c2468a04cb499b7a87e8c2aa46ff2c6a5cf5 ]; then
+    new=$(sed -e 's/^foreground=/# friday colours: begin (written by friday theme; take the two marks out to keep your own)\n&/' -e 's/^bright7=.*/&\n# friday colours: end/' <<<"$new")
+  fi
+  # One begin, then one end: anything else would cost the lines after it.
+  [ "$(sed -nE 's/^# friday colours: (begin|end).*/\1/p' <<<"$new" | tr '\n' ' ')" = "begin end " ] || return 0
+  new=$(awk -v block="foreground=$text
+background=$bg
+cursor=$bg $accent
+selection-foreground=$onAccent
+selection-background=$accent
+urls=$blue
+regular0=$black
+regular1=$red
+regular2=$green
+regular3=$yellow
+regular4=$blue
+regular5=$accent
+regular6=$blue
+regular7=$white
+bright0=$grey
+bright1=$red
+bright2=$green
+bright3=$yellow
+bright4=$blue
+bright5=$accent
+bright6=$blue
+bright7=$text" '
+    /^# friday colours: begin/ { print; print block; skip = 1; next }
+    /^# friday colours: end/ { skip = 0 }
+    !skip' <<<"$new") || return 1
+  # Written whole beside it first, so a full disk leaves the old file. It may be
+  # a link into someone's dotfiles: the file it points to is the one replaced.
+  ini=$(readlink -f "$ini") || return 1
+  cp -p "$ini" "$ini.friday-new" && printf '%s\n' "$new" >"$ini.friday-new" && mv -f "$ini.friday-new" "$ini" \
+    || { rm -f "$ini.friday-new"; return 1; }
 }
 
 # friday theme [list|set <name>|apply]

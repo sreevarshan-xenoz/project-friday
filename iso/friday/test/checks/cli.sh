@@ -6227,6 +6227,8 @@ done
 contains "kitty gets the palette's accent (polar frost-cyan)" "$(cat "$td/kitty.conf")" "cursor #88c0d0"
 contains "alacritty gets the palette's accent" "$(cat "$td/alacritty.toml")" 'cursor = "#88c0d0"'
 contains "ghostty gets the palette's accent" "$(cat "$td/ghostty.conf")" "cursor-color = #88c0d0"
+tf=$(sed -n 's/^faint = "#\(.*\)"/\1/p' "$td/colors.toml")
+if [[ -n "$tf" ]] && grep -qx "color8 #$tf" "$td/kitty.conf" && grep -qx "palette = 8=#$tf" "$td/ghostty.conf" && grep -qx "black = \"#$tf\"" "$td/alacritty.toml"; then pass "dim terminal text uses the readable faint colour"; else fail "dim terminal text isn't the palette's faint colour ($tf)"; fi
 contains "colors.toml names the palette" "$(cat "$td/colors.toml")" 'name = "polar"'
 [[ "$(readlink "$TH/config/btop/themes/friday.theme")" == "$td/btop.theme" ]] && pass "btop finds the theme as friday" || fail "btop's friday.theme isn't linked"
 contains "theme list marks the current palette" "$("${th_env[@]}" bash "$F" theme list)" "* polar"
@@ -6236,6 +6238,28 @@ contains "the files follow it (dawn rust accent)" "$(cat "$td/kitty.conf")" "cur
 "${th_env[@]}" bash "$F" shell palette moss >/dev/null
 contains "friday shell palette re-applies the files" "$(cat "$td/colors.toml")" 'name = "moss"'
 refuse "theme set refuses an unknown palette" "${th_env[@]}" bash "$F" theme set nosuchpalette
+# foot: the colours go into the marked block of its own file, and only there.
+ft="$TH/config/foot/foot.ini"; mkdir -p "${ft%/*}"; skft="$REPO_ROOT/iso/friday/airootfs/etc/skel/.config/foot/foot.ini"
+cp "$skft" "$ft"; echo "# my own line" >>"$ft"
+"${th_env[@]}" bash "$F" shell palette polar >/dev/null; "${th_env[@]}" bash "$F" shell palette dawn >/dev/null
+contains "foot gets the palette's accent (dawn rust)" "$(cat "$ft")" " d9622b"
+if [[ "$(grep -c '^foreground=' "$ft")" == 1 && "$(grep -c '^bright7=' "$ft")" == 1 && "$(grep -c '^# friday colours: ' "$ft")" == 2 ]] && ! grep -q 88c0d0 "$ft"; then pass "foot: a second palette replaces the first"; else fail "foot: the colours piled up: $(cat "$ft")"; fi
+if grep -qx "# my own line" "$ft" && grep -qx "alpha=0.92" "$ft" && grep -q '^font=' "$ft"; then pass "foot: the rest of the file stays"; else fail "foot: lines outside the block were lost"; fi
+grep -v '^# friday colours: ' "$skft" >"$ft"
+"${th_env[@]}" bash "$F" theme apply >/dev/null
+contains "foot: the file FRIDAY OS shipped before the marks gets them" "$(cat "$ft")" "# friday colours: begin"
+{ grep -v '^# friday colours: ' "$skft"; echo "pad=5x5"; } >"$ft"; cp "$ft" "$ft.keep"
+"${th_env[@]}" bash "$F" theme apply >/dev/null
+if cmp -s "$ft" "$ft.keep"; then pass "foot: your own file without the marks is not touched"; else fail "foot: a file without the marks was changed"; fi
+for marks in "begin begin" "end begin" "begin"; do
+  { echo "[colors-dark]"; for m in $marks; do echo "# friday colours: $m"; echo "foreground=ffffff"; done; echo "# the last line"; } >"$ft"; cp "$ft" "$ft.keep"
+  "${th_env[@]}" bash "$F" theme apply >/dev/null
+  if cmp -s "$ft" "$ft.keep"; then pass "foot: broken marks ($marks) leave the file alone"; else fail "foot: broken marks ($marks) changed the file"; fi
+done
+cp "$skft" "$TH/dotfoot.ini"; ln -sf "$TH/dotfoot.ini" "$ft"; "${th_env[@]}" bash "$F" theme apply >/dev/null
+if [[ -L "$ft" ]] && grep -q " d9622b" "$TH/dotfoot.ini" && [[ -z "$(find "$TH" -name '*.friday-new')" ]]; then pass "foot: a linked file is changed where it lives"; else fail "foot: a linked foot.ini was broken"; fi
+rm -f "$ft"; "${th_env[@]}" bash "$F" theme apply >/dev/null
+[[ ! -e "$ft" ]] && pass "foot: no file, none is made" || fail "foot: a foot.ini was made"
 if find "$TH" -name '*omarchy*' | grep -q .; then fail "friday theme left stray old-engine files"; else pass "friday theme writes only FRIDAY's own files"; fi
 # An unknown command (audio, menu and commands used to fall through to another tool) is a plain usage error.
 for c in audio menu commands; do
