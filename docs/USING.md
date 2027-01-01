@@ -364,7 +364,7 @@ whichever player `playerctl` lists first. Say, in a typed ask, by voice or as a 
   stops panic. On Windows the tray's Stop everything pauses riff the same way.
 
 One-time setup: install and start riff. On FRIDAY OS the installer's Apps step installs it
-by default (`riff (music player)`): `friday riff install` downloads riff's own signed
+by default, and asks whether it starts in the tray at login: `friday riff install` downloads riff's own signed
 portable release, checks it against the checksum FRIDAY pins, and puts it in
 `~/.local/opt/riff` with a `riff` command and a menu entry (no root; if setup could not
 download it, FRIDAY offers it at your first login). riff then updates itself with its own
