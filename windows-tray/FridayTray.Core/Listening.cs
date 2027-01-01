@@ -36,6 +36,9 @@ public static class Listening
 
     public static bool WakeOn(Paths p) => File.Exists(WakeFlag(p)) && Installed(p);
 
+    /// <summary>Whether it listens now: panic closes the microphone and leaves the switch as it was.</summary>
+    public static bool WakeListens(Paths p) => WakeOn(p) && !PanicSwitch.On(p);
+
     public static void SetWake(Paths p, bool on)
     {
         if (on)

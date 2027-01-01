@@ -181,7 +181,7 @@ internal sealed class PressRecorder : IDisposable
     }
 
     /// <summary>After a tree kill: waits (bounded, off the calling thread) until the process is really gone, then deletes the recordings it may have left.</summary>
-    private static void RemoveRecordings(int id)
+    internal static void RemoveRecordings(int id)
     {
         // Its own handle: the caller's is disposed meanwhile.
         try

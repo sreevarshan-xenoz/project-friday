@@ -1082,7 +1082,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (Speaking.Enabled(_install.Paths))
             StopAllSpeech();
-        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        StopWaitingListener();
         // The key stops talking and listening only: the answer on its way is replaced only by a question
         // that is really sent (AskRun.Begin in RunRequestAsync), not by the key, the box or a local answer.
         _run.OnStep(AskStep.HotkeyPressed);
@@ -1642,8 +1642,28 @@ internal sealed class TrayContext : ApplicationContext
         });
     }
 
-    // The voice listener waiting now, if any (the ask key ends it).
+    // The voice listener waiting now, if any (the ask key and panic end it).
     private System.Diagnostics.Process? _listener;
+
+    private void StopWaitingListener()
+    {
+        if (_listener is { } waiting)
+            KillListening(waiting);
+    }
+
+    /// <summary>Ends a listening friday-ctl with the recognizer it may be running, and deletes the recording that one reads.</summary>
+    private static void KillListening(System.Diagnostics.Process p)
+    {
+        try
+        {
+            if (p.HasExited)
+                return;
+            var id = p.Id;
+            p.Kill(entireProcessTree: true);
+            _ = Task.Run(() => PressRecorder.RemoveRecordings(id));
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
+    }
 
     /// <summary>
     /// One short spoken answer while <paramref name="answer"/> is on screen
@@ -1652,6 +1672,9 @@ internal sealed class TrayContext : ApplicationContext
     /// </summary>
     private async Task<string?> ListenOnceAsync(AnswerWindow answer, string hint)
     {
+        // No microphone opens while panic is on.
+        if (PanicSwitch.On(_install.Paths))
+            return null;
         var psi = new System.Diagnostics.ProcessStartInfo(_install.Ctl)
         {
             UseShellExecute = false,
@@ -1670,10 +1693,7 @@ internal sealed class TrayContext : ApplicationContext
         if (p is null)
             return null;
         _listener = p;
-        void Stop()
-        {
-            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        }
+        void Stop() => KillListening(p);
         // Answered by a click (Run goes on to work in the same card) or closed:
         // the microphone closes too.
         EventHandler closed = (_, _) => Stop();
@@ -2007,6 +2027,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool _stoppedByPanic;
+    private bool _panicSeen;
 
     /// <summary>
     /// While the panic marker is there the daemon stays stopped (it runs the agents and
@@ -2017,7 +2038,16 @@ internal sealed class TrayContext : ApplicationContext
         var panicOn = PanicSwitch.On(_install.Paths);
         // A microphone that is open from a press ends with panic.
         if (panicOn)
+        {
             _open.Cancel();
+            StopWaitingListener();
+        }
+        // So does "hey Friday"; it listens again, if it was on, once panic is off.
+        if (panicOn != _panicSeen)
+        {
+            _panicSeen = panicOn;
+            WakeChanged();
+        }
         switch (PanicSwitch.Decide(panicOn, _daemon.Running, _stoppedByPanic))
         {
             case PanicSwitch.Step.StopDaemon:
@@ -2275,7 +2305,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         _wake?.Cancel();
         _wake = null;
-        if (Listening.WakeOn(_install.Paths))
+        if (Listening.WakeListens(_install.Paths))
         {
             _wake = new CancellationTokenSource();
             _ = WakeLoopAsync(_wake.Token);
@@ -2304,7 +2334,7 @@ internal sealed class TrayContext : ApplicationContext
                 using var p = System.Diagnostics.Process.Start(psi);
                 if (p is null)
                     return;
-                using var kill = stop.Register(() => { try { p.Kill(); } catch (InvalidOperationException) { } });
+                using var kill = stop.Register(() => KillListening(p));
                 _ = p.StandardError.ReadToEndAsync();
                 while (await p.StandardOutput.ReadLineAsync() is { } line)
                 {
