@@ -127,6 +127,7 @@ Autonomous Agent & Cognitive Loop:
   friday dictations [copy <n>|clear]  The last 20 voice-typed texts, to get one back
   friday llmfit [install|remove|status]  The tool behind friday local-ai fit (pinned, checksum-verified)
   friday obscura [install|remove|status]  A light browser FRIDAY reads web pages with (pinned, checksum-verified)
+  friday setup-retry [skwd]        Install again what setup could not (skwd: the skwd-wall wallpaper engine)
   friday riff [install|status|autostart [on|off|status]]  The riff music player from its pinned release (updates itself); autostart opens it in the tray at login
   friday companion [install|start|stop|remove|status] [riko|airi|utsuwa|vtuber]  Optional AI companions (opt-in, off by default; may use online services)
   friday sounds [on|neon|off]      Quiet sounds for listening, an answer done, one that failed (neon: FRIDAY's own set, in FRIDAY Shell too)
@@ -1256,7 +1257,7 @@ friday_wallpaper_engine() {
     skwd)
       friday_feature_on skwd-wall || { echo "friday: skwd-wall is turned off (friday feature skwd-wall on)" >&2; return 1; }
       if ! command -v skwd-wall-v2 >/dev/null 2>&1 || ! friday_wallpaper_skwd_unit_present; then
-        echo "friday: skwd-wall is not installed (missing skwd-wall-v2 or skwd-walld.service); install with: yay -S skwd-wall-v2-bin skwd-lens-bin (or choose it in the installer)." >&2
+        echo "friday: skwd-wall is not installed (missing skwd-wall-v2 or skwd-walld.service); install it with: friday setup-retry skwd." >&2
         return 1
       fi
       friday_wallpaper_stop_swaybg
@@ -1296,7 +1297,7 @@ friday_wallpaper_engine() {
 friday_wallpaper_pick() {
   friday_feature_on skwd-wall || { echo "friday: skwd-wall is turned off (friday feature skwd-wall on)" >&2; return 1; }
   if [ "$(friday_wallpaper_engine_get)" = skwd ]; then
-    command -v skwd-wall-v2 >/dev/null 2>&1 || { echo "friday: skwd-wall-v2 is not installed (yay -S skwd-wall-v2-bin skwd-lens-bin)" >&2; return 1; }
+    command -v skwd-wall-v2 >/dev/null 2>&1 || { echo "friday: skwd-wall-v2 is not installed (friday setup-retry skwd)" >&2; return 1; }
     setsid skwd-wall-v2 </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null || true
     return 0
@@ -2799,6 +2800,67 @@ friday_agents_offer() {
   [ "$action" = connect ] || return 0
   for n in "${names[@]}"; do cmd+="friday connect $n; echo; "; done
   foot -T "FRIDAY · connect your agents" bash -c "${cmd}read -rsn1 -p 'Press any key to close.'"
+}
+
+# What setup couldn't install (~/.config/friday/setup-failed, one line each:
+# kind:what, name, recipe commit). `friday setup-retry` tries each again and
+# keeps the ones that still fail; `friday setup-retry skwd` installs the
+# skwd-wall engine on a system that hasn't got it.
+# The recipe commits that were read through (the installer's aur-pins has the same).
+FRIDAY_SKWD_MODEL_PIN=18a6af647ae146428466e37a472b2ef8eeb99594
+FRIDAY_SKWD_PIN=30a4eccfedb7c7a841999aeccca41cc34b6e7f3c
+friday_setup_failed_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/setup-failed"; }
+friday_setup_retry_one() { # <kind:what> <commit>
+  local dir
+  case "$1" in
+    aur:*)
+      dir=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/friday-aur.XXXXXX") || return 1
+      # makepkg checks the recipe's checksums; pacman asks for the password.
+      ( cd "$dir" && git clone -q "https://aur.archlinux.org/${1#aur:}.git" p && cd p \
+        && { [ -z "$2" ] || git checkout -q "$2"; } && makepkg -si --needed --noconfirm )
+      local rc=$?
+      rm -rf "$dir"; return "$rc" ;;
+    npm:*) npm config set prefix "$HOME/.local" && npm install -g --no-fund --no-audit "${1#npm:}" ;;
+    agy) ( set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash ) ;;
+    *) echo "friday: I don't know how to install $1" >&2; return 1 ;;
+  esac
+}
+friday_setup_retry() { # [skwd]
+  local file left="" line what name commit; file=$(friday_setup_failed_file)
+  mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+  case "${1:-}" in
+    "") ;;
+    skwd)
+      friday_setup_retry_one aur:skwd-lens-model "$FRIDAY_SKWD_MODEL_PIN" \
+        && friday_setup_retry_one aur:skwd-suite-bin "$FRIDAY_SKWD_PIN" \
+        || { echo "Skwd-wall didn't install; the reason is above." >&2; return 1; }
+      [ ! -s "$file" ] || sed -i '/^aur:skwd-/d' "$file"
+      echo "Skwd-wall is installed. Use it with: friday wallpaper engine skwd"
+      return 0 ;;
+    *) echo "Usage: friday setup-retry [skwd]" >&2; return 2 ;;
+  esac
+  [ -s "$file" ] || { echo "Nothing from setup is waiting to be installed."; return 0; }
+  while IFS= read -r -u 9 line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    what=$(cut -f1 <<<"$line"); name=$(cut -f2 <<<"$line"); commit=$(cut -f3 <<<"$line")
+    echo "Installing $name…"
+    if friday_setup_retry_one "$what" "$commit"; then
+      echo "$name is installed."
+      [ "$what" != aur:skwd-suite-bin ] || echo "Use it with: friday wallpaper engine skwd"
+    else echo "$name still didn't install; the reason is above." >&2; left+="$line"$'\n'; fi
+  done 9<"$file"
+  if [ -n "$left" ]; then printf '%s' "$left" >"$file"; return 1; fi
+  rm -f "$file"
+}
+friday_setup_offer() {
+  local file names action; file=$(friday_setup_failed_file)
+  [ -s "$file" ] || return 0
+  names=$(cut -f2 "$file" | paste -sd, | sed 's/,/, /g')
+  [ -n "$names" ] || return 0
+  action=$(notify-send -a FRIDAY -t 30000 -A retry="Try again" "Some apps you picked didn't install" \
+    "$names. Later: friday setup-retry" 2>/dev/null || true)
+  [ "$action" = retry ] || return 0
+  foot -T "FRIDAY · finish setup" bash -c 'friday setup-retry; read -rsn1 -p "Press any key to close."'
 }
 
 # First login: riff was picked in setup but could not be downloaded then
@@ -7110,6 +7172,10 @@ friday_welcome() {
     if [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/friday/riff-picked" ]; then
       ( sleep "${FRIDAY_WELCOME_DELAY:-6}"; friday_riff_offer ) &
     fi
+    # The same for anything else from setup that still isn't installed.
+    if [ -s "$(friday_setup_failed_file)" ]; then
+      ( sleep "${FRIDAY_WELCOME_DELAY:-6}"; friday_setup_offer ) &
+    fi
     # Welcomed before: after an update, say once what changed.
     local v; v=$(friday_whats_new_version)
     friday_feature_on whats-new && [ -n "$v" ] && [ "$v" != "$(cat "$(friday_whats_new_seen)" 2>/dev/null)" ] || return 0
@@ -7124,6 +7190,7 @@ friday_welcome() {
   # background, beside the tour).
   friday_agents_offer &
   friday_riff_offer &
+  friday_setup_offer &
   friday_github_backup_offer &
   local name action
   name=$(getent passwd "${USER:-$(id -un)}" | cut -d: -f5 | cut -d, -f1 || true); name="${name:-${USER:-friend}}"
@@ -13512,6 +13579,10 @@ $offer"
   llmfit)
     # Which local models fit this computer, from its pinned release.
     shift; friday_tool llmfit "$@"; exit $?
+    ;;
+  setup-retry)
+    shift
+    friday_setup_retry "$@"
     ;;
   riff)
     # riff, a music player: its pinned portable build, and its login entry.

@@ -79,7 +79,7 @@ ColumnLayout {
     detail: {
       if (page.skwdMissing) {
         return (wallpaperToggle.statusOutput !== "" ? wallpaperToggle.statusOutput + " · " : "")
-          + "Install skwd-wall-v2-bin and skwd-lens-bin from the AUR (yay -S skwd-wall-v2-bin skwd-lens-bin) to enable.";
+          + "Install it with friday setup-retry skwd to enable.";
       }
       return wallpaperToggle.statusOutput !== ""
         ? wallpaperToggle.statusOutput

@@ -414,6 +414,27 @@ contains "brave ozone hint auto" "$(cat "$ROOT/../etc/skel/.config/brave-flags.c
 contains "vivaldi loads the extension" "$(cat "$ROOT/../etc/skel/.config/vivaldi-stable.conf")" "--load-extension=/usr/share/friday/browser-extension"
 contains "vivaldi ozone hint auto" "$(cat "$ROOT/../etc/skel/.config/vivaldi-stable.conf")" "--ozone-platform-hint=auto"
 
+echo "installer: what didn't install is listed at the end and kept"
+W="$WORK/failed-section"; rm -rf "$W"; mkdir -p "$W/mnt/home/alice"
+failed() { # <pick>...
+  {
+    echo 'set -euo pipefail; USER_HOME=/home/alice USERNAME=alice; arch-chroot() { :; }; friday_note() { echo "$*"; }; friday_err() { echo "$*"; }; FRIDAY_ERR_GLYPH=✗ FRIDAY_WALLPAPER_ENGINE=skwd; exec 3>/dev/null'
+    sed -n '/^FAILED_PICKS=()/,/^}/p' "$ROOT/installer"
+    printf 'friday_failed %q %q %q\n' "$@"
+    echo 'trap "echo engine=\$FRIDAY_WALLPAPER_ENGINE" EXIT'
+    sed -n '/^# What didn.t install, for `friday setup-retry`/,/^if .*FRIDAY_WALLPAPER_ENGINE=swaybg/p;/^if (( ${#FAILED_PICKS\[@\]} )); then/,/^fi/p' "$ROOT/installer"
+  } | sed "s#/mnt#$W/mnt#g" >"$W/run.sh"
+  bash "$W/run.sh"
+}
+out=$(failed aur:skwd-suite-bin Skwd-wall abc npm:cline Cline "" riff riff "")
+contains "no skwd-wall: the still wallpaper" "$out" "engine=swaybg"
+contains "the last screen counts them" "$out" "3 of the apps you picked didn't install"
+contains "and names each" "$out" "✗ Skwd-wall"
+contains "the new system keeps the list" "$(cat "$W/mnt/home/alice/.config/friday/setup-failed")" $'aur:skwd-suite-bin\tSkwd-wall\tabc\nnpm:cline\tCline'
+rm -rf "$W/mnt/home/alice/.config"
+sed -i '/^friday_failed [a-z]/d' "$W/run.sh"; out=$(bash "$W/run.sh" 2>&1)
+[[ "$out" == engine=skwd && ! -e "$W/mnt/home/alice/.config/friday/setup-failed" ]] && pass "nothing failed: nothing said, no list" || fail "a clean install said: $out"
+
 echo "installer: browser packages and default browser"
 W="$WORK/browser-section"; rm -rf "$W"; mkdir -p "$W/mnt/home/alice"
 cat >"$W/test-browser.sh" <<'EOF'
@@ -437,6 +458,9 @@ arch-chroot() {
 friday_note() { echo "$*"; }
 friday_apps_line() { echo "apps: $*" >> "$LOG"; }
 friday_app_name() { echo "$1"; }
+FRIDAY_RETRY_DELAY=0
+FAILED_PICKS=()
+eval "$(sed -n '/^friday_failed() {/,/^}/p' "$INSTALLER")"
 live_status_start() { :; }
 live_status_stop() { :; }
 EOF
@@ -448,7 +472,7 @@ browsers() {
     sed -n '/^friday_aur_install() {/,/^if (( \${#aur_pkgs/p' "$ROOT/installer"
     sed -n '/^# Default web browser/,/^friday_default_browser "/p' "$ROOT/installer"
   } | sed "s#/mnt#$W/mnt#g" >"$W/run.sh"
-  WORK="$WORK" bash "$W/run.sh"
+  WORK="$WORK" INSTALLER="$ROOT/installer" bash "$W/run.sh"
 }
 
 # Chosen browsers: repo ones pacstrapped, AUR ones built as the user and
@@ -457,7 +481,7 @@ browsers "brave firefox zen" zen 2>"$W/err"
 log=$(cat "$W/pacstrap.log" 2>/dev/null)
 contains "repo browsers pacstrapped" "$log" "pacstrap: firefox"
 contains "the AUR build tools come first" "$log" "pacstrap: base-devel git"
-contains "brave-bin is built as the user from the AUR" "$log" "build: runuser -u alice -- bash -c"
+contains "brave-bin is built as the user from the AUR, and a stuck build is given up on" "$log" "build: runuser -u alice -- timeout 900 bash -c"
 contains "zen-browser-bin too, built on the disk (not in a /tmp a new chroot empties)" "$log" "/home/alice/.cache/friday-aur/zen-browser-bin zen-browser-bin"
 contains "pacman installs what was built" "$log" "chroot: bash -c pacman -U --noconfirm --needed"
 contains "default browser set in mimeapps.list" "$(cat "$W/mnt/home/alice/.config/mimeapps.list" 2>/dev/null)" "x-scheme-handler/https=zen.desktop"
@@ -498,12 +522,14 @@ contains "Claude Code built from the AUR" "$log" "claude-code"
 rm -f "$W/pacstrap.log"
 printf 'x=1' >"$W/mnt/home/alice/.config/mimeapps.list"
 out=$(FAIL_AUR=zen-browser-bin browsers "brave zen" brave 3>&1 2>&1) && pass "a failed AUR build doesn't stop the install" || fail "a failed AUR build stopped the install"
-contains "it says on screen (fd 3) how to get it later" "$out" "yay -S zen-browser-bin"
+contains "it says on screen (fd 3) that it can be tried again" "$out" "Couldn't install zen-browser-bin; it can be tried again after the restart"
+[[ "$(grep -c '^build: .*zen-browser-bin' "$W/pacstrap.log")" == 3 ]] && pass "a failed AUR build is tried three times" || fail "AUR tries: $(grep -c '^build: .*zen-browser-bin' "$W/pacstrap.log")"
 contains "the other one is still installed" "$out" "Installed brave-bin from the AUR."
 contains "mimeapps.list without a final newline still gets the header" "$(cat "$W/mnt/home/alice/.config/mimeapps.list")" $'x=1\n[Default Applications]'
 
 # Wallpaper engine packages: swaybg adds nothing; skwd adds exactly
-# skwd-wall-v2-bin and skwd-lens-bin from the AUR via friday_app_source.
+# skwd-suite-bin (an AUR repo has the package base's name, not the package's) and
+# the model its search part needs, from the AUR via friday_app_source.
 rm -f "$W/pacstrap.log"
 FRIDAY_WALLPAPER_ENGINE=swaybg browsers "" chromium 2>"$W/err"
 [[ ! -f "$W/pacstrap.log" ]] && pass "FRIDAY_WALLPAPER_ENGINE=swaybg adds no extra packages" || fail "swaybg added packages: $(cat "$W/pacstrap.log")"
@@ -511,9 +537,10 @@ rm -f "$W/pacstrap.log"
 FRIDAY_WALLPAPER_ENGINE=skwd browsers "" chromium 2>"$W/err"
 log=$(cat "$W/pacstrap.log" 2>/dev/null)
 contains "FRIDAY_WALLPAPER_ENGINE=skwd pulls AUR build tools" "$log" "pacstrap: base-devel git"
-contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-wall-v2-bin from the AUR" "$log" "skwd-wall-v2-bin skwd-wall-v2-bin"
-contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-lens-bin from the AUR" "$log" "skwd-lens-bin skwd-lens-bin"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd builds the suite from its AUR repo, pinned" "$log" "skwd-suite-bin skwd-suite-bin"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd builds the search model" "$log" "skwd-lens-model skwd-lens-model"
 [[ "$(grep -c '^build: ' <<<"$log")" == 2 ]] && pass "FRIDAY_WALLPAPER_ENGINE=skwd builds exactly two AUR packages" || fail "unexpected AUR build count: $log"
+[[ "$(grep '^build: ' <<<"$log" | head -n1)" == *skwd-lens-model* ]] && pass "the model comes before the suite that needs it" || fail "the suite is built before its model"
 
 # riff, the music player: its libraries come with the Arch packages, and the release is
 # downloaded as the user once the account exists (a failure is a note, not a failed install).
@@ -536,6 +563,7 @@ friday_note() { echo "note: $*"; }
 live_status_start() { :; }
 live_status_stop() { :; }
 RIFFEOF
+    sed -n '/^FAILED_PICKS=()/,/^}/p' "$ROOT/installer"
     # Only the block's own /mnt (the new system's root) points into the test folder.
     sed -n '/^# riff, the music player: its own release/,/^# Deploy Theme Selection/p' "$ROOT/installer" | sed '$d' | sed "s#\"/mnt#\"$rw/mnt#g"
   } >"$rw/run.sh"
@@ -551,7 +579,8 @@ contains "riff with the tray toggle off: autostart off" "$calls" "friday riff au
 [[ "$calls" != *"autostart on"* ]] && pass "and never autostart on" || fail "tray toggle off but autostart on ran"
 out=$(riff_install ""); [[ ! -s "$WORK/riff-install/calls.log" && "$out" != *"BLOCK FAILED"* ]] && pass "riff not picked: nothing runs" || fail "riff ran without being picked: $out"
 out=$(riff_install "riff riff-tray" 1)
-contains "riff offline or refused: one plain note and the way to get it" "$out" "Couldn't download riff; after the restart FRIDAY offers it, or run: friday riff install"
+contains "riff offline or refused: one plain note and the way to get it" "$out" "Couldn't install riff; it can be tried again after the restart"
+[[ ! -e "$WORK/riff-install/mnt/home/alice/.config/friday/setup-failed" ]] && pass "and it is offered once: not on setup-retry's list too" || fail "riff is on both lists"
 [[ "$out" != *"BLOCK FAILED"* ]] && pass "a failed riff download does not fail the install" || fail "a failed riff download failed the installer"
 contains "and the first-login offer is left, remembering the tray choice" "$(cat "$WORK/riff-install/mnt/home/alice/.config/friday/riff-picked" 2>/dev/null)" "tray"
 [[ "$(cat "$WORK/riff-install/calls.log")" != *"autostart"* ]] && pass "a failed download sets no autostart" || fail "autostart ran after a failed download"

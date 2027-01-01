@@ -1051,7 +1051,7 @@ niri is needed (FRIDAY OS's own desktop is Hyprland): FRIDAY tells you if it is 
 
 ## Wallpaper engines
 
-On FRIDAY OS, `swaybg` draws the desktop wallpaper by default (`friday wallpaper`). You can switch to [skwd-wall](https://github.com/liixini/skwd-wall) (MIT), an optional animated/interactive wallpaper engine: it is a beta packaged on the AUR (`skwd-wall-v2-bin` and `skwd-lens-bin`; install with `yay -S skwd-wall-v2-bin skwd-lens-bin` or choose it in the installer) and runs unmodified via `skwd-walld.service`.
+On FRIDAY OS, `swaybg` draws the desktop wallpaper by default (`friday wallpaper`). You can switch to [skwd-wall](https://github.com/liixini/skwd-wall) (MIT), an optional animated/interactive wallpaper engine: it is a beta packaged on the AUR (`skwd-wall-v2-bin` and `skwd-lens-bin`; install with `friday setup-retry skwd` or choose it in the installer) and runs unmodified via `skwd-walld.service`.
 
 - Switch engines with `friday wallpaper engine skwd` or `friday wallpaper engine swaybg` (`friday wallpaper engine status` shows the current engine and whether the skwd programs and service are installed).
 - With the `skwd` engine active, `friday wallpaper pick` (or Super+Alt+W) opens `skwd-wall-v2` to pick a wallpaper; with `swaybg`, `friday shell wallpaper` (Super+Ctrl+T) or `friday wallpaper <image>` sets it.

@@ -7332,6 +7332,30 @@ if grep -q '^sbctl enroll-keys' "$SB/calls" && ! grep '^sbctl enroll-keys' "$SB/
 out=$(sbe disable 2>&1 </dev/null); [ ! -e "$SB/hook" ] && pass "secure-boot disable removes the hook" || fail "secure-boot hook still there"
 if grep -q 'pacman -S' "$SB/calls"; then fail "secure-boot installed a package"; else pass "secure-boot never installs packages"; fi
 
+echo "what setup could not install (friday setup-retry)"
+SR="$W/setup-retry"; rm -rf "$SR"; mkdir -p "$SR/bin" "$SR/home/.config/friday"
+cat >"$SR/bin/git" <<'EOF'
+#!/bin/bash
+echo "git $*" >>"$SR_LOG"
+case "$1" in clone) [[ "$3" != *"${SR_FAIL:-none}"* ]] && mkdir -p "$4" ;; esac
+EOF
+printf '#!/bin/bash\necho "makepkg $*" >>"$SR_LOG"\n' >"$SR/bin/makepkg"
+printf '#!/bin/bash\necho "npm $*" >>"$SR_LOG"\n' >"$SR/bin/npm"
+chmod +x "$SR"/bin/*
+sr() { env HOME="$SR/home" XDG_CONFIG_HOME="" XDG_CACHE_HOME="" SR_LOG="$SR/log" PATH="$SR/bin:$PATH" "${SR_ENV[@]}" bash "$F" setup-retry "$@" 2>&1; }
+SR_ENV=(A=1); srf="$SR/home/.config/friday/setup-failed"
+contains "nothing waiting: says so" "$(sr)" "Nothing from setup is waiting"
+printf 'aur:skwd-suite-bin\tSkwd-wall\tabc123\nnpm:cline\tCline\t\n' >"$srf"
+SR_ENV=(SR_FAIL=skwd)
+if out=$(sr); then fail "a download that failed counted as installed"; else contains "the one that failed is named" "$out" "Skwd-wall still didn't install"; fi
+[[ "$(cat "$srf")" == $'aur:skwd-suite-bin\tSkwd-wall\tabc123' ]] && pass "only the failed one stays on the list" || fail "left on the list: $(cat "$srf")"
+SR_ENV=(A=1); : >"$SR/log"
+if out=$(sr); then contains "the next try installs it" "$out" "Skwd-wall is installed"; else fail "the next try failed: $out"; fi
+contains "from the recipe commit that was reviewed" "$(cat "$SR/log")" "git checkout -q abc123"
+[[ ! -e "$srf" ]] && pass "and the list is gone" || fail "the list stayed"
+: >"$SR/log"; sr skwd >/dev/null
+[[ "$(grep '^git clone' "$SR/log" | grep -oE 'skwd-[a-z]+-[a-z]+' | xargs)" == "skwd-lens-model skwd-suite-bin" ]] && pass "setup-retry skwd: the model, then the suite" || fail "setup-retry skwd ran: $(cat "$SR/log")"
+
 echo "wallpaper engines (swaybg default, opt-in skwd-wall)"
 SW="$W/skwd"; rm -rf "$SW"; mkdir -p "$SW/bin" "$SW/bin-missing" "$SW/home" "$SW/cfg/friday" "$SW/run"
 SW_LOG="$SW/calls.log"; : >"$SW_LOG"
@@ -7375,7 +7399,7 @@ sw_alive "$sw_pid1" && pass "swaybg started for initial wallpaper" || fail "sway
 if out=$(SW_MISSING=1 swe wallpaper engine skwd 2>&1); then
   fail "engine skwd succeeded when skwd-wall-v2 was missing"
 else
-  contains "engine skwd refuses when skwd-wall-v2 is missing and names AUR install" "$out" "yay -S skwd-wall-v2-bin skwd-lens-bin"
+  contains "engine skwd refuses when skwd-wall-v2 is missing and names the command that installs it" "$out" "friday setup-retry skwd"
 fi
 if out=$(SKWD_NO_UNIT=1 swe wallpaper engine skwd 2>&1); then
   fail "engine skwd succeeded when skwd-walld.service was missing"
