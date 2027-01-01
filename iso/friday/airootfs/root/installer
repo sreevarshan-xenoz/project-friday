@@ -565,8 +565,8 @@ rsync -a /etc/sddm.conf* /mnt/etc/ 2>/dev/null || true
 rsync -a /etc/sddm.conf.d/ /mnt/etc/sddm.conf.d/ 2>/dev/null || true
 rsync -a /etc/sysctl.d/ /mnt/etc/sysctl.d/ 2>/dev/null || true
 # Compressed swap in memory, which the sysctl settings above are tuned for, and zswap off in front of it.
-install -Dm644 /etc/systemd/zram-generator.conf /mnt/etc/systemd/zram-generator.conf
-install -Dm644 /etc/tmpfiles.d/friday-zswap.conf /mnt/etc/tmpfiles.d/friday-zswap.conf
+{ install -Dm644 /etc/systemd/zram-generator.conf /mnt/etc/systemd/zram-generator.conf \
+  && install -Dm644 /etc/tmpfiles.d/friday-zswap.conf /mnt/etc/tmpfiles.d/friday-zswap.conf; } || echo "couldn't set up compressed swap" >&2
 rsync -a /etc/skel/ /mnt/etc/skel/ 2>/dev/null || true
 rsync -a /etc/fastfetch/ /mnt/etc/fastfetch/ 2>/dev/null || true
 rsync -a /etc/plymouth/ /mnt/etc/plymouth/ 2>/dev/null || true
