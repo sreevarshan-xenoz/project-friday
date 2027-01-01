@@ -15,6 +15,10 @@ public static class UpdateInstall
             "ping -n 4 127.0.0.1 >nul",
             $"start \"\" /wait msiexec /i \"{msi}\" /passive /norestart",
             startCommand,
+            // The new files can still be in use for a moment (a virus scan), and the tray dies on
+            // that: look again after 5 s, three times at most, and start one that is not running.
+            // Full paths: Git for Windows can put another find first.
+            $"for /l %%i in (1,1,3) do @(ping -n 6 127.0.0.1 >nul & %SystemRoot%\\System32\\tasklist.exe | %SystemRoot%\\System32\\find.exe \"friday-tray\" >nul && exit || {startCommand})",
         };
         return string.Join("\r\n", lines) + "\r\n";
     }

@@ -201,11 +201,15 @@
          own update script or the person, who start it themselves. Started at once, the
          new tray lost a race with Windows Installer still releasing the files and died
          (0x80070020 on System.Private.CoreLib.dll), so wait about 3 s first (ping -n 4;
-         timeout needs a console). The tray is single-instance, so a second start is harmless. -->
+         timeout needs a console). That is not always enough (friday-tray.dll was still in use),
+         so it looks again after 5 s, three times at most, and starts a tray that is not running. -->
     <CustomAction Id="RestartTray" Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;"
+                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot; &amp; for /l %i in (1,1,3) do @(ping -n 6 127.0.0.1 &gt;nul &amp; [System64Folder]tasklist.exe | [System64Folder]find.exe &quot;friday-tray&quot; &gt;nul &amp;&amp; exit || start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;)"
                   Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
+      <!-- WiX closes the programs just before InstallFiles, which is after RemoveFiles: an
+           uninstall took the files from under a running FRIDAY and left its folder behind. -->
+      <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="RemoveFiles" />
       <Custom Action="RemoveUserData" After="RemoveFiles"
               Condition="REMOVEDATA = &quot;1&quot; AND REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveEmptyFolders" After="RemoveFolders"
