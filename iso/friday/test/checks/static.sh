@@ -1035,8 +1035,8 @@ for opt in "Aperture (a floating capsule at the top" "Lean (thin borders, small 
   grep -qF "$opt" "$AIROOTFS/root/configurator" && pass "installer offers: $opt" || fail "installer no longer offers: $opt"
 done
 grep -q 'FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"' "$AIROOTFS/root/installer" \
-  && grep -q 'aur:skwd-wall-v2-bin' "$AIROOTFS/root/installer" \
-  && grep -q 'aur:skwd-lens-bin' "$AIROOTFS/root/installer" \
+  && grep -q 'aur:skwd-suite-bin' "$AIROOTFS/root/installer" \
+  && grep -q 'aur:skwd-lens-model' "$AIROOTFS/root/installer" \
   && grep -q 'skwd-walld.service' "$AIROOTFS/root/friday-tui.sh" \
   && grep -q 'friday wallpaper engine skwd' "$AIROOTFS/root/friday-tui.sh" \
   && pass "installer wires FRIDAY_WALLPAPER_ENGINE=skwd AUR packages and offline user unit enable" \
@@ -1128,6 +1128,9 @@ grep -q 'git clone -q "https://aur.archlinux.org/\$2.git"' "$AIROOTFS/root/insta
 pins="$AIROOTFS/usr/share/friday-installer/aur-pins"
 for p in brave-bin zen-browser-bin skwd-suite-bin skwd-lens-model; do
   grep -qE "^$p +[0-9a-f]{40}$" "$pins" && pass "$p is pinned to a recipe commit" || fail "$p has no 40-digit pin in aur-pins"
+done
+for p in "$(awk '$1 == "skwd-suite-bin" { print "FRIDAY_SKWD_PIN=" $2 }' "$pins")" "$(awk '$1 == "skwd-lens-model" { print "FRIDAY_SKWD_MODEL_PIN=" $2 }' "$pins")"; do
+  grep -qx "$p" "$REPO_ROOT/packaging/linux/friday" && pass "friday setup-retry has the same ${p%%=*}" || fail "friday setup-retry and aur-pins differ: $p"
 done
 grep -q 'git checkout -q "\$3"' "$AIROOTFS/root/installer" && pass "the installer builds the pinned commit" || fail "the installer ignores aur-pins"
 # The update channel: the installer's [friday] repo must be where release.yml

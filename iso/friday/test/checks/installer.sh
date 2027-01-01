@@ -418,20 +418,22 @@ echo "installer: what didn't install is listed at the end and kept"
 W="$WORK/failed-section"; rm -rf "$W"; mkdir -p "$W/mnt/home/alice"
 failed() { # <pick>...
   {
-    echo 'set -euo pipefail; USER_HOME=/home/alice USERNAME=alice; arch-chroot() { :; }; friday_note() { echo "$*"; }; friday_err() { echo "$*"; }; exec 3>/dev/null'
+    echo 'set -euo pipefail; USER_HOME=/home/alice USERNAME=alice; arch-chroot() { :; }; friday_note() { echo "$*"; }; friday_err() { echo "$*"; }; FRIDAY_ERR_GLYPH=✗ FRIDAY_WALLPAPER_ENGINE=skwd; exec 3>/dev/null'
     sed -n '/^FAILED_PICKS=()/,/^}/p' "$ROOT/installer"
     printf 'friday_failed %q %q %q\n' "$@"
-    sed -n '/^# What didn.t install, for `friday setup-retry`/,/^fi/p;/^if (( ${#FAILED_PICKS\[@\]} )); then/,/^fi/p' "$ROOT/installer"
+    echo 'trap "echo engine=\$FRIDAY_WALLPAPER_ENGINE" EXIT'
+    sed -n '/^# What didn.t install, for `friday setup-retry`/,/^if .*FRIDAY_WALLPAPER_ENGINE=swaybg/p;/^if (( ${#FAILED_PICKS\[@\]} )); then/,/^fi/p' "$ROOT/installer"
   } | sed "s#/mnt#$W/mnt#g" >"$W/run.sh"
   bash "$W/run.sh"
 }
-out=$(failed aur:skwd-suite-bin Skwd-wall abc npm:cline Cline "")
-contains "the last screen counts them" "$out" "2 of the apps you picked didn't install"
+out=$(failed aur:skwd-suite-bin Skwd-wall abc npm:cline Cline "" riff riff "")
+contains "no skwd-wall: the still wallpaper" "$out" "engine=swaybg"
+contains "the last screen counts them" "$out" "3 of the apps you picked didn't install"
 contains "and names each" "$out" "✗ Skwd-wall"
 contains "the new system keeps the list" "$(cat "$W/mnt/home/alice/.config/friday/setup-failed")" $'aur:skwd-suite-bin\tSkwd-wall\tabc\nnpm:cline\tCline'
 rm -rf "$W/mnt/home/alice/.config"
 sed -i '/^friday_failed [a-z]/d' "$W/run.sh"; out=$(bash "$W/run.sh" 2>&1)
-[[ -z "$out" && ! -e "$W/mnt/home/alice/.config/friday/setup-failed" ]] && pass "nothing failed: nothing said, no list" || fail "a clean install said: $out"
+[[ "$out" == engine=skwd && ! -e "$W/mnt/home/alice/.config/friday/setup-failed" ]] && pass "nothing failed: nothing said, no list" || fail "a clean install said: $out"
 
 echo "installer: browser packages and default browser"
 W="$WORK/browser-section"; rm -rf "$W"; mkdir -p "$W/mnt/home/alice"
@@ -578,7 +580,7 @@ contains "riff with the tray toggle off: autostart off" "$calls" "friday riff au
 out=$(riff_install ""); [[ ! -s "$WORK/riff-install/calls.log" && "$out" != *"BLOCK FAILED"* ]] && pass "riff not picked: nothing runs" || fail "riff ran without being picked: $out"
 out=$(riff_install "riff riff-tray" 1)
 contains "riff offline or refused: one plain note and the way to get it" "$out" "Couldn't install riff; it can be tried again after the restart"
-contains "and it is on the list the new system keeps" "$(cat "$WORK/riff-install/mnt/home/alice/.config/friday/setup-failed" 2>/dev/null)" "riff"
+[[ ! -e "$WORK/riff-install/mnt/home/alice/.config/friday/setup-failed" ]] && pass "and it is offered once: not on setup-retry's list too" || fail "riff is on both lists"
 [[ "$out" != *"BLOCK FAILED"* ]] && pass "a failed riff download does not fail the install" || fail "a failed riff download failed the installer"
 contains "and the first-login offer is left, remembering the tray choice" "$(cat "$WORK/riff-install/mnt/home/alice/.config/friday/riff-picked" 2>/dev/null)" "tray"
 [[ "$(cat "$WORK/riff-install/calls.log")" != *"autostart"* ]] && pass "a failed download sets no autostart" || fail "autostart ran after a failed download"

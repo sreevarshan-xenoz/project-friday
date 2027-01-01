@@ -2796,6 +2796,9 @@ friday_agents_offer() {
 # kind:what, name, recipe commit). `friday setup-retry` tries each again and
 # keeps the ones that still fail; `friday setup-retry skwd` installs the
 # skwd-wall engine on a system that hasn't got it.
+# The recipe commits that were read through (the installer's aur-pins has the same).
+FRIDAY_SKWD_MODEL_PIN=18a6af647ae146428466e37a472b2ef8eeb99594
+FRIDAY_SKWD_PIN=30a4eccfedb7c7a841999aeccca41cc34b6e7f3c
 friday_setup_failed_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/setup-failed"; }
 friday_setup_retry_one() { # <kind:what> <commit>
   local dir
@@ -2809,26 +2812,31 @@ friday_setup_retry_one() { # <kind:what> <commit>
       rm -rf "$dir"; return "$rc" ;;
     npm:*) npm config set prefix "$HOME/.local" && npm install -g --no-fund --no-audit "${1#npm:}" ;;
     agy) ( set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash ) ;;
-    riff) friday_riff install ;;
     *) echo "friday: I don't know how to install $1" >&2; return 1 ;;
   esac
 }
 friday_setup_retry() { # [skwd]
-  local file left="" what name commit; file=$(friday_setup_failed_file)
-  mkdir -p "$(dirname "$file")" "${XDG_CACHE_HOME:-$HOME/.cache}"
+  local file left="" line what name commit; file=$(friday_setup_failed_file)
+  mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
   case "${1:-}" in
     "") ;;
     skwd)
-      for what in aur:skwd-lens-model aur:skwd-suite-bin; do
-        grep -qs "^$what" "$file" || printf '%s\tSkwd-wall\t\n' "$what" >>"$file"
-      done ;;
+      friday_setup_retry_one aur:skwd-lens-model "$FRIDAY_SKWD_MODEL_PIN" \
+        && friday_setup_retry_one aur:skwd-suite-bin "$FRIDAY_SKWD_PIN" \
+        || { echo "Skwd-wall didn't install; the reason is above." >&2; return 1; }
+      [ ! -s "$file" ] || sed -i '/^aur:skwd-/d' "$file"
+      echo "Skwd-wall is installed. Use it with: friday wallpaper engine skwd"
+      return 0 ;;
     *) echo "Usage: friday setup-retry [skwd]" >&2; return 2 ;;
   esac
   [ -s "$file" ] || { echo "Nothing from setup is waiting to be installed."; return 0; }
-  while IFS= read -r -u 9 line; do
+  while IFS= read -r -u 9 line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
     what=$(cut -f1 <<<"$line"); name=$(cut -f2 <<<"$line"); commit=$(cut -f3 <<<"$line")
     echo "Installing $name…"
-    if friday_setup_retry_one "$what" "$commit"; then echo "$name is installed."
+    if friday_setup_retry_one "$what" "$commit"; then
+      echo "$name is installed."
+      [ "$what" != aur:skwd-suite-bin ] || echo "Use it with: friday wallpaper engine skwd"
     else echo "$name still didn't install; the reason is above." >&2; left+="$line"$'\n'; fi
   done 9<"$file"
   if [ -n "$left" ]; then printf '%s' "$left" >"$file"; return 1; fi
@@ -2836,8 +2844,8 @@ friday_setup_retry() { # [skwd]
 }
 friday_setup_offer() {
   local file names action; file=$(friday_setup_failed_file)
-  # riff has its own offer, below.
-  names=$(grep -v '^riff' "$file" 2>/dev/null | cut -f2 | paste -sd, | sed 's/,/, /g')
+  [ -s "$file" ] || return 0
+  names=$(cut -f2 "$file" | paste -sd, | sed 's/,/, /g')
   [ -n "$names" ] || return 0
   action=$(notify-send -a FRIDAY -t 30000 -A retry="Try again" "Some apps you picked didn't install" \
     "$names. Later: friday setup-retry" 2>/dev/null || true)

@@ -688,11 +688,14 @@ friday_aur_install() {
     rm -rf "/mnt$dir"
     # A pinned recipe is built from its reviewed commit (aur-pins), not the latest.
     pin=$(awk -v p="$pkg" '$1 == p { print $2 }' /usr/share/friday-installer/aur-pins 2>/dev/null || true)
-    # A download that broke off gets two more tries.
+    # A download that broke off gets two more tries; pacman refusing what was
+    # built would refuse it again.
     local try ok=false
     for try in 1 2 3; do
-      if arch-chroot /mnt runuser -u "$USERNAME" -- bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && { [ -z "$3" ] || git checkout -q "$3"; } && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" "$pin" \
-          && arch-chroot /mnt bash -c 'pacman -U --noconfirm --needed "$1"/p/*.pkg.tar.zst' _ "$dir"; then ok=true; break; fi
+      if arch-chroot /mnt runuser -u "$USERNAME" -- timeout 900 bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && { [ -z "$3" ] || git checkout -q "$3"; } && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" "$pin"; then
+        if arch-chroot /mnt bash -c 'pacman -U --noconfirm --needed "$1"/p/*.pkg.tar.zst' _ "$dir"; then ok=true; fi
+        break
+      fi
       echo "AUR build of $pkg failed (try $try of 3)"
       rm -rf "/mnt$dir"
       (( try == 3 )) || sleep $((try * ${FRIDAY_RETRY_DELAY:-10}))
@@ -788,12 +791,16 @@ if [[ " ${RIFF_APPS:-} " == *" riff "* ]] && [ "$USERNAME" != root ]; then
   live_status_stop
 fi
 
-# What didn't install, for `friday setup-retry` (offered at the first login).
-if (( ${#FAILED_PICKS[@]} )) && [ "$USERNAME" != root ]; then
+# What didn't install, for `friday setup-retry` (offered at the first login;
+# riff has its own offer, above).
+retry_picks=$(printf '%s\n' "${FAILED_PICKS[@]}" | grep -v $'^riff\t' || true)
+if [[ -n "$retry_picks" ]] && [ "$USERNAME" != root ]; then
   mkdir -p "/mnt$USER_HOME/.config/friday"
-  printf '%s\n' "${FAILED_PICKS[@]}" >"/mnt$USER_HOME/.config/friday/setup-failed"
+  printf '%s\n' "$retry_picks" >"/mnt$USER_HOME/.config/friday/setup-failed"
   arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
 fi
+# No skwd-wall: FRIDAY's own still wallpaper.
+if [[ "$retry_picks" == *aur:skwd-suite-bin* ]]; then FRIDAY_WALLPAPER_ENGINE=swaybg; fi
 
 # Deploy Theme Selection
 if [[ "$THEME" =~ "Dots-Hyprland" ]]; then
@@ -1233,8 +1240,8 @@ gum style --foreground "$FRIDAY_SUCCESS" --border "$FRIDAY_BORDER_STYLE" --borde
   "Remove the USB stick before you restart."
 if (( ${#FAILED_PICKS[@]} )); then
   friday_err "The system is complete, but ${#FAILED_PICKS[@]} of the apps you picked didn't install:"
-  for pick in "${FAILED_PICKS[@]}"; do friday_note "    ✗ $(cut -f2 <<<"$pick")"; done
-  friday_note "  FRIDAY offers to try again when you sign in, or run: friday setup-retry"
+  for pick in "${FAILED_PICKS[@]}"; do friday_note "    $FRIDAY_ERR_GLYPH $(cut -f2 <<<"$pick")"; done
+  friday_note "  FRIDAY offers to try again when you sign in."
 fi
 if [[ "$INSTALL_MODE" == alongside ]]; then
   if [[ "$BOOT_DEFAULT" == other ]]; then
