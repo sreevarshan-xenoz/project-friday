@@ -398,7 +398,7 @@ live_status_stop
 read -r -a gpu_pkgs <<<"$(friday gpu packages)"
 echo "Graphics drivers: ${gpu_pkgs[*]}"
 live_status_start
-pacstrap_with_retry /mnt "${gpu_pkgs[@]}"
+(( ${#gpu_pkgs[@]} == 0 )) || pacstrap_with_retry /mnt "${gpu_pkgs[@]}"
 live_status_stop
 
 genfstab -U /mnt >> /mnt/etc/fstab

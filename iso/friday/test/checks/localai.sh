@@ -304,8 +304,7 @@ cards() {
 cat >"$S/pacman" <<'EOF'
 #!/bin/sh
 case "$*" in
-  "-Qq linux") [ "${FAKE_KERNEL:-linux}" = linux ] ;;
-  "-Qq linux-lts") [ "${FAKE_KERNEL:-linux}" = linux-lts ] ;;
+  "-Qq linux "*) printf '%s\n' ${FAKE_KERNEL:-linux}; exit 1 ;;  # the other names are not installed
   "-T NVIDIA-MODULE") [ -n "${FAKE_NV:-}" ] ;;
   *) exit 1 ;;
 esac
@@ -317,6 +316,9 @@ same() { [[ "$2" == "$3" ]] && pass "$1" || fail "$1: got '$2', want '$3'"; }
 hybrid=$(cards hybrid 0x1002:0x1638:amdgpu 0x10de:0x2520:none)
 same "Radeon and RTX 3060: both drivers, and prime-run" "$(gpu "$hybrid" packages)" "vulkan-radeon nvidia-open nvidia-utils nvidia-prime"
 same "the same with only the LTS kernel" "$(FAKE_KERNEL=linux-lts gpu "$hybrid" packages)" "vulkan-radeon nvidia-open-lts nvidia-utils nvidia-prime"
+same "a kernel Arch builds no module for" "$(FAKE_KERNEL="linux linux-zen" gpu "$hybrid" packages)" "vulkan-radeon nvidia-open-dkms linux-headers linux-zen-headers nvidia-utils nvidia-prime"
+same "a newer card whose driver is already there is left alone" "$(FAKE_NV=1 gpu "$hybrid" packages)" "vulkan-radeon"
+same "a card handed to a virtual machine is left alone" "$(gpu "$(cards vfio 0x8086:0x46a6:i915 0x10de:0x2520:vfio-pci)" packages)" "vulkan-intel"
 same "a desktop RTX card alone" "$(gpu "$(cards rtx 0x10de:0x2684:nouveau)" packages)" "nvidia-open nvidia-utils"
 same "a GTX 16 card has the open module" "$(gpu "$(cards gtx16 0x10de:0x2182:nouveau)" packages)" "nvidia-open nvidia-utils"
 old=$(cards old 0x8086:0x3e9b:i915 0x10de:0x1c8d:nouveau)
@@ -334,6 +336,7 @@ if out=$(gpu "$nvok" status); then fail "a driver that doesn't answer counted as
 printf '#!/bin/sh\necho 6144\n' >"$S/nvidia-smi"
 if out=$(gpu "$nvok" status); then contains "both cards running" "$out" "NVIDIA card: running on nvidia"; else fail "working cards counted as a problem: $out"; fi
 nosmi
+contains "friday doctor names the card with no driver" "$(FRIDAY_HW_ROOT="$hybrid" bash "$F" doctor 2>&1 </dev/null || true)" "NVIDIA card: no driver is running it"
 inst="$REPO_ROOT/iso/friday/airootfs/root/installer"
 g=$(grep -n 'pacstrap_with_retry /mnt "${gpu_pkgs\[@\]}"' "$inst" | cut -d: -f1); a=$(grep -n 'pacstrap_with_retry /mnt "${browser_pkgs\[@\]}"' "$inst" | cut -d: -f1)
 [[ -n "$g" && -n "$a" && $g -lt $a ]] && pass "the installer puts the graphics drivers in before any app" || fail "the graphics drivers are not installed before the apps"
