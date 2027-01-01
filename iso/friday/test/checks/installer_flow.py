@@ -119,9 +119,8 @@ STEPS = [
             (2, DOWN * 3 + ENTER),  # videos: None
             (2, ENTER),  # pictures: Loupe
             (2, DOWN + ENTER),  # PDFs: Zathura
+            (3, DOWN + ENTER),  # music: riff, not at login
             (3, DOWN * 3 + "x"),  # more apps: Obsidian
-            (1, ENTER),
-            (3, DOWN * 2 + "x"),  # music: riff stays ticked, the tray line is turned off
             (1, ENTER),
             (6, DOWN + "x"),  # AI: Gemini
             (1, DOWN + "x"),  # Groq
@@ -146,8 +145,8 @@ STEPS = [
             (2, ENTER),  # videos: mpv
             (2, ENTER),  # pictures: Loupe
             (2, ENTER),  # PDFs: Papers
+            (3, ENTER),  # music: riff, opening in the tray (the default)
             (3, ENTER),  # more apps: none
-            (3, ENTER),  # music: riff, opening in the tray (the defaults)
             (6, ENTER),  # AI: OpenCode Zen (first, default)
             (3, ENTER),  # no key: free models
             (3, ENTER),  # free AI models: default highlighted No
@@ -256,6 +255,9 @@ checks = {
     "keyboard is chosen before the password": 0
     <= text.find("Keyboard: uk")
     < text.find("Choose a password"),
+    "riff is offered before the list with Spotify in it": 0
+    <= text.find("A music player?")
+    < text.find("Music · Spotify"),
 }
 if MULTI:
     checks.update(

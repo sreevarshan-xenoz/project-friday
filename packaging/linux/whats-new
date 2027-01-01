@@ -2,6 +2,20 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.9
+- FRIDAY OS now installs the graphics driver your card needs. Until now it installed none for NVIDIA cards, so a screen plugged into one could stay dark and local AI could not use it. On a system you already have: `friday gpu` shows what runs each card, and `friday gpu repair` installs the right driver. `friday doctor` tells you when a card has none.
+- On computers with an NVIDIA card and another one, apps are no longer forced onto NVIDIA's OpenGL, which could stop some of them (riff, for one) from opening.
+- The animated wallpaper engine (Skwd-wall) should now install from setup. If something you picked does not install, the last screen says so, FRIDAY offers to try again when you sign in, and `friday setup-retry` does it any time.
+- No more "The computer is struggling" about the disk just because the desktop is starting.
+- "Rewrite" can no longer lose part of your text. On a long selection FRIDAY used to rewrite only the first 4,000 characters and put the result over all of it. Now it says the text is too long and changes nothing. The same goes for Paste as.
+- A question about selected or copied text now takes up to 12,000 characters instead of 4,000, and FRIDAY tells you when it had to leave the rest out. Code read from a window keeps its lines and indentation.
+- Clicking the pet now opens a small ask box beside it, with a button to close it (Esc or a click elsewhere works too). Holding the pet to talk is still off until you turn it on (`friday feature pet-bubble on`).
+- In the FRIDAY OS installer, the music player riff is now offered before the list with Spotify in it, as one simple choice.
+- On Windows, the panic switch now also stops "hey Friday" listening, and closes a microphone that was waiting for your spoken reply. "Hey Friday" listens again when you turn panic off, if it was on before.
+- The Kokoro voice can be installed again: its makers replaced the download to remove a steady humming tone, and FRIDAY refused the new file until now. If you already have Kokoro and hear a hum, install it again.
+- `friday uninstall --purge` now also deletes FRIDAY's cache folder, which holds the text of folders you let FRIDAY search.
+- On Windows, Settings now says correctly that reading a window's text is on by default. It was already on; only the words were wrong. You can turn it off there.
+- FRIDAY has a privacy policy for the whole app, in plain words: what it reads, keeps and sends, to whom, and how to delete it. https://sreevarshan-xenoz.github.io/project-friday/privacy.html
 ## 0.33.8
 - FRIDAY hears your first word: the microphone now opens the moment you press the talk key (Super+Y, or Win+Y on Windows) instead of 0.4 seconds later. A quick tap still opens the ask box, and nothing from it is saved or worked out. On Windows this is for microphones built into the computer (with a USB or Bluetooth one it still listens after 0.4 seconds); on Linux it needs WirePlumber 0.5.19 or later, so that a tap does not switch a Bluetooth headset to call mode. Your desktop's microphone sign can show for up to 0.4 seconds on a tap. `friday feature listen-at-press off`, or Settings, Features, brings the old way back.
 - With the panic switch on, holding the talk key no longer opens the microphone at all, on Linux and on Windows; FRIDAY says it is stopped.

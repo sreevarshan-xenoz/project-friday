@@ -692,10 +692,12 @@ FRIDAY_MORE=(
   "spotify|Music · Spotify"
   "obs|Recording · OBS Studio"
 )
+# One pick, so riff can't start at login without being installed.
 # No commas in a label: gum --selected splits on them.
 FRIDAY_RIFF=(
-  "riff|riff (music player)"
-  "riff-tray|Start riff in the tray at login"
+  "riff riff-tray|riff - and start it in the tray at login"
+  "riff|riff"
+  "none|No music player"
 )
 
 # friday_riff_label: what the review says about riff.
@@ -813,22 +815,22 @@ step_apps() {
   friday_say "PDFs"
   PDF_VIEWER=$(friday_pick_one "$PDF_VIEWER" "${FRIDAY_PDF_VIEWERS[@]}")
   friday_ok "$(friday_everyday_label)"
-  screen 8 "MORE APPS"
-  friday_head "Anything else you use?"
-  friday_say "Pick any, or none: office, notes, passwords, chat, mail, music."
-  friday_note "  Press x to turn a line on or off, Enter to go on. All of these picks every line."
-  echo
-  MORE_APPS=$(friday_pick_many "$MORE_APPS" "${FRIDAY_MORE[@]}")
-  friday_ok "More: $(friday_apps_label "$MORE_APPS" "${FRIDAY_MORE[@]}")"
   screen 8 "MUSIC PLAYER"
   friday_head "A music player?"
   friday_say "riff plays YouTube Music, your own files and more, and FRIDAY can control it (\"play something calm\")."
   friday_note "  It is downloaded after the install, checked against a pinned checksum before it is unpacked, and updates itself."
-  friday_note "  Press x to turn a line on or off, Enter to go on. The second line only matters while riff is ticked."
+  friday_note "  Spotify is in the next list, if you want it as well."
   echo
-  RIFF_APPS=$(friday_pick_many "$RIFF_APPS" "${FRIDAY_RIFF[@]}")
-  [[ " $RIFF_APPS " == *" riff "* ]] || RIFF_APPS=""
+  RIFF_APPS=$(friday_pick_one "${RIFF_APPS:-none}" "${FRIDAY_RIFF[@]}")
+  [[ "$RIFF_APPS" != none ]] || RIFF_APPS=""
   friday_ok "Music: $(friday_riff_label)"
+  screen 8 "MORE APPS"
+  friday_head "Anything else you use?"
+  friday_say "Pick any, or none: office, notes, passwords, chat, mail, Spotify."
+  friday_note "  Press x to turn a line on or off, Enter to go on. All of these picks every line."
+  echo
+  MORE_APPS=$(friday_pick_many "$MORE_APPS" "${FRIDAY_MORE[@]}")
+  friday_ok "More: $(friday_apps_label "$MORE_APPS" "${FRIDAY_MORE[@]}")"
 }
 
 step_ai() {
