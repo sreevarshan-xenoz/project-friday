@@ -27,9 +27,12 @@ if (-not $ended) {
     foreach ($q in $all) { if ($ids.Contains($q.ProcessId)) { Write-Host "  $($q.ProcessId) (parent $($q.ParentProcessId)) $($q.Name) since $($q.CreationDate)" } }
     taskkill /F /T /PID $p.Id 2>&1 | Out-Null
 }
+# Said before the log is read: once a step failed with 1 after its script had passed, and nothing told why.
+Write-Host "bounded: $Script ended with $rc"
 # Read with sharing: a process that outlived the script may still have the file open.
-if (Test-Path $log) {
+# A log that cannot be read is said, and the script's own exit code still counts.
+try {
     $fs = [IO.FileStream]::new($log, 'Open', 'Read', 'ReadWrite, Delete')
     try { [IO.StreamReader]::new($fs).ReadToEnd() | Write-Host } finally { $fs.Dispose() }
-}
+} catch { Write-Host "bounded: cannot show $log`: $_" }
 exit $rc
