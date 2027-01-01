@@ -3,7 +3,8 @@
 1. Bump the version in `services/mobile/Cargo.toml` in its own commit, on a green `dev`.
 2. Push the tag `vX.Y.Z` (`vX.Y.Z-alpha` for a pre-release). `.github/workflows/release.yml`
    builds and tests the package, MSI, ISO and tarball, signs `SHA256SUMS`, and publishes the release.
-3. `bash packaging/arch/aur-bump.sh X.Y.Z` moves the AUR `friday` package to the tag (run by hand).
+3. `bash packaging/arch/aur-bump.sh X.Y.Z` moves the AUR `friday` package to the tag (run by hand). Its
+   PKGBUILD is made from the tag's `packaging/arch/PKGBUILD`, so there is nothing to keep in step; `--print X.Y.Z` shows it.
 
 ## VirusTotal reports (optional)
 

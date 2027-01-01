@@ -2518,4 +2518,11 @@ contains "and Launch.qml itself starts them with execDetached (not through itsel
 contains "the supervisor marks the backend as the shell's own" "$(cat "$REPO_ROOT/packaging/linux/friday")" 'QT_QUICK_BACKEND=software FRIDAY_SHELL_OWN_BACKEND=1 quickshell'
 contains "and friday itself drops it for what it starts" "$(cat "$REPO_ROOT/packaging/linux/friday")" 'unset QT_QUICK_BACKEND FRIDAY_SHELL_OWN_BACKEND'
 
+echo "the AUR package is made from friday-git's PKGBUILD"
+# The AUR `friday` package once had its own PKGBUILD: new files (two looks, Hyprland files) never reached it.
+AP="$REPO_ROOT/packaging/arch/PKGBUILD"
+ap=$(bash "$REPO_ROOT/packaging/arch/aur-bump.sh" --print 9.8.7 2>&1)
+if [[ $'\n'"$ap"$'\n' == *$'\npkgname=friday\n'* && "$ap" == *$'\npkgver=9.8.7\n'* && "$ap" == *'project-friday.git#tag=v$pkgver"'* ]]; then pass "aur-bump.sh --print gives the friday package of a tag"; else fail "aur-bump.sh --print: $(head -c 300 <<<"$ap")"; fi
+[[ "$(sed -n '/^package() {/,$p' <<<"$ap")" == "$(sed -n '/^package() {/,$p' "$AP")" && "$(sed -n '/^depends=/,/^)/p' <<<"$ap")" == "$(sed -n '/^depends=/,/^)/p' "$AP")" ]] && bash -n <<<"$ap" && pass "it packages the same files with the same dependencies" || fail "the AUR package's files or dependencies differ from friday-git's"
+
 finish
