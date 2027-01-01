@@ -3238,6 +3238,15 @@ impl InferenceFabric {
         self.log_health_change(provider, health, health, reason, "probing");
     }
 
+    /// Whether `provider` is still left alone once `pause` has passed.
+    fn rests_beyond(&self, provider: &str, pause: std::time::Duration) -> bool {
+        let circuits = self.circuits.lock().unwrap();
+        circuits
+            .get(provider)
+            .and_then(CircuitBreaker::cooldown_ends_at)
+            .is_some_and(|end| end > self.now() + pause)
+    }
+
     fn allow_provider_request(&self, provider: &str) -> bool {
         let mut probe_entered = false;
         let allowed = {
@@ -6282,6 +6291,12 @@ impl InferenceFabric {
         let circuit_opened = {
             let mut cb_guard = self.circuits.lock().unwrap();
             if only_the_model {
+                // The gateway itself answered: a probe of it succeeded.
+                if let Some(cb) = cb_guard.get_mut(provider_name) {
+                    if cb.state == CircuitState::HalfOpen {
+                        cb.record_success();
+                    }
+                }
                 false
             } else if let Some(cb) = cb_guard.get_mut(provider_name) {
                 let state_before = cb.state;
@@ -7258,7 +7273,13 @@ impl InferenceFabric {
                 let Some((index, secs)) = again else { break };
                 waited = true;
                 let pause = std::time::Duration::from_secs(secs) + SHORT_RETRY_MARGIN;
-                if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() + pause >= dl) {
+                let (model, provider) = &candidates[index];
+                // No wait for a request that would not be sent after it: the time is up,
+                // private mode came on, or the provider rests for longer.
+                if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() + pause >= dl)
+                    || (self.is_private() && !Self::is_candidate_local(model, provider.name()))
+                    || self.rests_beyond(provider.name(), pause)
+                {
                     break;
                 }
                 tokio::time::sleep(pause).await;
@@ -9084,6 +9105,49 @@ mod tests {
         let began = Instant::now();
         assert!(fabric.complete("hi").await.is_err());
         assert!(began.elapsed().as_millis() < 900);
+        // Nor is a provider that rests for longer than the model asked for.
+        let fabric = busy_gateway(BUSY_UPSTREAM, 1, &["busy"]);
+        fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .record_error(long);
+        assert!(fabric.rests_beyond("kilo", std::time::Duration::from_secs(2)));
+        assert!(!fabric.rests_beyond("kilo", std::time::Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn a_busy_model_closes_a_half_open_gateway() {
+        let _env = super::features_off_for_test(None);
+        let fabric = busy_gateway(BUSY_UPSTREAM, 1, &["busy"]);
+        fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .state = CircuitState::HalfOpen;
+        let model = fabric
+            .models
+            .iter()
+            .find(|m| m.id == "busy")
+            .unwrap()
+            .clone();
+        let mut decision = fabric.start_decision(None, Vec::new(), None);
+        fabric.record_candidate_failure(
+            "r",
+            &model,
+            "kilo",
+            "hi",
+            Instant::now(),
+            None,
+            BUSY_UPSTREAM,
+            &mut decision,
+        );
+        let circuits = fabric.circuits.lock().unwrap();
+        assert_eq!(circuits.get("kilo").unwrap().state, CircuitState::Closed);
     }
 
     #[tokio::test]
