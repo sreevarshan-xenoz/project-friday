@@ -17,6 +17,8 @@ ColumnLayout {
   property string onText: ""
   property var isOn: null
   property bool checked: false
+  // True: `checked` was given right, so nothing is asked when the switch is built.
+  property bool known: false
   property string statusOutput: ""
   // Set: turning it on first shows this text with "Turn on" / "Cancel".
   property string confirmText: ""
@@ -40,7 +42,7 @@ ColumnLayout {
     change.args = root.checked ? root.offArgs : root.onArgs;
     change.run();
   }
-  Component.onCompleted: refresh()
+  Component.onCompleted: if (!root.known) refresh()
 
   Terminal { id: term }
   Cmd {

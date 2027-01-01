@@ -2510,6 +2510,9 @@ for gf in "$REPO_ROOT/packaging/linux/shell/settings/FeaturesPage.qml" "$REPO_RO
   contains "$(basename "$gf"): the generic switch for agent-control asks first, then runs with --yes" "$(cat "$gf")" 'modelData.name === "agent-control" ? ["feature", modelData.name, "on", "--yes"]'
   contains "$(basename "$gf"): and the dialog names the two files" "$(grep 'confirmText: modelData.name === "agent-control"' "$gf")" '~/.claude/settings.json (Claude Code) and ~/.gemini/config/hooks.json (agy)'
 done
+# A process per switch froze the whole shell for 8 s when the page opened (the list has every state).
+contains "the Features page asks for no switch's state on its own" "$(cat "$REPO_ROOT/packaging/linux/shell/settings/FeaturesPage.qml")" 'known: true'
+contains "and a switch whose state is known starts nothing when it is built" "$(cat "$REPO_ROOT/packaging/linux/shell/settings/Toggle.qml")" 'Component.onCompleted: if (!root.known) refresh()'
 contains "friday-ctl says when nobody can say yes" "$(cat "$RFC_CTL")" 'needs your yes: run it in a terminal, or use Settings > Agents'
 contains "off drops the switch before it touches any file" "$(sed -n '/^        "off" | "remove" => {/,/Each file on its own/p' "$RFC_CTL")" 'set_control(false)'
 contains "USING.md explains agent control" "$(cat "$REPO_ROOT/docs/USING.md")" '**Agent control (off by default).**'

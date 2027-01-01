@@ -62,7 +62,7 @@ Item {
     }
     FridayLabel {
       Layout.fillWidth: true
-      text: "Switch any of these off if you don't want it. They're all on to start with; turning one off takes effect from the next ask."
+      text: "Switch any of these on or off. Most are on to start with; a change takes effect from the next ask."
       wrapMode: Text.Wrap
       elide: Text.ElideNone
       color: FridayTheme.subtext
