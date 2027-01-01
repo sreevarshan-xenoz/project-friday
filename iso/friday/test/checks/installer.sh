@@ -292,6 +292,19 @@ live_disk() { # live_disk <findmnt source> <lsblk parent>
   || fail "live disk for /dev/nvme1n1p1 is '$(live_disk /dev/nvme1n1p1 nvme1n1)'"
 [[ "$(live_disk /dev/sr0 "")" == /dev/sr0 ]] && pass "booted from a CD: /dev/sr0" \
   || fail "live disk for a CD is '$(live_disk /dev/sr0 "")'"
+# The system takes 7.3 GB: on an 8 GB disk the install could only erase it and then fail.
+disk_fits() { # disk_fits <bytes>
+  local B="$WORK/disk-size-stub"; mkdir -p "$B"
+  printf '#!/bin/bash\necho " %s"\n' "$1" >"$B/lsblk"; chmod +x "$B/lsblk"
+  PATH="$B:$PATH" bash -c 'source "$1" >/dev/null 2>&1; friday_disk_fits /dev/x' _ "$ROOT/friday-tui.sh"
+}
+disk_fits 10737418240 && pass "a 10 GB disk is big enough (installed and started in a VM)" || fail "a 10 GB disk is called too small"
+disk_fits 8589934592 && fail "an 8 GB disk is called big enough" || pass "an 8 GB disk is too small"
+disk_fits ext4 2>/dev/null && fail "a size that is no number is called big enough" || pass "a size that is no number is not taken"
+disk_fits "" && fail "a disk of unknown size is called big enough" || pass "a disk of unknown size is not taken"
+[[ "$(grep -n 'friday_disk_fits "$TARGET_DISK"' "$ROOT/installer" | cut -d: -f1)" -lt "$(grep -n 'phase_msg 1 ' "$ROOT/installer" | head -1 | cut -d: -f1)" ]] \
+  && pass "the installer checks the size before it touches the disk" || fail "the installer does not check the size first"
+contains "the disk screen asks again for a disk that is too small" "$(sed -n '/^step_disk() {/,/^}/p' "$ROOT/configurator")" 'friday_disk_fits "$TARGET_DISK" && break'
 if need gum; then
   F="$WORK/installer-not-a-disk"; : >"$F"
   refused() { # refused <expected words> <env...>: the installer stops, says why and erases nothing
@@ -311,6 +324,23 @@ if need gum; then
   refused "FRIDAY_SIZE_MB" INSTALL_MODE=alongside TARGET_DISK="$F" ALONGSIDE_DISK="$F" FRIDAY_SIZE_MB=1000 \
     && pass "alongside with less than 40 GB: refused" || fail "the installer goes alongside in 1 GB"
 fi
+
+echo "the connection drops while packages download"
+# Three tries were used up in half a minute while the network was away, and the install stopped.
+drop() { # drop <checks before the network is back>: pacstrap works only once it is back
+  rm -f "$WORK"/drop.*; echo "$1" >"$WORK/drop.left"
+  D="$WORK" PACSTRAP_ATTEMPTS=2 ONLINE_WAIT_SECS=3 bash -c '
+    sleep() { command sleep 0.2; }; phase_msg() { echo "$2"; }
+    friday_online() { local n; n=$(cat "$D/drop.left"); [ "$n" -gt 0 ] || return 0; echo $((n - 1)) >"$D/drop.left"; return 1; }
+    pacstrap() { echo x >>"$D/drop.runs"; [ "$(cat "$D/drop.left")" = 0 ]; }
+    eval "$1"; pacstrap_with_retry /mnt base' _ "$(sed -n '/^pacstrap_with_retry() {/,/^}/p' "$ROOT/installer")" 2>/dev/null
+}
+rc=0; out=$(drop 4) || rc=$?
+[[ $rc == 0 && "$(wc -l <"$WORK/drop.runs")" == 2 ]] && pass "it waits for the connection, then the second try installs" || fail "a dropped connection: exit $rc, $(wc -l <"$WORK/drop.runs") tries"
+contains "and says what it waits for" "$out" "The internet connection dropped; waiting"
+rc=0; out=$(drop 9999) || rc=$?
+[[ $rc != 0 && "$out" == *"connection dropped"* && "$(wc -l <"$WORK/drop.runs")" == 2 && "$(cat "$WORK/drop.left")" -lt 9990 ]] \
+  && pass "a connection that never comes back: it waits, tries once more and ends" || fail "no connection: exit $rc, $(wc -l <"$WORK/drop.runs") tries, $(cat "$WORK/drop.left") left"
 
 echo "dual boot: the installer keeps what the partition step found"
 # In $( ) its FRIDAY_BOOT_PART/FRIDAY_ROOT_PART were lost (a VM install stopped).
@@ -340,6 +370,7 @@ if need gum python3; then
   cat >"$W/stub/lsblk" <<'EOF'
 #!/bin/bash
 if [[ "$*" == *"-d -n -o NAME,TYPE,SIZE,MODEL"* ]]; then echo "vda disk 25G QEMU_HARDDISK"; exit; fi
+if [[ "$*" == *"-b -n -d -o SIZE"* ]]; then echo 26843545600; exit; fi
 if [[ -n "${STUB_WINDOWS:-}" ]]; then
   case "$*" in
     *"-d -o PTTYPE"*) echo gpt ;;

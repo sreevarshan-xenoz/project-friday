@@ -274,6 +274,8 @@ fi
   || refuse "$TARGET_DISK isn't a whole disk."
 [[ "$TARGET_DISK" != "$(friday_live_disk)" ]] \
   || refuse "$TARGET_DISK is the USB stick FRIDAY OS is running from."
+friday_disk_fits "$TARGET_DISK" \
+  || refuse "$TARGET_DISK is too small: FRIDAY OS needs at least $(friday_gb "$FRIDAY_MIN_DISK_MB")."
 [[ -n "$PASSWORD" ]] || refuse "No password was set (PASSWORD)."
 echo "Target: $TARGET_DISK, $(lsblk -n -d -o SIZE,MODEL "$TARGET_DISK" 2>/dev/null | xargs)"
 
@@ -356,7 +358,7 @@ phase_msg 3 "Downloading and installing packages (the long one)"
 # the cache and already-installed ones are skipped, so retry before giving up.
 PACSTRAP_ATTEMPTS="${PACSTRAP_ATTEMPTS:-3}"
 pacstrap_with_retry() {
-  local attempt=1
+  local attempt=1 wait_end=""
   while true; do
     if pacstrap "$@"; then
       return 0
@@ -366,7 +368,13 @@ pacstrap_with_retry() {
       return 1
     fi
     echo "pacstrap attempt $attempt failed; retrying in $((attempt * 10))s" >&2
-    phase_msg 3 "A mirror was slow; retrying (attempt $((attempt + 1)) of $PACSTRAP_ATTEMPTS)"
+    # Offline: the three tries would be gone in half a minute, so wait for the connection first.
+    if ! friday_online; then
+      phase_msg 3 "The internet connection dropped; waiting up to 10 minutes for it to come back"
+      : "${wait_end:=$((SECONDS + ${ONLINE_WAIT_SECS:-600}))}"   # 10 minutes in all, not per try
+      until friday_online || (( SECONDS >= wait_end )); do sleep 5; done
+    fi
+    phase_msg 3 "A download failed; retrying (attempt $((attempt + 1)) of $PACSTRAP_ATTEMPTS)"
     sleep $((attempt * 10))
     attempt=$((attempt + 1))
   done

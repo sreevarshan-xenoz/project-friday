@@ -482,6 +482,7 @@ friday_add_crypt_hook() {
 # resized or formatted; the EFI partition only gains systemd-boot.
 
 FRIDAY_MIN_MB=40960        # 40 GB: the system, updates and a little room
+FRIDAY_MIN_DISK_MB=10240   # 10 GB: the smallest whole disk the system fits on (7.3 GB, plus 1 GB to start from)
 FRIDAY_ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 FRIDAY_XBOOTLDR_TYPE=bc13c2ff-59e6-4262-a352-b275fd6f7172
 FRIDAY_ROOT_TYPE=4f68bce3-e8cd-4db1-96e7-fbcaf984b709
@@ -559,6 +560,13 @@ friday_size_recommend() {
 
 # Megabytes as whole gigabytes ("82 GB").
 friday_gb() { awk -v m="$1" 'BEGIN { printf "%.0f GB", m / 1024 }'; }
+
+# Whether a whole disk is big enough to erase for FRIDAY. friday_disk_fits <disk>
+friday_disk_fits() {
+  local b
+  b=$(lsblk -b -n -d -o SIZE "$1" 2>/dev/null | head -n1 | xargs)
+  [[ "$b" =~ ^[0-9]+$ ]] && (( b / 1048576 >= FRIDAY_MIN_DISK_MB ))
+}
 
 # One line on how a size will work out; fails when it can't be used.
 #   friday_size_advice <size_mb> <free_mb> [model_mb]
