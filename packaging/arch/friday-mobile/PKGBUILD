@@ -21,7 +21,7 @@ arch=('x86_64')
 url="https://github.com/sreevarshan-xenoz/friday-mobile"
 license=('MIT OR Apache-2.0')
 # What the static binaries still load (as the Pocketdesk build they come from).
-depends=('glibc' 'gcc-libs' 'hicolor-icon-theme' 'libdrm' 'libpipewire' 'libxcb' 'mesa' 'wayland')
+depends=('glibc' 'libgcc' 'libstdc++' 'hicolor-icon-theme' 'libdrm' 'libpipewire' 'libxcb' 'mesa' 'wayland')
 optdepends=(
   'pipewire: screen capture through the portal, and sound'
   'xdg-desktop-portal: screen capture on GNOME and KDE'

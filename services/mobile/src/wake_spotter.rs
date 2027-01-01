@@ -634,7 +634,7 @@ pub fn cpu_percent(stat: &str, uptime_secs: f64, ticks_per_sec: f64) -> Option<f
     let num = |i: usize| f.get(i)?.parse::<f64>().ok();
     let used = (num(11)? + num(12)?) / ticks_per_sec;
     let alive = uptime_secs - num(19)? / ticks_per_sec;
-    (alive > 0.0).then(|| 100.0 * used / alive)
+    (alive > 0.0).then_some(100.0 * used / alive)
 }
 
 #[cfg(target_os = "linux")]
