@@ -20,7 +20,9 @@ public class UpdateInstallTests
     {
         var lines = UpdateInstall.Script("a.msi", "schtasks /Run /TN FRIDAY-elevated")
             .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("schtasks /Run /TN FRIDAY-elevated", lines[^1]);
+        Assert.Equal("schtasks /Run /TN FRIDAY-elevated", lines[^2]);
+        // A tray that died on a file still in use is started again; one that runs is left alone.
+        Assert.Equal("for /l %%i in (1,1,3) do @(ping -n 6 127.0.0.1 >nul & %SystemRoot%\\System32\\tasklist.exe | %SystemRoot%\\System32\\find.exe \"friday-tray\" >nul && exit || schtasks /Run /TN FRIDAY-elevated)", lines[^1]);
         // No branch on the installer's exit code: a failed install still brings the old FRIDAY back.
         Assert.DoesNotContain(lines, l => l.StartsWith("if "));
     }
