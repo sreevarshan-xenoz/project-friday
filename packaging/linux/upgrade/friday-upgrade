@@ -106,13 +106,13 @@ log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
 timeout -s INT -k 5 "$sync_secs" "${pm[@]}" -Sy >>"$LOG" 2>&1
 sync_rc=$?
 if [ "$sync_rc" -ne 0 ]; then
-  if tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host' >/dev/null; then
+  if tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'PGP signature|signature from|key "[^"]*" is unknown' >/dev/null; then
+    # Not a network problem: said out loud (friday doctor warns on "failed").
+    result failed "the package list isn't signed by a key this computer trusts, so it was refused; nothing was changed (see $LOG)"
+  elif tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host' >/dev/null; then
     result skipped "offline: no route to the mirrors"
   elif [ "$sync_rc" -eq 124 ] || [ "$sync_rc" -eq 137 ] || tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'too slow|timed out' >/dev/null; then
     result skipped "the connection is slow: the package lists didn't finish in $sync_secs s; it will try again at the next run"
-  elif tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'PGP signature|signature from|key "[^"]*" is unknown' >/dev/null; then
-    # Not a network problem: said out loud (friday doctor warns on "failed").
-    result failed "the package list isn't signed by a key this computer trusts, so it was refused; nothing was changed (see $LOG)"
   else
     result skipped "the mirrors didn't answer properly (see $LOG)"
   fi
