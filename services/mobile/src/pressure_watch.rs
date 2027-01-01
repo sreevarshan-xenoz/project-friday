@@ -222,6 +222,7 @@ async fn watch(res: &'static Resource, on_stall: OnStall) {
     use tokio::io::Interest;
     let kind = if res.name == "memory" { "memory" } else { "io" };
     let mut wait = 5u64;
+    let started = std::time::Instant::now();
     for attempt in 0..5 {
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
@@ -274,6 +275,9 @@ async fn watch(res: &'static Resource, on_stall: OnStall) {
                 tracing::info!("[pressure-watch] {} woke too often; pausing", res.name);
                 break;
             }
+            if !is_trouble(res.name, recent.len(), started.elapsed().as_secs()) {
+                continue;
+            }
             let who = user_tree().and_then(|t| culprit(&t, kind));
             tracing::info!(
                 "[pressure-watch] {} stall; most waiting: {:?}",
@@ -283,6 +287,17 @@ async fn watch(res: &'static Resource, on_stall: OnStall) {
             on_stall(res.name, who);
         }
     }
+}
+
+/// Whether a stall is trouble, not a busy moment: `in_10s` is how many of the
+/// last ten seconds' windows stalled (the kernel tells of one at most every two
+/// seconds), `up_secs` how long FRIDAY has run. Programs starting, signing in
+/// above all, keep a disk busy for a moment, so the disk has to stall three
+/// times, and not in the first two minutes; one still struggling then is told.
+/// Waiting for memory is never normal.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_trouble(name: &str, in_10s: usize, up_secs: u64) -> bool {
+    name != "disk" || (in_10s >= 3 && up_secs >= 120)
 }
 
 /// A stall of the same kind is told at most this often.
@@ -348,6 +363,19 @@ mod tests {
         assert!(worth_telling(Some((1000, false)), 1100, true));
         // Half an hour later it is news again.
         assert!(worth_telling(Some((1000, true)), 1000 + TOLD_EVERY, false));
+    }
+
+    #[test]
+    fn a_busy_moment_at_sign_in_is_not_trouble_but_a_disk_that_stays_stuck_is() {
+        // One or two busy windows, at any time.
+        assert!(!is_trouble("disk", 1, 5));
+        assert!(!is_trouble("disk", 2, 9000));
+        // The whole desktop starting.
+        assert!(!is_trouble("disk", 5, 30));
+        // Still stuck after that.
+        assert!(is_trouble("disk", 3, 120));
+        // Memory is told at once, also at sign-in.
+        assert!(is_trouble("memory", 1, 5));
     }
 
     #[test]
