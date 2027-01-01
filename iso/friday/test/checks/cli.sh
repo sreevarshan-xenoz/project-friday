@@ -6284,6 +6284,18 @@ jq '.clock24h = false' "$HOME/.config/friday/shell.json" >"$HOME/sj" && mv "$HOM
 contains "a 12-hour clock when shell.json says so" "$(cat "$lock")" "date +%I"
 contains "with am or pm" "$(cat "$lock")" "date +%P"
 contains "on the wallpaper" "$(cat "$lock")" "path = $img"
+# The eclipse style's own lock screen: a ring, one clock, no wallpaper, and every state of the field coloured.
+cp "$HOME/.config/friday/shell.json" "$HOME/sj-keep"
+contains "friday shell preset eclipse" "$("${dk_env[@]}" bash "$F" shell preset eclipse)" "eclipse style with eclipse colours"
+contains "its windows have a thin core-red border" "$(cat "$HOME/.config/friday/hypr-look.lua")" "rgba(d42d51ee)"
+if grep -q 'blur = { enabled = false }' "$HOME/.config/friday/hypr-look.lua" && ! grep -q 'layer_rule' "$HOME/.config/friday/hypr-look.lua"; then pass "and no blur anywhere"; else fail "the eclipse look still blurs"; fi
+"${dk_env[@]}" bash "$F" lock
+if grep -q '^shape {' "$lock" && ! grep -q 'path = ' "$lock" && [[ "$(grep -c '^input-field {' "$lock")" == 1 ]]; then pass "the eclipse lock screen is a ring with one password field and no wallpaper"; else fail "the eclipse lock screen: $(head -c 600 "$lock")"; fi
+if [[ "$(grep -c '{$' "$lock")" == "$(grep -c '^}$' "$lock")" ]] && ! grep -qE 'rgb\(\)|= $' <(grep -v 'monitor =' "$lock"); then pass "every block is closed and every colour set"; else fail "the eclipse lock config is broken"; fi
+contains "a wrong password and caps lock show in their own colours" "$(tr '\n' ' ' <"$lock")" "fail_color = rgb(ff6a86)     capslock_color = rgb(e8b04f)"
+contains "the password prompt names you" "$(cat "$lock")" 'Password for $USER'
+mv "$HOME/sj-keep" "$HOME/.config/friday/shell.json"
+"${dk_env[@]}" bash "$F" lock
 # If FRIDAY's lock config can't be written, hyprlock's own default still locks.
 : >"$S/not-a-dir"
 : >"$LOG"; XDG_CONFIG_HOME="$S/not-a-dir" "${dk_env[@]}" bash "$F" lock

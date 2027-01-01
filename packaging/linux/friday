@@ -302,9 +302,9 @@ Desktop & System Substrate:
   friday shell high-contrast [on|off]  The strongest text and edges, thick focus ring, no glass
   friday shell performance [auto|full|low]  How much the shell may spend: auto follows battery and weak hardware
   friday shell reduce-transparency [on|off]  Solid surfaces instead of glass
-  friday shell style [name]        Shell style: aperture, ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
-  friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
-  friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast
+  friday shell style [name]        Shell style: aperture, ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith, eclipse (lists without a name)
+  friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon, eclipse (mix them after)
+  friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, eclipse, contrast
   friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
   friday wallpaper [list|next|show|pick|engine|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg by default, or skwd)
   friday wallpaper pack list|add <pack>|remove <pack>, friday wallpaper get <pack>/<name>  FRIDAY's own CC0 wallpapers from github.com/sreevarshan-xenoz/friday-wallpapers, checked against the manifest's sha256 (a terminal only; switch wallpaper-packs, off by default); pack add anime|girl|manga is a labelled third-party source
@@ -351,6 +351,7 @@ shell_window_look() {
     taskbar) gi=5 go=10 bs=1 r=8 ;;
     neon)   gi=4 go=8 bs=1 r=2 ;;
     monolith) gi=4 go=8 bs=1 r=0 ;;
+    eclipse) gi=4 go=8 bs=1 r=0 ;;
     *)      style=aperture gi=5 go=10 bs=1 r=14 ;;
   esac
   case "$palette" in
@@ -365,6 +366,7 @@ shell_window_look() {
     nocturne) accent=f7e9a8 outline=3e4166 ;;
     mauve)   accent=cba6f7 outline=45475a ;;
     neon)    accent=4fd1dc outline=282d38 ;;
+    eclipse) accent=d42d51 outline=26282d ;;
     contrast) accent=ffd60a outline=ffffff ;;
     *)       palette=core accent=d42d51 outline=343842 ;;
   esac
@@ -393,6 +395,12 @@ shell_window_look() {
       echo "    shadow = { enabled = false },"
       echo "    dim_inactive = true,"
       echo "    dim_strength = 0.15,"
+      echo "  },"
+      echo "})"
+    elif [ "$style" = eclipse ]; then
+      # Flat: no blur, no shadow; the thin accent border says where you are.
+      echo "    blur = { enabled = false },"
+      echo "    shadow = { enabled = false },"
       echo "  },"
       echo "})"
     else
@@ -1464,7 +1472,7 @@ friday_theme_dir() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/friday/c
 friday_theme_apply() {
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" palette k dir tmp
   palette=$(jq -r '.palette // "core"' "$conf" 2>/dev/null || echo core)
-  case "$palette" in friday) palette=ember ;; core|ember|polar|frost|moss|dawn|walnut|rose|nocturne|mauve|neon|contrast) ;; *) palette=core ;; esac
+  case "$palette" in friday) palette=ember ;; core|ember|polar|frost|moss|dawn|walnut|rose|nocturne|mauve|neon|eclipse|contrast) ;; *) palette=core ;; esac
   local bg surface raised overlay outline text subtext faint accent onAccent signal error warn ok
   for k in bg surface raised overlay outline text subtext faint accent onAccent signal error warn ok; do
     printf -v "$k" '%s' "$(friday_palette_colour "$palette" "$k")"
@@ -1655,6 +1663,70 @@ friday_theme() {
   esac
 }
 
+# The eclipse style's part of it: the ring, the time, the date and the
+# password field. Uses friday_lock_conf's colours and clock.
+friday_lock_eclipse() {
+  local time="$hfmt:%M"
+  [ "$hfmt" = %I ] && time="%I:%M %P"
+  cat <<CONF
+shape {
+    monitor =
+    size = 540, 540
+    color = rgb($bg)
+    rounding = 270
+    border_size = 5
+    border_color = rgb($text) rgb($accent) 225deg
+    shadow_passes = 3
+    shadow_size = 12
+    shadow_color = rgb($accent)
+    shadow_boost = 1.4
+    position = 0, 0
+    halign = center
+    valign = center
+}
+label {
+    monitor =
+    text = cmd[update:5000] date +"$time"
+    color = rgb($text)
+    font_size = $([ "$hfmt" = %I ] && echo 46 || echo 68)
+    font_family = JetBrainsMono Nerd Font Propo
+    position = 0, 70
+    halign = center
+    valign = center
+}
+label {
+    monitor =
+    text = cmd[update:60000] date +"%A %d %B"
+    color = rgb($subtext)
+    font_size = 13
+    font_family = JetBrainsMono Nerd Font Propo
+    position = 0, 0
+    halign = center
+    valign = center
+}
+input-field {
+    monitor =
+    size = 300, 48
+    outline_thickness = 2
+    rounding = 0
+    inner_color = rgb($bg)
+    outer_color = rgb($accent)
+    check_color = rgb($subtext)
+    fail_color = rgb($error)
+    capslock_color = rgb($warn)
+    font_color = rgb($text)
+    font_family = JetBrainsMono Nerd Font Propo
+    fade_on_empty = false
+    placeholder_text = <span foreground="##$subtext">Password for \$USER</span>
+    fail_text = <i>\$PAMFAIL</i>
+    dots_spacing = 0.3
+    position = 0, -80
+    halign = center
+    valign = center
+}
+CONF
+}
+
 # hyprlock's config in FRIDAY's colours, on the blurred wallpaper: a big
 # clock, the date, your picture (~/.face) if you have one, the password
 # field. Written fresh on each lock, so it follows the palette and wallpaper
@@ -1664,7 +1736,7 @@ friday_lock_conf() {
   local bg text subtext accent signal error warn facepam="${FRIDAY_FACE_PAM:-/etc/pam.d/friday-lock-face}"
   out="${XDG_CONFIG_HOME:-$HOME/.config}/friday/hyprlock.conf"
   palette=$(jq -r '.palette // "core"' "$conf" 2>/dev/null || echo core)
-  case "$palette" in friday) palette=ember ;; core|ember|polar|frost|moss|dawn|walnut|rose|nocturne|mauve|neon|contrast) ;; *) palette=core ;; esac
+  case "$palette" in friday) palette=ember ;; core|ember|polar|frost|moss|dawn|walnut|rose|nocturne|mauve|neon|eclipse|contrast) ;; *) palette=core ;; esac
   for k in bg text subtext accent signal error warn; do
     printf -v "$k" '%s' "$(friday_palette_colour "$palette" "$k")"
   done
@@ -1676,6 +1748,9 @@ friday_lock_conf() {
   [ -f "$wp" ] && [[ "$wp" != *"$nl"* ]] || wp=""
   [ -f "$face" ] && [[ "$face" != *"$nl"* ]] || face=""
   wp=${wp//#/##}; face=${face//#/##}
+  # The eclipse style: a plain dark screen with a lit ring, the time and the field inside it.
+  local eclipse=""
+  [ "$(jq -r '.style // empty' "$conf" 2>/dev/null)" = eclipse ] && eclipse=1 wp="" face=""
   # 24-hour clock unless shell.json says "clock24h": false; lock-info's lines.
   local hfmt=%H info="$FRIDAY_SHARE_DIR/hypr/lock-info"
   [ "$(jq -r '.clock24h' "$conf" 2>/dev/null)" = false ] && hfmt=%I
@@ -1708,10 +1783,9 @@ friday_lock_conf() {
     echo "    monitor ="
     if [ -n "$wp" ]; then echo "    path = $wp"; fi
     echo "    color = rgb($bg)"
-    echo "    blur_passes = 3"
-    echo "    blur_size = 6"
-    echo "    brightness = 0.6"
+    [ -n "$eclipse" ] || { echo "    blur_passes = 3"; echo "    blur_size = 6"; echo "    brightness = 0.6"; }
     echo "}"
+    if [ -n "$eclipse" ]; then friday_lock_eclipse; else
     # The clock, staggered: hours, then minutes half a line lower in the
     # accent colour (the layout of the owner's laptop lock screen).
     echo "label {"
@@ -1790,6 +1864,7 @@ friday_lock_conf() {
     echo "    halign = center"
     echo "    valign = center"
     echo "}"
+    fi
     # What's useful at a glance: what's playing, and the battery on a laptop.
     echo "label {"
     echo "    monitor ="
@@ -14245,7 +14320,7 @@ In three to five short lines say what you would look at, what you might change (
       preset)
         # A style and palette that go together (Look > Presets); either can be
         # changed on its own afterwards. Keep in step with Config.qml presets.
-        presets="core:aperture:core desk:lean:walnut rose:rail:rose nocturne:island:nocturne mauve:ember:mauve neon:neon:neon"
+        presets="core:aperture:core desk:lean:walnut rose:rail:rose nocturne:island:nocturne mauve:ember:mauve neon:neon:neon eclipse:eclipse:eclipse"
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         if [ -z "${2:-}" ]; then
           cur="$(jq -r '"\(.style // "aperture"):\(.palette // "core")"' "$conf" 2>/dev/null || echo aperture:core)"
@@ -14261,12 +14336,12 @@ In three to five short lines say what you would look at, what you might change (
           echo "Preset $2: the $st style with $pa colours."
           exit 0
         done
-        echo "friday: no preset \"$2\" (core, desk, rose, nocturne, mauve, neon)" >&2; exit 2 ;;
+        echo "friday: no preset \"$2\" (core, desk, rose, nocturne, mauve, neon, eclipse)" >&2; exit 2 ;;
       style|palette)
         # The look, as the control drawer's Look picker sets it: merged into
         # shell.json, which the shell applies live.
         key=$1; shift
-        if [ "$key" = style ]; then opts="aperture ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon contrast"; fi
+        if [ "$key" = style ]; then opts="aperture ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith eclipse"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon eclipse contrast"; fi
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         cur=$(jq -r --arg k "$key" '.[$k] // empty' "$conf" 2>/dev/null || true)
         [ "$cur" = friday ] && cur=ember

@@ -15,7 +15,7 @@ LazyLoader {
   required property ShellScreen modelData
   readonly property int size: 14
 
-  active: Config.featureOn("screen-corners")
+  active: Config.featureOn("screen-corners") && !Theme.eclipseStyle
 
   PanelWindow {
     screen: root.modelData

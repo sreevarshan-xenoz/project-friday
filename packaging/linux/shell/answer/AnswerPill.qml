@@ -45,7 +45,9 @@ PanelWindow {
     top: anchored || Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
     bottom: anchored || !Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
   }
-  implicitWidth: Math.min(Theme.px(720), modelData.width)
+  // Eclipse: a panel across the foot of the screen, lined up with the windows.
+  readonly property bool panel: Theme.eclipseStyle && !anchored
+  implicitWidth: panel ? modelData.width - 2 * Theme.gap : Math.min(Theme.px(720), modelData.width)
   implicitHeight: Math.round(modelData.height * 0.7)
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
@@ -62,7 +64,7 @@ PanelWindow {
   // The size it is heading for; `morph` animates there. Only the first
   // opening springs; while text streams in it follows quickly and plainly,
   // so the card doesn't bounce on every new line.
-  readonly property real targetW: Math.min(implicitWidth, Theme.px(!Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380))
+  readonly property real targetW: panel ? implicitWidth : Math.min(implicitWidth, Theme.px(!Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380))
   readonly property real targetH: !Answer.visible ? 0 : content.implicitHeight + 2 * Theme.px(14)
   onTargetWChanged: morph(widthAnim, card.width, targetW)
   onTargetHChanged: morph(heightAnim, card.height, targetH)
@@ -84,7 +86,7 @@ PanelWindow {
 
   Rectangle {
     id: card
-    width: Theme.px(300)
+    width: win.panel ? win.implicitWidth : Theme.px(300)
     height: 0
     // Centred under the bar; with an anchor, centred on the control (kept on
     // the screen), below it, or above when the card would run off the bottom.

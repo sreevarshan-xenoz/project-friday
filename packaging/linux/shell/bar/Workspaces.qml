@@ -28,6 +28,8 @@ Item {
   // The aperture style: the workspaces as the logo's blades in a ring
   // (ApertureRing.qml) instead of dots.
   property bool ring: false
+  // The eclipse style: numbers, the active one underlined, instead of dots.
+  property bool numbers: false
   readonly property bool hyprland: !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
 
   // Not Hyprland: the compositor's workspaces for this screen, as it orders them.
@@ -127,7 +129,7 @@ Item {
   }
 
   Rectangle {
-    visible: !root.ring
+    visible: !root.ring && !root.numbers
     anchors.fill: parent
     radius: Theme.round(height)
     color: Theme.surface
@@ -155,16 +157,32 @@ Item {
         readonly property bool used: root.hyprland ? root.occupied[wsId] === true : true
 
         readonly property string app: root.firstApp[wsId] || ""
-        readonly property bool showIcon: root.icons && app !== ""
-        readonly property real dotW: showIcon ? (active ? 26 : 18) : active ? 22 : 8
-        readonly property real dotH: showIcon ? 18 : 8
+        readonly property bool showIcon: root.icons && !root.numbers && app !== ""
+        readonly property real dotW: root.numbers ? Theme.px(20) : showIcon ? (active ? 26 : 18) : active ? 22 : 8
+        readonly property real dotH: root.numbers ? Theme.px(22) : showIcon ? 18 : 8
         implicitWidth: root.vertical ? (showIcon ? 18 : 8) : dotW
         implicitHeight: root.vertical ? (showIcon ? (active ? 26 : 18) : active ? 22 : 8) : dotH
         Behavior on implicitWidth { NumberAnimation { duration: Theme.medium; easing.type: Theme.easing } }
         Behavior on implicitHeight { NumberAnimation { duration: Theme.medium; easing.type: Theme.easing } }
         Binding { when: slot.active; target: root; property: "activeSlot"; value: slot; restoreMode: Binding.RestoreNone }
 
+        Text {
+          visible: root.numbers
+          anchors.centerIn: parent
+          text: slot.wsId
+          color: slot.active ? Theme.text : slot.used ? Theme.subtext : Theme.faint
+          font.family: Theme.mono
+          font.pixelSize: Theme.fontM
+          font.weight: slot.active ? Font.Bold : Font.Normal
+        }
         Rectangle {
+          visible: root.numbers && slot.active
+          anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+          height: 2
+          color: Theme.accent
+        }
+        Rectangle {
+          visible: !root.numbers
           anchors.fill: parent
           radius: Theme.sharp ? 2 : Math.min(width, height) / 2
           color: slot.active ? Theme.accent
