@@ -370,8 +370,8 @@ portable release, checks it against the checksum FRIDAY pins, and puts it in
 download it, FRIDAY offers it at your first login). riff then updates itself with its own
 signed updater. Anywhere else run `friday riff install`, or install riff yourself.
 
-riff opens in the tray when you log in: setup's second line there, `Start riff in the tray
-at login` (on by default), and later the `riff-autostart` switch (Settings, Features, or
+riff opens in the tray when you log in: setup's first choice there, `riff - and start it
+in the tray at login` (the default), and later the `riff-autostart` switch (Settings, Features, or
 `friday riff autostart on|off|status`) write or remove riff's login entry,
 `~/.config/autostart/dev.riff.Riff.desktop`, and riff's own start-in-the-tray setting. That
 entry, started by your desktop session, is the only thing that ever starts riff: FRIDAY itself
