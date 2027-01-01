@@ -2028,6 +2028,12 @@ MPETQ="$MQS/modules/friday/FridayPet.qml"; SPETQ="$REPO_ROOT/packaging/linux/she
 # ClippingRectangle (a shader) only inside RoundImage, which draws the picture plain on the software renderer.
 if grep -rlE '\bClippingRectangle\b' "$SHQ" --include='*.qml' | grep -vqF 'components/RoundImage.qml'; then fail "Shell: a file other than RoundImage.qml uses ClippingRectangle (it draws nothing on the software renderer)"; else pass "Shell: ClippingRectangle is used in RoundImage.qml only"; fi
 grep -qF 'readonly property bool plain: GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown' "$SHQ/components/RoundImage.qml" && grep -qF 'visible: !root.plain' "$SHQ/components/RoundImage.qml" && grep -qF 'visible: root.plain' "$SHQ/components/RoundImage.qml" && pass "Shell: RoundImage draws the picture without ClippingRectangle on the software renderer" || fail "Shell: RoundImage does not fall back to a plain picture on the software renderer"
+# A layer that is always OnDemand is handed the keyboard as it appears, and Hyprland then focuses no new window.
+always=$(grep -rnE 'WlrLayershell.keyboardFocus: *WlrKeyboardFocus\.(OnDemand|Exclusive) *$' "$SHQ" --include='*.qml' || true)
+[[ -z "$always" ]] && pass "no FRIDAY Shell window holds the keyboard all the time" || fail "a shell window always takes the keyboard: $always"
+grep -qF '(askHover.hovered && !askSent) || (ask.focus && ask.Window.active)' "$SHQ/desktop/DesktopWidgets.qml" && grep -qF 'active: ask.focus && !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")' "$SHQ/desktop/DesktopWidgets.qml" \
+  && pass "the desktop ask field has the keyboard only while it is used" || fail "the desktop ask field's keyboard rule changed"
+
 [[ "$(grep -rlF 'RoundImage {' "$SHQ" --include='*.qml' | sort | tr '\n' ' ')" == "$SHQ/bar/Island.qml $SHQ/components/NotificationCard.qml $SHQ/desktop/DesktopWidgets.qml $SHQ/drawers/ControlDrawer.qml " ]] && pass "Shell: the cover art and the notification image use RoundImage" || fail "Shell: a picture that used ClippingRectangle no longer uses RoundImage"
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on RoundImage.qml" qmllint -I /usr/lib/qt6/qml -I "$SHQ" "$SHQ/components/RoundImage.qml"

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.common
@@ -23,6 +24,7 @@ PanelWindow {
   // overlaps the widgets (like Popups stepping aside for right-hand drawers).
   visible: Config.featureOn("desktop-widgets")
     && !(Answer.visible && Shell.focusedScreen() === modelData.name)
+  onVisibleChanged: if (!visible) ask.focus = false
 
   anchors { top: true; bottom: true; left: true; right: true }
   margins.top: Theme.barAtBottom ? 0 : Theme.barReach
@@ -32,8 +34,12 @@ PanelWindow {
   color: "transparent"
   WlrLayershell.namespace: "friday-desktop"
   WlrLayershell.layer: WlrLayer.Bottom
-  // The ask field takes the keyboard only when clicked.
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+  // The keyboard only while the pointer is on the ask field or you type in it. Hyprland
+  // hands it to an OnDemand layer as it appears and then focuses no new window: after
+  // every login, and every answer, a terminal opened with a key could not be typed into.
+  property bool askSent: false   // after Enter or Esc, until the pointer moves on the field again
+  WlrLayershell.keyboardFocus: (askHover.hovered && !askSent) || (ask.focus && ask.Window.active)
+    ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   // Only the cards take the pointer; the rest of the desktop is untouched.
   mask: Region {
@@ -140,6 +146,13 @@ PanelWindow {
           color: Theme.glassWell
           border.width: 1
           border.color: ask.activeFocus ? Theme.accent : Theme.glassEdge
+          HoverHandler { id: askHover; onPointChanged: desk.askSent = false }
+          // Hyprland gives a layer the keyboard back for certain only through a grab.
+          HyprlandFocusGrab {
+            active: ask.focus && !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
+            windows: [desk]
+            onCleared: ask.focus = false
+          }
           TextInput {
             id: ask
             anchors.fill: parent
@@ -149,13 +162,17 @@ PanelWindow {
             font.family: Theme.sans
             font.pixelSize: Theme.fontM + 1
             clip: true
+            onFocusChanged: if (focus) desk.askSent = false
+            // Another window took the keyboard: a pass of the pointer must not take it back.
+            Window.onActiveChanged: if (!Window.active) focus = false
             onAccepted: {
               const q = text.trim();
               if (q) Launch.run(["friday", "ask", q]);
               text = "";
               focus = false;
+              desk.askSent = true;
             }
-            Keys.onEscapePressed: { text = ""; focus = false; }
+            Keys.onEscapePressed: { text = ""; focus = false; desk.askSent = true; }
           }
           Label {
             anchors.fill: parent
