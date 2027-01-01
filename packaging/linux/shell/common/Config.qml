@@ -71,7 +71,7 @@ Singleton {
   property bool petGazeFlag: false
   readonly property bool petGaze: petGazeFlag && featureOn("pet-gaze")
 
-  readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
+  readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith", "eclipse"]
   // A style and palette that go together (Look > Presets, friday shell
   // preset); keep in step with the CLI's list.
   readonly property var presets: [
@@ -80,9 +80,10 @@ Singleton {
     { name: "rose", style: "rail", palette: "rose" },
     { name: "nocturne", style: "island", palette: "nocturne" },
     { name: "mauve", style: "ember", palette: "mauve" },
-    { name: "neon", style: "neon", palette: "neon" }
+    { name: "neon", style: "neon", palette: "neon" },
+    { name: "eclipse", style: "eclipse", palette: "eclipse" }
   ]
-  readonly property var palettes: ["core", "ember", "polar", "frost", "moss", "dawn", "walnut", "rose", "nocturne", "mauve", "neon", "contrast"]
+  readonly property var palettes: ["core", "ember", "polar", "frost", "moss", "dawn", "walnut", "rose", "nocturne", "mauve", "neon", "eclipse", "contrast"]
   readonly property string style: styles.includes(pick("style", "aperture")) ? pick("style", "aperture") : "aperture"
   readonly property string palette: pick("palette", "core") === "friday" ? "ember" : palettes.includes(pick("palette", "core")) ? pick("palette", "core") : "core"
   readonly property bool clock24h: pick("clock24h", true) === true
