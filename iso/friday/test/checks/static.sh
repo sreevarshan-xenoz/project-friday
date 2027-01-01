@@ -1040,6 +1040,12 @@ done
 # Settings has more pages than its window is high: the list scrolls and shows the page you are on (Health was out of reach).
 if awk '/id: nav$/ {n=NR} /model: win.pages/ {m=NR} END {exit !(n && m > n)}' "$REPO_ROOT/packaging/linux/shell/settings/SettingsWindow.qml" && grep -q 'nav.reveal(this)' "$REPO_ROOT/packaging/linux/shell/settings/SettingsWindow.qml"; then pass "the Settings page list scrolls"
 else fail "the Settings page list doesn't scroll: the last pages are cut off"; fi
+# The Eclipse login: the same settings as FRIDAY's (a missing one falls back to the theme's own look), and its picture is there.
+sd="$AIROOTFS/usr/share/sddm/themes/silent-friday"
+if diff <(sed -nE 's/^(\[.*\]|[a-z-]+ =).*/\1/p' "$sd/configs/friday.conf") <(sed -nE 's/^(\[.*\]|[a-z-]+ =).*/\1/p' "$sd/configs/eclipse.conf") >/dev/null \
+   && [[ -s "$sd/backgrounds/$(sed -nE 's/^background = "(.*)"/\1/p' "$sd/configs/eclipse.conf" | sort -u)" ]] \
+   && grep -q 'ConfigFile=configs/eclipse.conf' "$AIROOTFS/root/installer"; then pass "the Eclipse login screen has every setting and its picture"
+else fail "the Eclipse login screen lacks a setting, its picture or the installer's line"; fi
 # Every look FRIDAY Shell has can be picked in the installer, and the pick is the one that gets saved.
 miss=""
 for st in $(sed -nE 's/.*readonly property var styles: \[(.*)\].*/\1/p' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" | tr -d '",'); do
