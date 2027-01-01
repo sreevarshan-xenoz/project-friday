@@ -29,14 +29,14 @@ ColumnLayout {
       Chip {
         required property var modelData
         text: modelData.label
-        primary: autonomyStatus.output.indexOf("Autonomy: " + modelData.mode + " ") === 0
+        primary: autonomyStatus.output.split(/[ ,]+/)[1] === modelData.mode
         onClicked: { autonomySet.args = ["autonomy", modelData.mode]; autonomySet.run(); }
       }
     }
   }
   Label {
     Layout.fillWidth: true
-    text: autonomyStatus.output.replace(/^Autonomy: [a-z-]+ \(?/, "").replace(/\)\s*$/, "")
+    text: autonomyStatus.output.replace(/^Autonomy: [^(]*\(?/, "").replace(/\)\s*$/, "")
     wrapMode: Text.Wrap
     elide: Text.ElideNone
     color: Theme.subtext
