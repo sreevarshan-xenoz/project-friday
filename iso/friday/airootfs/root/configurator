@@ -171,8 +171,12 @@ step_disk() {
   fi
   [[ -n "$boot_dev" ]] && friday_note "  Your boot USB ($boot_dev) is protected and not listed."
   friday_head "Where should FRIDAY live?"
-  TARGET_LABEL=$(printf '%s\n' "${labels[@]}" | gum choose --cursor="$FRIDAY_CURSOR" --height=8) || leave_menu
-  TARGET_DISK=$(awk -F'│' '{print $1}' <<<"$TARGET_LABEL" | xargs)
+  while :; do
+    TARGET_LABEL=$(printf '%s\n' "${labels[@]}" | gum choose --cursor="$FRIDAY_CURSOR" --height=8) || leave_menu
+    TARGET_DISK=$(awk -F'│' '{print $1}' <<<"$TARGET_LABEL" | xargs)
+    friday_disk_fits "$TARGET_DISK" && break
+    friday_err "That disk is too small: FRIDAY OS needs at least $(friday_gb "$FRIDAY_MIN_DISK_MB"). Pick another one (Esc leaves setup)."
+  done
   step_disk_mode
 }
 
