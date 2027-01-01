@@ -197,6 +197,7 @@ with pet-ring alone, as in Shell); the ring's Poke line shows only with pet-bubb
 drawn or started in private mode, after panic, while the pet is hidden or full screen, or while an approval is
 held; the box closes the other cards and they close it (one at a time), takes the pointer in the grown pet
 window's den slot, and the window takes keys while it is open. FridayPet.qml is the only Pop file that changed.
+Since 0.33.9 a click opens the box with pet-bubble off too (the switch is hold-to-talk's), and it has a close button.
 The living pet (pet-living) is FRIDAY Material's too (its Step 15): Cookie as a baby and a teen (the stage comes from
 the `friday-ctl pet` answer the pet already asks for; no poll), sleeping at night, when you are away or tired,
 stretching when it wakes, playing, dancing and walking a short way now and then, and a scarf at a high bond, with
