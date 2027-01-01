@@ -21,6 +21,8 @@ import Quickshell.Io
 //   mauve  Catppuccin Mocha, HyDE's default
 //   neon   graphite, a muted cyan accent, soft magenta signal: quiet
 //          cyberpunk, not a light show
+//   eclipse  near-black and white with the logo's core red, after FRIDAY's
+//          Eclipse design
 //   contrast  high contrast: black, white text and edges, yellow accent,
 //          no see-through glass
 // The terminal and tool colours (kitty, alacritty, ghostty, btop) follow the
@@ -52,6 +54,9 @@ import Quickshell.Io
 //   neon    a slim bar flush with the top, square-cut, with one hairline of
 //           accent along its foot; drawers drop as sharp panels with small
 //           corner brackets (best with the neon palette)
+//   eclipse  one quiet line of monospace text along the bottom, square
+//           windows with a thin border, answers in a panel across the foot of
+//           the screen; no glass, no blur (best with the eclipse palette)
 //   monolith  one solid square-cut slab along the top, like a HUD: no glass,
 //           "//" between its parts, a solid line along its foot
 Singleton {
@@ -265,8 +270,26 @@ Singleton {
     ok: "#a6e3a1"
   })
 
+  // FRIDAY's Eclipse design: near-black, white, and core red for what needs you.
+  readonly property var eclipse: ({
+    bg: "#0b0c0e",
+    surface: "#101215",
+    raised: "#191b1f",
+    overlay: "#26282d",
+    outline: "#26282d",
+    text: "#f2f3f5",
+    subtext: "#aeb4c0",
+    faint: "#8b8f98",
+    accent: "#d42d51",
+    onAccent: "#fff4f6",
+    signal: "#aeb4c0",
+    error: "#ff6a86",
+    warn: "#e8b04f",
+    ok: "#8fcf9f"
+  })
+
   readonly property var own: ({ core: core, ember: ember, polar: polar, frost: frost, moss: moss, dawn: dawn, contrast: contrast,
-    walnut: walnut, rose: rose, nocturne: nocturne, mauve: mauve, neon: neon })
+    walnut: walnut, rose: rose, nocturne: nocturne, mauve: mauve, neon: neon, eclipse: eclipse })
   // High contrast: the contrast palette, the Appearance page's switch, or the
   // desktop's own setting (org.freedesktop.appearance contrast, read once).
   property bool desktopContrast: false
@@ -318,7 +341,7 @@ Singleton {
   // the desktop show through, blurred where the compositor can (Hyprland:
   // the layer rules in hypr-look.lua). Opaque enough to read without blur.
   readonly property bool light: bg.hslLightness > 0.5
-  readonly property bool solidGlass: highContrast || Config.reduceTransparency || Perf.tier === "low"
+  readonly property bool solidGlass: highContrast || eclipseStyle || Config.reduceTransparency || Perf.tier === "low"
   readonly property color glass: solidGlass ? bg : alpha(bg, light ? 0.8 : 0.72)
   // For surfaces that are always up and so get no blur behind them (the
   // desktop cards, the dock, the shelf): fuller, so they read without it.
@@ -344,7 +367,10 @@ Singleton {
   readonly property string style: Config.style
   readonly property bool floating: style === "aperture" || style === "island" || style === "dock" || style === "orbit" || style === "glaze"
   // Square-cut: no rounded corners anywhere, no concave shoulders.
-  readonly property bool sharp: style === "neon" || monolith
+  readonly property bool sharp: style === "neon" || monolith || eclipseStyle
+  // The eclipse: a line of text along the bottom, everything solid and square
+  // (`eclipse` is the palette's name here).
+  readonly property bool eclipseStyle: style === "eclipse"
   // The monolith: one solid square slab along the top, a HUD with "//"
   // between its parts; no glass, no blur.
   readonly property bool monolith: style === "monolith"
@@ -361,7 +387,7 @@ Singleton {
   readonly property bool statusline: style === "statusline"
   // The taskbar: one bar along the bottom, laid out the way Windows does.
   readonly property bool taskbar: style === "taskbar"
-  readonly property bool barAtBottom: style === "dock" || statusline || taskbar
+  readonly property bool barAtBottom: style === "dock" || statusline || taskbar || eclipseStyle
   readonly property int barInset: floating ? 10 : 0
   // How far from its screen edge the bar's far side is (windows start there).
   readonly property int barReach: rail ? 0 : barHeight + barInset
@@ -369,7 +395,7 @@ Singleton {
   // Geometry. In the ember style the bar is flush with the top edge and
   // flows into the screen through two concave corners; drawers grow out of
   // it the same way.
-  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : aperture ? 44 : sharp ? 32 : 36
+  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : aperture ? 44 : eclipseStyle ? px(32) : sharp ? 32 : 36
   readonly property int fillet: sharp ? 0 : 16
   readonly property int radius: sharp ? 3 : 20
   readonly property int radiusS: sharp ? 2 : 10
