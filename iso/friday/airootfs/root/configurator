@@ -394,7 +394,7 @@ step_look() {
     fi
   fi
   friday_note "  Colours. Change them any time in the controls drawer (Look) or with friday shell palette."
-  v=$(gum choose --cursor="$FRIDAY_CURSOR" --height=12 --selected="$THEME" \
+  v=$(gum choose --cursor="$FRIDAY_CURSOR" --height=13 --selected="$THEME" \
     "FRIDAY Shell Core (obsidian and core red; the FRIDAY OS look)" \
     "FRIDAY Shell Polar (arctic Nord blues)" \
     "FRIDAY Shell (Ember, made for FRIDAY)" \
@@ -402,6 +402,7 @@ step_look() {
     "FRIDAY Shell Moss (dark olive, lichen green)" \
     "FRIDAY Shell Dawn (light, warm paper)" \
     "FRIDAY Shell Neon (graphite, a muted cyan)" \
+    "FRIDAY Shell Eclipse (near-black, core red only where it matters)" \
     "FRIDAY Tokyo Night (Default Cybernetic Dark)" \
     "FRIDAY Catppuccin Mocha" \
     "FRIDAY Nord Arctic" \
@@ -418,7 +419,7 @@ step_look() {
     echo
     friday_head "Style"
     friday_note "  Where the bar sits and its shape; windows' gaps and corners follow it."
-    v=$(gum choose --cursor="$FRIDAY_CURSOR" --height=15 --selected="$SHELL_STYLE" \
+    v=$(gum choose --cursor="$FRIDAY_CURSOR" --height=16 --selected="$SHELL_STYLE" \
       "Aperture (a floating capsule at the top; workspaces as the logo blades)" \
       "Lean (thin borders, small gaps, no blur; the FRIDAY OS look)" \
       "Ember (bar flush with the top edge)" \
@@ -432,7 +433,8 @@ step_look() {
       "Blade (flush, a hairline that follows the workspace; sliders on hover)" \
       "Taskbar (along the bottom, the way Windows lays it out)" \
       "Neon (slim and square-cut, a hairline of accent under it)" \
-      "Monolith (one solid square slab along the top, like a HUD)") && SHELL_STYLE="$v"
+      "Monolith (one solid square slab along the top, like a HUD)" \
+      "Eclipse (one line of text along the bottom, flat square windows, a ring to unlock)") && SHELL_STYLE="$v"
     friday_ok "$SHELL_STYLE"
     echo
     friday_head "Desktop pet"

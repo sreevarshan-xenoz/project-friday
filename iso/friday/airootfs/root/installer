@@ -874,6 +874,7 @@ else
     *"FRIDAY Shell Moss"*)  SHELL_PALETTE="moss" ;;
     *"FRIDAY Shell Dawn"*)  SHELL_PALETTE="dawn" ;;
     *"FRIDAY Shell Neon"*)  SHELL_PALETTE="neon" ;;
+    *"FRIDAY Shell Eclipse"*) SHELL_PALETTE="eclipse" ;;
     *"FRIDAY Shell Core"*)  SHELL_PALETTE="core" ;;
     *"FRIDAY Shell"*)       SHELL_PALETTE="ember" ;;
     *"Tokyo Night"*)  SHELL_PALETTE="nocturne" ;;
@@ -910,6 +911,7 @@ else
     Taskbar*) SHELL_STYLE_ID=taskbar ;;
     Neon*) SHELL_STYLE_ID=neon ;;
     Monolith*) SHELL_STYLE_ID=monolith ;;
+    Eclipse*) SHELL_STYLE_ID=eclipse ;;
     *)       SHELL_STYLE_ID=aperture ;;
   esac
   case "$SHELL_PET" in
