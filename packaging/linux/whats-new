@@ -2,6 +2,14 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.34.0
+- The free AI answers far more often. When one free model was busy, FRIDAY gave up on all the others from the same provider, so quick questions often failed. Now it skips only the busy one, and when nothing else answers it waits a moment (3 seconds at most) and tries once more.
+- A new look, Eclipse: flat and near-black, with one line of text along the bottom and your pet in a lit ring when you ask something. Turn it on with `friday shell preset eclipse`, or under Look in the control drawer. New installs can pick it during setup. Your current look stays until you change it.
+- New FRIDAY OS installs get swap in compressed memory. Until now an installed system had no swap at all, so on a computer with very little memory a browser could fail to open.
+- Every page in Settings can be reached again: the list of pages now scrolls.
+- Text in the foot terminal follows your colours, and dim text is readable.
+- When an update is refused because its signature is not trusted, FRIDAY now says so instead of blaming the mirrors, and `friday doctor` warns about it.
+- `friday dictations` no longer shows a script error when nothing has been dictated yet.
 ## 0.33.9
 - FRIDAY OS now installs the graphics driver your card needs. Until now it installed none for NVIDIA cards, so a screen plugged into one could stay dark and local AI could not use it. On a system you already have: `friday gpu` shows what runs each card, and `friday gpu repair` installs the right driver. `friday doctor` tells you when a card has none.
 - On computers with an NVIDIA card and another one, apps are no longer forced onto NVIDIA's OpenGL, which could stop some of them (riff, for one) from opening.
