@@ -95,7 +95,7 @@ FocusScope {
           Layout.fillWidth: true
           Layout.preferredWidth: 1
           implicitHeight: 34
-          radius: 9
+          radius: Theme.sharp ? 2 : 9
           color: isToday ? Theme.accent : "transparent"
           Label {
             anchors.centerIn: parent

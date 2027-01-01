@@ -244,6 +244,13 @@ PanelWindow {
   // Steps aside during a screen share, a camera and do-not-disturb
   // (services/Etiquette.qml); a hidden window draws and ticks nothing.
   visible: !Etiquette.hidden && !pet.fullscreen
+  // The eclipse answer panel shows it in its ring.
+  Binding {
+    target: Shell
+    property: "petShown"
+    value: pet.egg || pet.hatchHold || pet.priv || pet.custom || Etiquette.hidden ? "" : pet.species
+    restoreMode: Binding.RestoreBindingOrValue
+  }
 
   anchors { bottom: true; right: true }
   margins.right: lively ? 0 : Theme.gap * 2
