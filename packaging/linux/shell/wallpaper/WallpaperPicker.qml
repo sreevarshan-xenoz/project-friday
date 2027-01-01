@@ -201,7 +201,7 @@ PanelWindow {
         Rectangle {
           anchors.fill: parent
           anchors.margins: -3
-          radius: 17
+          radius: Theme.eclipseStyle ? 2 : 17
           color: "transparent"
           border.width: slot.middle ? 2 : 0
           border.color: Theme.accent
@@ -210,7 +210,7 @@ PanelWindow {
         Rectangle {
           id: card
           anchors.fill: parent
-          radius: 14
+          radius: Theme.eclipseStyle ? 2 : 14
           color: Theme.surface
           clip: true
           Image {
@@ -228,7 +228,7 @@ PanelWindow {
             anchors { top: parent.top; right: parent.right; margins: 10 }
             width: nowLabel.implicitWidth + 16
             height: 22
-            radius: 11
+            radius: Theme.eclipseStyle ? 2 : 11
             color: Theme.alpha(Theme.bg, 0.75)
             Label { id: nowLabel; anchors.centerIn: parent; text: "Now"; font.pixelSize: Theme.fontS }
           }
