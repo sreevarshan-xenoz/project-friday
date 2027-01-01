@@ -8267,6 +8267,15 @@ friday_uninstall_resolve_targets() {
     XDG_CONFIG_HOME .config
     XDG_DATA_HOME .local/share
   )
+  # The cache holds the text of folders you let FRIDAY search. One kept outside
+  # your home (XDG_CACHE_HOME=/tmp/...) is named, not deleted, and stops nothing.
+  local cache="${XDG_CACHE_HOME:-$HOME/.cache}" cache_real
+  cache_real=$(realpath -m -- "$cache" 2>/dev/null) || cache_real=""
+  if [[ "$cache_real" == "$home_real/"* ]]; then
+    specs+=(XDG_CACHE_HOME .cache)
+  elif [ -e "$cache/friday" ]; then
+    echo "friday uninstall: $cache/friday is outside your home folder; delete it yourself." >&2
+  fi
   local -a seen=()
   local i=0 xdg_name default_rel xdg_val base base_real base_norm target target_real s dup
   while (( i < ${#specs[@]} )); do
@@ -8347,21 +8356,25 @@ friday_uninstall_resolve_targets() {
 
 friday_uninstall_report() {
   friday_feature_on uninstall-report || { echo "Uninstall report is turned off (friday feature uninstall-report on)."; return 0; }
-  local state_dir="" config_dir="" data_dir="" remove_cmd
+  local state_dir="" config_dir="" data_dir="" cache_dir="" remove_cmd
   if [ -n "${XDG_STATE_HOME:-}" ]; then state_dir="${XDG_STATE_HOME}/friday"
   elif [ -n "${HOME:-}" ]; then state_dir="${HOME}/.local/state/friday"; fi
   if [ -n "${XDG_CONFIG_HOME:-}" ]; then config_dir="${XDG_CONFIG_HOME}/friday"
   elif [ -n "${HOME:-}" ]; then config_dir="${HOME}/.config/friday"; fi
   if [ -n "${XDG_DATA_HOME:-}" ]; then data_dir="${XDG_DATA_HOME}/friday"
   elif [ -n "${HOME:-}" ]; then data_dir="${HOME}/.local/share/friday"; fi
+  if [ -n "${XDG_CACHE_HOME:-}" ]; then cache_dir="${XDG_CACHE_HOME}/friday"
+  elif [ -n "${HOME:-}" ]; then cache_dir="${HOME}/.cache/friday"; fi
   remove_cmd=$(friday_uninstall_remove_cmd)
-  echo "FRIDAY keeps your data in three folders (nothing was removed):"
+  echo "FRIDAY keeps your data in four folders (nothing was removed):"
   printf '  %-6s  %s  (%s) - answers history, memory journal, standing tasks, agent runs\n' \
     "State" "${state_dir:-unset}" "$(friday_uninstall_dir_summary "$state_dir")"
   printf '  %-6s  %s  (%s) - settings, memory notes, feature switches\n' \
     "Config" "${config_dir:-unset}" "$(friday_uninstall_dir_summary "$config_dir")"
   printf '  %-6s  %s  (%s) - downloaded tools (such as obscura, riko, airi) and desktop pets\n' \
     "Data" "${data_dir:-unset}" "$(friday_uninstall_dir_summary "$data_dir")"
+  printf '  %-6s  %s  (%s) - the text of folders you let FRIDAY search\n' \
+    "Cache" "${cache_dir:-unset}" "$(friday_uninstall_dir_summary "$cache_dir")"
   echo
   echo "Next steps:"
   echo "  1. Export your memory and answers first (optional):"
@@ -8401,7 +8414,7 @@ friday_uninstall() {
   friday_uninstall_resolve_targets || return 1
   if ! $yes; then
     local reply=""
-    printf "This will permanently delete FRIDAY's state, config, and data folders.\n"
+    printf "This will permanently delete FRIDAY's state, config, data, and cache folders.\n"
     printf "Type 'delete my FRIDAY data' to confirm: "
     IFS= read -r reply || reply=""
     if [ "$reply" != "delete my FRIDAY data" ]; then

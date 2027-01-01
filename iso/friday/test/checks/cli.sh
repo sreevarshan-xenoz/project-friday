@@ -7098,8 +7098,10 @@ printf 'outside-target\n' >"$UN/outside/target.txt"
 
 funinst() {
   HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" \
-    PATH="$UN/bin:$S:$PATH" bash "$F" uninstall "$@"
+    XDG_CACHE_HOME="${UN_CACHE:-$UN/home/xdg-cache}" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall "$@"
 }
+mkdir -p "$UN/home/xdg-cache/friday" "$UN/outside/cache/friday"
+printf 'folder text\n' | tee "$UN/home/xdg-cache/friday/folders.txt" >"$UN/outside/cache/friday/folders.txt"
 
 contains "uninstall-report starts on" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature uninstall-report status)" "uninstall-report: on"
 contains "uninstall-report is in feature list" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature list)" "uninstall-report"
@@ -7116,6 +7118,7 @@ un_rep=$(funinst)
 contains "report shows state folder" "$un_rep" "$UN/home/xdg-state/friday"
 contains "report shows config folder" "$un_rep" "$UN/home/xdg-cfg/friday"
 contains "report shows data folder" "$un_rep" "$UN/home/xdg-data/friday"
+contains "report shows cache folder" "$un_rep" "$UN/home/xdg-cache/friday"
 contains "report shows file counts" "$un_rep" "2 file(s)"
 contains "report names contents in words (memory/answers/settings/tools)" "$un_rep" "answers history"
 contains "report names downloaded tools" "$un_rep" "obscura, riko, airi"
@@ -7158,14 +7161,14 @@ expect "config survives after wrong phrase" test -f "$UN/home/xdg-cfg/friday/fri
 : >"$LOG"
 purge_out=$(printf 'delete my FRIDAY data\n' | funinst --purge)
 contains "purge stops user daemon first" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon"
-contains "purge reports deleted counts" "$purge_out" "Deleted 3 folder(s) (7 file(s))."
+contains "purge reports deleted counts" "$purge_out" "Deleted 4 folder(s) (8 file(s))."
 if [[ "$purge_out" == *"answers.md"* || "$purge_out" == *"friday.env"* ]]; then
   fail "purge output printed internal file names"
 else
   pass "purge output prints counts only"
 fi
-[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && [ ! -e "$UN/home/xdg-data/friday" ] \
-  && pass "purge removes all three FRIDAY folders" || fail "purge left FRIDAY folders behind"
+[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && [ ! -e "$UN/home/xdg-data/friday" ] && [ ! -e "$UN/home/xdg-cache/friday" ] \
+  && pass "purge removes all four FRIDAY folders" || fail "purge left FRIDAY folders behind"
 expect "sibling config folder survives" test -f "$UN/home/xdg-cfg/other-app/keep.conf"
 expect "Documents folder survives" test -f "$UN/home/Documents/keep.txt"
 expect "file in HOME survives" test -f "$UN/home/keep-me.txt"
@@ -7175,7 +7178,9 @@ printf 'x\n' >"$UN/home/xdg-state/friday/a"
 refuse "FRIDAY_AGENT=1 refuses --yes" env FRIDAY_AGENT=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 refuse "FRIDAY_STANDING=1 refuses --yes" env FRIDAY_STANDING=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 expect "data survives refused agent --yes" test -f "$UN/home/xdg-state/friday/a"
-expect "explicit --yes succeeds when not an agent" funinst --purge --yes
+un_out=$(UN_CACHE="$UN/outside/cache" funinst --purge --yes 2>&1) && pass "explicit --yes succeeds when not an agent" || fail "explicit --yes failed"
+contains "a cache outside HOME is named" "$un_out" "$UN/outside/cache/friday is outside your home folder"
+expect "a cache outside HOME is left alone" test -f "$UN/outside/cache/friday/folders.txt"
 [ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && pass "--yes purged folders" || fail "--yes failed to purge"
 expect "HOME file still survives after --yes" test -f "$UN/home/keep-me.txt"
 
