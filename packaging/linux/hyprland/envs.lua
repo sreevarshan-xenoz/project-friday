@@ -28,6 +28,10 @@ end
 
 -- Read cached sysfs PCI IDs rather than running lspci, which wakes a
 -- runtime-suspended discrete GPU and can stall config reload.
+-- Only when NVIDIA's own driver runs the only card: on a laptop with two, the
+-- desktop draws on the other one, and with no driver nothing answers. Forcing
+-- NVIDIA's GLX there breaks every X11 app that draws with OpenGL
+-- (GLXBadFBConfig).
 local function configure_nvidia()
   local pci_root = os.getenv("FRIDAY_PCI_DEVICES_PATH")
   if not pci_root or pci_root == "" then
@@ -37,7 +41,7 @@ local function configure_nvidia()
   local cmd = "for d in "
     .. quote(pci_root)
     .. "/*; do [ -r \"$d/vendor\" ] && [ -r \"$d/class\" ] && [ -r \"$d/device\" ] "
-    .. "&& printf '%s %s %s\\n' \"$(cat \"$d/vendor\")\" \"$(cat \"$d/class\")\" \"$(cat \"$d/device\")\"; done 2>/dev/null"
+    .. "&& printf '%s %s %s %s\\n' \"$(cat \"$d/vendor\")\" \"$(cat \"$d/class\")\" \"$(cat \"$d/device\")\" \"$(basename \"$(readlink \"$d/driver\" || echo none)\")\"; done 2>/dev/null"
   local pipe = io.popen(cmd)
   if not pipe then
     return
@@ -45,9 +49,12 @@ local function configure_nvidia()
 
   local has_gsp = false
   local has_legacy = false
+  local other_card = false
   for line in pipe:lines() do
-    local vendor, class, device = line:match("^(%S+)%s+(%S+)%s+(%S+)$")
-    if vendor == "0x10de" and class:sub(1, 4) == "0x03" then
+    local vendor, class, device, driver = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)$")
+    if vendor and class:sub(1, 4) == "0x03" and (vendor ~= "0x10de" or driver ~= "nvidia") then
+      other_card = true
+    elseif vendor and class:sub(1, 4) == "0x03" then
       local dev_id = tonumber(device)
       if dev_id then
         if dev_id >= 0x1e00 then
@@ -60,6 +67,9 @@ local function configure_nvidia()
   end
   pipe:close()
 
+  if other_card then
+    return
+  end
   if has_gsp then
     hl.env("NVD_BACKEND", "direct")
     hl.env("LIBVA_DRIVER_NAME", "nvidia")

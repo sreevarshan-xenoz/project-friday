@@ -391,6 +391,16 @@ pacstrap_with_retry /mnt base linux linux-firmware intel-ucode amd-ucode sudo zs
   btop xdg-user-dirs plymouth libsecret gnome-keyring
 live_status_stop
 
+# The graphics drivers, before any app: without a Vulkan driver in place pacman
+# picks nvidia-utils for an app that needs one, which blocks nouveau and leaves
+# an NVIDIA card with no driver at all. friday is on the live ISO and sees the
+# same cards.
+read -r -a gpu_pkgs <<<"$(friday gpu packages)"
+echo "Graphics drivers: ${gpu_pkgs[*]}"
+live_status_start
+(( ${#gpu_pkgs[@]} == 0 )) || pacstrap_with_retry /mnt "${gpu_pkgs[@]}"
+live_status_stop
+
 genfstab -U /mnt >> /mnt/etc/fstab
 
 phase_msg 4 "Installing FRIDAY and the desktop"
