@@ -16,7 +16,6 @@ friday-capabilities = { path = "../capabilities" }
 friday-investigation = { path = "../investigation" }
 async-trait = { workspace = true }
 futures = { workspace = true }
-async-stream = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
