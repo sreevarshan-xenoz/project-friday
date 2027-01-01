@@ -2218,7 +2218,7 @@ fn model_pin(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::Kokoro => (
             "tts-models",
             "kokoro-int8-multi-lang-v1_0.tar.bz2",
-            "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
+            "986f8279096a8feeba7debbb229c9d878cb52caed46ad53279b2a0557bf121d7",
         ),
         Kind::Pocket => (
             "tts-models",
