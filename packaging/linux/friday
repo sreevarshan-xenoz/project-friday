@@ -9917,8 +9917,8 @@ FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions now-playing pet
 
 # Read in bash, no process started: every command asks this, the switch list asks it once for each switch.
 friday_feature_on() {
-  local f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" line
-  [ -r "$f" ] || return 0
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" line=""
+  [ -f "$f" ] && [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do [ "$line" != "$1" ] || return 1; done <"$f"
 }
 # What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, pet-gaze, web-fetch-gateway, private-blocks-installs, pause-on-touch, agent-control, panic-pauses-music, suzuha-look also need their own flag file.
