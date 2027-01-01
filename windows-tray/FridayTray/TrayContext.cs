@@ -1082,7 +1082,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (Speaking.Enabled(_install.Paths))
             StopAllSpeech();
-        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        StopWaitingListener();
         // The key stops talking and listening only: the answer on its way is replaced only by a question
         // that is really sent (AskRun.Begin in RunRequestAsync), not by the key, the box or a local answer.
         _run.OnStep(AskStep.HotkeyPressed);
@@ -1642,8 +1642,14 @@ internal sealed class TrayContext : ApplicationContext
         });
     }
 
-    // The voice listener waiting now, if any (the ask key ends it).
+    // The voice listener waiting now, if any (the ask key and panic end it).
     private System.Diagnostics.Process? _listener;
+
+    private void StopWaitingListener()
+    {
+        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
+    }
 
     /// <summary>
     /// One short spoken answer while <paramref name="answer"/> is on screen
@@ -1652,6 +1658,9 @@ internal sealed class TrayContext : ApplicationContext
     /// </summary>
     private async Task<string?> ListenOnceAsync(AnswerWindow answer, string hint)
     {
+        // No microphone opens while panic is on.
+        if (PanicSwitch.On(_install.Paths))
+            return null;
         var psi = new System.Diagnostics.ProcessStartInfo(_install.Ctl)
         {
             UseShellExecute = false,
@@ -2018,7 +2027,10 @@ internal sealed class TrayContext : ApplicationContext
         var panicOn = PanicSwitch.On(_install.Paths);
         // A microphone that is open from a press ends with panic.
         if (panicOn)
+        {
             _open.Cancel();
+            StopWaitingListener();
+        }
         // So does "hey Friday"; it listens again, if it was on, once panic is off.
         if (panicOn != _panicSeen)
         {
@@ -2311,7 +2323,17 @@ internal sealed class TrayContext : ApplicationContext
                 using var p = System.Diagnostics.Process.Start(psi);
                 if (p is null)
                     return;
-                using var kill = stop.Register(() => { try { p.Kill(); } catch (InvalidOperationException) { } });
+                // With the recognizer it may be running, and the recording that one reads.
+                using var kill = stop.Register(() =>
+                {
+                    try
+                    {
+                        var id = p.Id;
+                        p.Kill(entireProcessTree: true);
+                        _ = Task.Run(() => PressRecorder.RemoveRecordings(id));
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
+                });
                 _ = p.StandardError.ReadToEndAsync();
                 while (await p.StandardOutput.ReadLineAsync() is { } line)
                 {
