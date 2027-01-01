@@ -686,6 +686,7 @@ t0=$(date +%s); slow=$(up 'friday-git 1.0' 'friday-git 1.1' SY_SLEEP=30 FRIDAY_U
 contains "a slow link is called slow, not offline" "$slow" "the connection is slow: the package lists didn't finish in 1 s"
 [ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
 contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
+contains "a list signed by an unknown key is refused, and says so" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: friday: key "0123456789ABCDEF" is unknown')" "isn't signed by a key this computer trusts"
 contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
 # Arguments: only none or --friday-only; a typo must not become a full upgrade.
 printf 'friday-git 1.0\n' >"$U/installed"; printf 'friday-git 1.1\n' >"$U/pending"; : >"$U/calls.log"; rm -f "$U/state/last.json"
@@ -4829,6 +4830,7 @@ contains "voice typing keeps the words to get back" "$(bash "$F" dictations)" "w
 printf '#!/bin/bash\ncat >"%s"\n' "$W/copied" >"$S/wl-copy"; chmod +x "$S/wl-copy"
 contains "a dictation goes back on the clipboard" "$(bash "$F" dictations copy 1)" "Dictation 1 is on the clipboard"
 [[ "$(cat "$W/copied")" == *"what time is it in Tokyo"* ]] && pass "and it's the words said" || fail "the copied dictation was: $(cat "$W/copied")"
+nd=$(mkdir -p "$W/nodict"; HOME="$W/nodict" XDG_STATE_HOME="" bash "$F" dictations 2>&1); [[ "$nd" == "No dictations kept yet."* ]] && pass "no dictations yet is said, with no script error" || fail "no dictations: $nd"
 contains "a missing dictation is said" "$(bash "$F" dictations copy 9 2>&1)" "There's no dictation 9"
 [ "$(stat -c %a "$FD/dictations.jsonl")" = 600 ] && pass "kept dictations are readable only by you" || fail "dictations.jsonl mode $(stat -c %a "$FD/dictations.jsonl")"
 printf '{"ts":1,"app":"","text":"older words"}\nnot json\n' >"$FD/dictations.jsonl.pre"
@@ -5358,7 +5360,7 @@ rm -f "$CS/pocketdesk"
 [[ "$(NS_ANSWER=run conf)" == run ]] && pass "confirm: works with no Pocketdesk at all" || fail "confirm: no Pocketdesk"
 # Asked by voice: after a chime, a spoken "run" or "cancel" answers it; a
 # thing that can't be undone can only be cancelled by voice.
-eval "$(sed -n '/^friday_yes_no() {/,/^}/p;/^friday_chime() {/,/^}/p;/^friday_irreversible() {/,/^}/p;/^friday_feature_on() {/p;/^friday_features_file() {/p;/^friday_voice_ready() {/p;/^friday_voice_model() {/p;/^friday_whisper() {/p' "$F")"
+eval "$(sed -n '/^friday_yes_no() {/,/^}/p;/^friday_chime() {/,/^}/p;/^friday_irreversible() {/,/^}/p;/^friday_feature_on() {/,/^}/p;/^friday_features_file() {/p;/^friday_voice_ready() {/p;/^friday_voice_model() {/p;/^friday_whisper() {/p' "$F")"
 [[ "$(friday_yes_no " Yes.")" == run && "$(friday_yes_no "Run it!")" == run && "$(friday_yes_no "Cancel.")" == cancel ]] && pass "spoken yes/run/cancel are answers" || fail "friday_yes_no"
 if friday_yes_no "yes and delete the rest" >/dev/null; then fail "a longer sentence counted as yes"; else pass "only a whole yes or no is an answer"; fi
 mkdir -p "$HOME/.local/share/friday/whisper"; head -c 100 /dev/zero >"$HOME/.local/share/friday/whisper/ggml-base.en.bin"

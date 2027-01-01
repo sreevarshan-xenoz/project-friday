@@ -874,6 +874,37 @@ pub fn rate_limit_rest(err: &str) -> Option<std::time::Duration> {
     }))
 }
 
+/// One model of a gateway is busy at its own host ("x:free is temporarily rate-limited
+/// upstream"): the gateway and its other models still answer, so it is not at fault.
+fn is_model_busy_upstream(err: &str) -> bool {
+    let e = err.to_lowercase();
+    has_http_status(&e, "429") && e.contains("rate-limited upstream")
+}
+
+/// The longest `Retry-After` an ask waits out itself, once, when nothing else answered.
+const SHORT_RETRY_SECS: u64 = 3;
+/// A little over what it asked for, so the retry is not a moment early.
+const SHORT_RETRY_MARGIN: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Of the candidates that failed, the one that asked for the shortest wait, when that is
+/// short enough to wait for: `(index, seconds)`.
+fn short_retry(
+    candidates: &[(ModelInfo, &dyn Provider)],
+    failures: &[CandidateFailure],
+) -> Option<(usize, u64)> {
+    failures
+        .iter()
+        .filter(|f| has_http_status(&f.error.to_lowercase(), "429"))
+        .filter_map(|f| {
+            let secs = parse_retry_after_secs(&f.error).filter(|s| *s <= SHORT_RETRY_SECS)?;
+            let index = candidates
+                .iter()
+                .position(|(m, p)| p.name() == f.provider && m.id == f.model)?;
+            Some((index, secs))
+        })
+        .min_by_key(|(_, secs)| *secs)
+}
+
 /// Total time budget per ask for the candidate chain (20 s by default).
 pub const DEFAULT_CHAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -3205,6 +3236,15 @@ impl InferenceFabric {
             .copied()
             .unwrap_or(1.0);
         self.log_health_change(provider, health, health, reason, "probing");
+    }
+
+    /// Whether `provider` is still left alone once `pause` has passed.
+    fn rests_beyond(&self, provider: &str, pause: std::time::Duration) -> bool {
+        let circuits = self.circuits.lock().unwrap();
+        circuits
+            .get(provider)
+            .and_then(CircuitBreaker::cooldown_ends_at)
+            .is_some_and(|end| end > self.now() + pause)
     }
 
     fn allow_provider_request(&self, provider: &str) -> bool {
@@ -6231,12 +6271,15 @@ impl InferenceFabric {
             err.strip_suffix(NOT_CONNECTED).unwrap_or(err).trim_end()
         );
         note_if_tools_only(provider_name, &model.id, err);
+        let only_the_model = fast_fail_chain_on() && is_model_busy_upstream(err);
 
         let (health_before, health_after) = {
             let mut guard = self.health_scores.lock().unwrap();
             let (before, after) = if let Some(score) = guard.get_mut(provider_name) {
                 let before = *score;
-                *score = (*score - 0.2).max(0.0);
+                if !only_the_model {
+                    *score = (*score - 0.2).max(0.0);
+                }
                 (before, *score)
             } else {
                 (0.0, 0.0)
@@ -6247,7 +6290,15 @@ impl InferenceFabric {
 
         let circuit_opened = {
             let mut cb_guard = self.circuits.lock().unwrap();
-            if let Some(cb) = cb_guard.get_mut(provider_name) {
+            if only_the_model {
+                // The gateway itself answered: a probe of it succeeded.
+                if let Some(cb) = cb_guard.get_mut(provider_name) {
+                    if cb.state == CircuitState::HalfOpen {
+                        cb.record_success();
+                    }
+                }
+                false
+            } else if let Some(cb) = cb_guard.get_mut(provider_name) {
                 let state_before = cb.state;
                 cb.record_error_with_locality(err, is_local);
                 state_before != cb.state && cb.state == CircuitState::Open
@@ -7210,10 +7261,32 @@ impl InferenceFabric {
         }
 
         let mut private_blocked = false;
-        for (index, (model, provider)) in candidates.into_iter().enumerate() {
-            if tried[index] {
+        let mut queue: std::collections::VecDeque<usize> =
+            (0..count).filter(|i| !tried[*i]).collect();
+        let mut waited = !fast_fail_chain_on();
+        loop {
+            let Some(index) = queue.pop_front() else {
+                // Nobody answered, but one said "again in a second": wait that long and ask it
+                // once more, inside the ask's own time budget.
+                let again = short_retry(&candidates, &decision.failures)
+                    .filter(|_| !waited && !private_blocked);
+                let Some((index, secs)) = again else { break };
+                waited = true;
+                let pause = std::time::Duration::from_secs(secs) + SHORT_RETRY_MARGIN;
+                let (model, provider) = &candidates[index];
+                // No wait for a request that would not be sent after it: the time is up,
+                // private mode came on, or the provider rests for longer.
+                if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() + pause >= dl)
+                    || (self.is_private() && !Self::is_candidate_local(model, provider.name()))
+                    || self.rests_beyond(provider.name(), pause)
+                {
+                    break;
+                }
+                tokio::time::sleep(pause).await;
+                queue.push_back(index);
                 continue;
-            }
+            };
+            let (model, provider) = (candidates[index].0.clone(), candidates[index].1);
             let probing = probes.iter().any(|n| n == provider.name());
             if fast_fail_chain_on() && !probing && !self.allow_provider_request(provider.name()) {
                 continue;
@@ -8950,6 +9023,131 @@ mod tests {
         async fn check_health(&self) -> bool {
             true
         }
+    }
+
+    /// A gateway whose model `busy` is rate-limited for its first `times` calls.
+    struct BusyModel {
+        error: &'static str,
+        times: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait]
+    impl Provider for BusyModel {
+        fn name(&self) -> &str {
+            "kilo"
+        }
+        async fn complete(&self, model: &str, _p: &str, _json: bool) -> Result<String, String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if model == "busy" && self.times.load(SeqCst) > 0 {
+                self.times.fetch_sub(1, SeqCst);
+                return Err(self.error.to_string());
+            }
+            Ok(format!("answer from {model}"))
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
+    fn busy_gateway(error: &'static str, times: u32, models: &[&str]) -> InferenceFabric {
+        let mut fabric = InferenceFabric::new();
+        fabric.default_mode = RoutingMode::Free;
+        fabric.register_provider(Box::new(BusyModel {
+            error,
+            times: times.into(),
+        }));
+        for (i, id) in models.iter().enumerate() {
+            fabric.register_model(ModelInfo {
+                id: id.to_string(),
+                family: id.to_string(),
+                provider: "kilo".to_string(),
+                latency_ms: 100 * (i as u64 + 1),
+                reliability: 1.0,
+                capabilities: vec![ModelCapability::Json],
+                max_context: 128000,
+                tier: None,
+            });
+        }
+        fabric
+    }
+
+    const BUSY_UPSTREAM: &str = "Provider kilo returned error status 429 Too Many Requests (Retry-After: 1s): busy:free is temporarily rate-limited upstream. Please retry shortly";
+
+    #[tokio::test]
+    async fn a_busy_model_does_not_shut_out_its_gateway() {
+        let _env = super::features_off_for_test(None);
+        let fabric = busy_gateway(BUSY_UPSTREAM, 9, &["busy", "other"]);
+        let began = Instant::now();
+        assert_eq!(fabric.complete("hi").await.unwrap(), "answer from other");
+        assert!(
+            began.elapsed().as_millis() < 900,
+            "no wait when another model answers"
+        );
+        let circuits = fabric.circuits.lock().unwrap();
+        assert_eq!(circuits.get("kilo").unwrap().state, CircuitState::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_one_second_limit_is_waited_out_once() {
+        let _env = super::features_off_for_test(None);
+        let plain = "Provider kilo returned error status 429 Too Many Requests (Retry-After: 1s): slow down";
+        for error in [BUSY_UPSTREAM, plain] {
+            let fabric = busy_gateway(error, 1, &["busy"]);
+            assert_eq!(fabric.complete("hi").await.unwrap(), "answer from busy");
+            // Still busy after the wait: it gives up, after one retry.
+            let fabric = busy_gateway(error, 9, &["busy"]);
+            let err = fabric.complete("hi").await.unwrap_err();
+            assert!(err.contains("2 tried"), "{err}");
+        }
+        // A longer wait is not waited for.
+        let long = "Provider kilo returned error status 429 Too Many Requests (Retry-After: 30s): slow down";
+        let fabric = busy_gateway(long, 1, &["busy"]);
+        let began = Instant::now();
+        assert!(fabric.complete("hi").await.is_err());
+        assert!(began.elapsed().as_millis() < 900);
+        // Nor is a provider that rests for longer than the model asked for.
+        let fabric = busy_gateway(BUSY_UPSTREAM, 1, &["busy"]);
+        fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .record_error(long);
+        assert!(fabric.rests_beyond("kilo", std::time::Duration::from_secs(2)));
+        assert!(!fabric.rests_beyond("kilo", std::time::Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn a_busy_model_closes_a_half_open_gateway() {
+        let _env = super::features_off_for_test(None);
+        let fabric = busy_gateway(BUSY_UPSTREAM, 1, &["busy"]);
+        fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .state = CircuitState::HalfOpen;
+        let model = fabric
+            .models
+            .iter()
+            .find(|m| m.id == "busy")
+            .unwrap()
+            .clone();
+        let mut decision = fabric.start_decision(None, Vec::new(), None);
+        fabric.record_candidate_failure(
+            "r",
+            &model,
+            "kilo",
+            "hi",
+            Instant::now(),
+            None,
+            BUSY_UPSTREAM,
+            &mut decision,
+        );
+        let circuits = fabric.circuits.lock().unwrap();
+        assert_eq!(circuits.get("kilo").unwrap().state, CircuitState::Closed);
     }
 
     #[tokio::test]

@@ -8001,7 +8001,7 @@ friday_dictation_keep() { # <text> [the window where it started, as JSON]
 # The kept dictations, newest first, one JSON array (a damaged line skipped,
 # so the numbers shown are the numbers copy takes).
 friday_dictations_newest() {
-  tac "$(friday_dictations_file)" 2>/dev/null | jq -Rs '[split("\n")[] | fromjson? | select(type == "object" and (.text | type) == "string")]' 2>/dev/null || echo '[]'
+  { tac "$(friday_dictations_file)" 2>/dev/null || true; } | jq -Rs '[split("\n")[] | fromjson? | select(type == "object" and (.text | type) == "string")]' 2>/dev/null || echo '[]'
 }
 friday_dictations() { # [list | copy [n] | clear]
   local f n text all
@@ -9915,7 +9915,12 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 # acting without telling is not quiet, it is silent.
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions now-playing pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
-friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
+# Read in bash, no process started: every command asks this, the switch list asks it once for each switch.
+friday_feature_on() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off" line=""
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do [ "$line" != "$1" ] || return 1; done <"$f"
+}
 # What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, pet-gaze, web-fetch-gateway, private-blocks-installs, pause-on-touch, agent-control, panic-pauses-music, suzuha-look also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
