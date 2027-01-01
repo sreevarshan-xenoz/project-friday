@@ -137,7 +137,7 @@ PanelWindow {
           id: frame
           width: grid.cardW
           height: grid.cardH
-          radius: 14
+          radius: Theme.eclipseStyle ? 2 : 14
           clip: !card.dragging
           color: Theme.surface
           border.width: card.chosen || drop.containsDrag ? 2 : 1
@@ -194,7 +194,7 @@ PanelWindow {
   
                 Rectangle {
                   anchors.fill: parent
-                  radius: 6
+                  radius: Theme.eclipseStyle ? 1 : 6
                   color: Theme.raised
                   border.width: winHover.hovered ? 2 : 1
                   border.color: winHover.hovered ? Theme.accent : Theme.glassEdge
