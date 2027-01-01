@@ -17,6 +17,7 @@ as more than nothing) is done again, up to three times; a hold taken for a tap a
 """
 
 import argparse
+import itertools
 import os
 import re
 import subprocess
@@ -34,6 +35,9 @@ EXIT_NOTHING_HEARD = 1
 SLOW = 0.09  # a recorder that opened later than this after the press missed the first word's start
 
 
+COUNT = itertools.count()
+
+
 class Press:
     """One press at t=0: everything is timed from it, and the fake microphone began then."""
 
@@ -41,7 +45,9 @@ class Press:
         self, ctl: str, wav: str, scratch: str, notes: str, extra_env: dict[str, str] | None = None
     ) -> None:
         self.ctl, self.wav, self.scratch = ctl, wav, scratch
-        self.note = os.path.join(notes, f"opened-{time.time_ns()}")
+        # Numbered, not named by the clock: two presses inside one tick of Windows' clock shared a
+        # note, and the second one's microphone read as the first one's.
+        self.note = os.path.join(notes, f"opened-{next(COUNT)}")
         # A microphone known to be built in unless a scenario says otherwise (the runner has no
         # real one to ask: not known would wait for the hold, like a Bluetooth one).
         self.extra_env = {"FRIDAY_TEST_MIC_BUS": "wired", **(extra_env or {})}
@@ -270,7 +276,8 @@ def main() -> int:
     q.kill()
     check(
         started and never and p.opened_at() is None,
-        "killed before `open`, started and waiting: the microphone was never opened",
+        "killed before `open`, started and waiting: the microphone was never opened"
+        f" (the other one opened: {started}, this one at {p.opened_at()})",
     )
 
     # 5. Twenty taps, ended both ways at different moments: no process, no file, no transcript.
