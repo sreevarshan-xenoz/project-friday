@@ -7,6 +7,8 @@ namespace FridayTray.Core;
 public static class Rewrite
 {
     public const string Prefix = "Rewrite: ";
+    /// <summary>The rewrite replaces the whole selection, so a longer one is refused, never rewritten in part.</summary>
+    public const int MaxChars = 4000;
 
     public static readonly IReadOnlyList<string> Actions =
     [

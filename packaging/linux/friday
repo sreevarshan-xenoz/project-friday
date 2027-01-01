@@ -7446,7 +7446,10 @@ friday_paste_as() {
     notify-send -a FRIDAY -- "FRIDAY" "The clipboard looks like a password or token, so I won't send it." 2>/dev/null || true
     return 0
   fi
-  clip="${clip:0:4000}"
+  if [ "${#clip}" -gt 4000 ]; then
+    # "As it is" pastes all of it; only a model's version has a limit.
+    [ -n "$first" ] || { notify-send -a FRIDAY -- "FRIDAY" "The copied text is too long to change in one go (up to 4,000 characters). Ctrl+V pastes it as it is." 2>/dev/null || true; return 0; }
+  fi
   addr=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null || true)
   pick=$(printf '%s\n' ${first:+"$first"} "As a bullet list" "As JSON" "As a Markdown table" "Cleaned up (spacing, line breaks, typos)" \
       "Shorter" "More formal" "Translated to English" \
@@ -7454,6 +7457,10 @@ friday_paste_as() {
       --placeholder="\"$(tr '\n\t' '  ' <<<"$clip" | cut -c1-40)…\" · pick or type how") || return 0
   [ -n "${pick// /}" ] || return 0
   if [ -n "$first" ] && [ "$pick" = "$first" ]; then friday_replace_selection "$1" "$addr" terminals; return 0; fi
+  if [ "${#clip}" -gt 4000 ]; then
+    notify-send -a FRIDAY -- "FRIDAY" "That text is too long to change in one go (up to 4,000 characters). Nothing was pasted." 2>/dev/null || true
+    return 0
+  fi
   how="$pick"
   case "$pick" in
     "As JSON") how="as JSON (only the JSON)" ;;
@@ -11795,7 +11802,6 @@ case "${1:-}" in
         notify "FRIDAY" "Select or copy some text first, then press Super+Alt+Y."
         exit 0
       fi
-      context="${context:0:4000}"
       app_context=$(friday_app_context)
       sel_window=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null || true)
     fi
@@ -12010,7 +12016,7 @@ case "${1:-}" in
         exit 0
       fi
       [ -n "${context//[[:space:]]/}" ] || { notify "FRIDAY" "The clipboard is empty."; exit 0; }
-      context="${context:0:4000}" use_selection=true source_label="Clipboard"
+      use_selection=true source_label="Clipboard"
     elif [ -n "$mention_file" ]; then
       mention_file="${mention_file/#\~/$HOME}"
       given_dir=$(dirname -- "$(realpath -s -m -- "$mention_file")")
@@ -12152,8 +12158,18 @@ case "${1:-}" in
       request=$(printf '%s\n\n[follow-up]\nThis follows up on my previous question and your answer:\n"""\n%s\n"""' "$goal" "$context")
     elif [[ "$goal" == "Rewrite: "* ]] && $use_selection && [ "$source_label" = Selected ]; then
       rewrite="${goal#Rewrite: }"
+      # The rewrite replaces the whole selection, so part of it is never enough.
+      if [ "${#context}" -gt 4000 ]; then
+        notify "FRIDAY" "That's too long to rewrite in one go (up to 4,000 characters). Nothing was changed: select a smaller part."
+        exit 0
+      fi
       request=$(printf 'Rewrite the text below: %s. Keep its language unless told to translate. Reply with only the rewritten text: no quotes, no notes, no introduction.\n\n[text to rewrite]\n"""\n%s\n"""' "$rewrite" "$context")
     elif [ -n "$context" ]; then
+      # Longer than fits: the model and you are both told.
+      if $use_selection && [ "${#context}" -gt 12000 ]; then
+        context="${context:0:12000}"$'\n''[… the rest was cut]'
+        notify "FRIDAY" "That text is long: only its first 12,000 characters go with the question."
+      fi
       request=$(printf '%s\n\nUse this text as context:\n"""\n%s\n"""' "$goal" "$context")
       [ -z "${app_context:-}" ] || request="$request"$'\n'"$app_context"
     elif ! $use_screen && ! friday_private_mode && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \

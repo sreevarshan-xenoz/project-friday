@@ -2555,6 +2555,21 @@ if grep -q "send_key_state" "$LOG"; then fail "pasted into a window the person m
 contains "it says the rewrite is on the clipboard" "$(cat "$LOG")" "on your clipboard"
 if [ -e "$W/answered" ]; then pass "the model had answered before the person moved"; else fail "the stubbed model never answered, so the move was never tested"; fi
 rm -f "$W/looks" "$W/answered"
+# Longer than a rewrite can take: the whole selection would be replaced by part
+# of it, so nothing is sent and nothing is pasted.
+long=$(printf 'word %.0s' {1..900})
+: >"$LOG"; PRIMARY="$long" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.3
+if grep -qE "send_key_state|text to rewrite" "$LOG"; then fail "part of a long selection was rewritten over all of it"; else pass "a selection too long to rewrite is left as it is"; fi
+contains "and it says so" "$(cat "$LOG")" "too long to rewrite"
+# A question about it takes far more, and a cut is never silent.
+: >"$LOG"; PRIMARY="$long the-end" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "a question takes all of a long selection" "$(cat "$LOG")" "the-end"
+: >"$LOG"; PRIMARY="$long$long$long the-end" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "a cut selection is told to you" "$(cat "$LOG")" "only its first 12,000 characters"
+contains "and to the model" "$(cat "$LOG")" "[… the rest was cut]"
+if grep -q "the-end" "$LOG"; then fail "the cut text still went along"; else pass "and the rest is really left out"; fi
+: >"$LOG"; PRIMARY="$long$long$long" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.3
+if grep -qE "send_key_state|text to rewrite|only its first" "$LOG"; then fail "a very long selection was rewritten, or called cut"; else pass "a very long rewrite is refused once, with one notice"; fi
 # Undo after a rewrite: Ctrl+Z in that window; another window in front: the
 # original goes on the clipboard.
 : >"$LOG"; PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
@@ -2591,6 +2606,11 @@ contains "and pastes the result" "$(cat "$LOG")" 'send_key_state({ mods = "CTRL"
 contains "in a terminal it pastes with Shift+Insert" "$(cat "$LOG")" 'mods = "SHIFT", key = "Insert"'
 : >"$LOG"; CLIP="hunter2Secret99xyz" PICK="Shorter" bash "$F" paste-as; sleep 0.3
 if grep -q "^friday-ctl" "$LOG"; then fail "paste-as sent a password-shaped clipboard"; else pass "paste-as never sends a password-shaped clipboard"; fi
+: >"$LOG"; CLIP="$long" PICK="Shorter" bash "$F" paste-as; sleep 0.3
+if grep -qE "send_key_state|^friday-ctl" "$LOG"; then fail "paste-as pasted part of a long text"; else pass "paste-as: a text too long to change is not pasted in part"; fi
+contains "and it says so" "$(cat "$LOG")" "too long to change"
+: >"$LOG"; PICK="Shorter" bash "$F" paste-as "$long"; sleep 0.3
+if grep -qE "send_key_state|^friday-ctl" "$LOG"; then fail "a long clip was changed in part"; else pass "nor is a long clip"; fi
 : >"$LOG"; CLIP="" PICK="Shorter" bash "$F" paste-as; sleep 0.3
 contains "an empty clipboard says what to do" "$(cat "$LOG")" "Copy some text first"
 
