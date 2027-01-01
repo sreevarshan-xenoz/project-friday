@@ -2007,6 +2007,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool _stoppedByPanic;
+    private bool _panicSeen;
 
     /// <summary>
     /// While the panic marker is there the daemon stays stopped (it runs the agents and
@@ -2018,6 +2019,12 @@ internal sealed class TrayContext : ApplicationContext
         // A microphone that is open from a press ends with panic.
         if (panicOn)
             _open.Cancel();
+        // So does "hey Friday"; it listens again, if it was on, once panic is off.
+        if (panicOn != _panicSeen)
+        {
+            _panicSeen = panicOn;
+            WakeChanged();
+        }
         switch (PanicSwitch.Decide(panicOn, _daemon.Running, _stoppedByPanic))
         {
             case PanicSwitch.Step.StopDaemon:
@@ -2275,7 +2282,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         _wake?.Cancel();
         _wake = null;
-        if (Listening.WakeOn(_install.Paths))
+        if (Listening.WakeListens(_install.Paths))
         {
             _wake = new CancellationTokenSource();
             _ = WakeLoopAsync(_wake.Token);
