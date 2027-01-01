@@ -248,7 +248,7 @@ PanelWindow {
   Binding {
     target: Shell
     property: "petShown"
-    value: pet.egg || pet.hatchHold || pet.priv || pet.custom || Etiquette.hidden ? "" : pet.species
+    value: pet.egg || pet.hatchHold || pet.priv || pet.custom || Etiquette.hidden || pet.fullscreen ? "" : pet.species
     restoreMode: Binding.RestoreBindingOrValue
   }
 

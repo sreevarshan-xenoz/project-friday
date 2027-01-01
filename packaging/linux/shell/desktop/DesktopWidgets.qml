@@ -101,6 +101,7 @@ PanelWindow {
     DeskCard {
       id: fridayCard
       visible: !Theme.eclipseStyle
+      onVisibleChanged: if (!visible) ask.focus = false
       key: "friday"
       homeX: 1.0; homeY: 0.08
       width: 340
