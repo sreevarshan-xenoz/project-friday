@@ -403,6 +403,10 @@ shell_window_look() {
       echo "    shadow = { enabled = false },"
       echo "  },"
       echo "})"
+      # And nothing shows through: without blur, what is behind sits in the text
+      # (a terminal's own transparency too).
+      echo "hl.window_rule({ match = { tag = \"default-opacity\" }, opacity = \"1 1\" })"
+      echo "hl.window_rule({ match = { class = \"^(foot|kitty|Alacritty|com.mitchellh.ghostty|org.wezfurlong.wezterm)$\" }, force_rgbx = true })"
     else
       echo "    blur = { enabled = true, size = 10, passes = 3, vibrancy = 0.2, noise = 0.02 },"
       echo "  },"

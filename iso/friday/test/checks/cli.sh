@@ -6290,6 +6290,7 @@ cp "$HOME/.config/friday/shell.json" "$HOME/sj-keep"
 contains "friday shell preset eclipse" "$("${dk_env[@]}" bash "$F" shell preset eclipse)" "eclipse style with eclipse colours"
 contains "its windows have a thin core-red border" "$(cat "$HOME/.config/friday/hypr-look.lua")" "rgba(d42d51ee)"
 if grep -q 'blur = { enabled = false }' "$HOME/.config/friday/hypr-look.lua" && ! grep -q 'layer_rule' "$HOME/.config/friday/hypr-look.lua"; then pass "and no blur anywhere"; else fail "the eclipse look still blurs"; fi
+contains "and no window shows what is behind it" "$(cat "$HOME/.config/friday/hypr-look.lua")" 'opacity = "1 1"'
 "${dk_env[@]}" bash "$F" lock
 if grep -q '^shape {' "$lock" && ! grep -q 'path = ' "$lock" && [[ "$(grep -c '^input-field {' "$lock")" == 1 ]]; then pass "the eclipse lock screen is a ring with one password field and no wallpaper"; else fail "the eclipse lock screen: $(head -c 600 "$lock")"; fi
 if [[ "$(grep -c '{$' "$lock")" == "$(grep -c '^}$' "$lock")" ]] && ! grep -qE 'rgb\(\)|= $' <(grep -v 'monitor =' "$lock"); then pass "every block is closed and every colour set"; else fail "the eclipse lock config is broken"; fi
