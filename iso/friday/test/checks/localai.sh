@@ -286,4 +286,66 @@ contains "starts Ollama's service" "$(cat "$LOG")" "sudo systemctl enable --now 
 contains "the choice is saved" "$(cat "$CONF")" "budget_mb=8192"
 refuse "an unknown preset is refused" env FRIDAY_HW_ROOT="$hw_nv" bash "$F" setup-ai local --engine ollama --preset gpu
 
+echo "graphics cards and their drivers"
+# cards <name> [vendor:device:driver ...]: a fake PCI tree (driver "none" = nothing runs it).
+cards() {
+  local r="$W/gpu/$1" n=0 c dev; shift
+  mkdir -p "$r/sys/bus/pci/devices/0000:00:1f.0" "$r/sys/bus/pci/drivers"
+  echo 0x040300 >"$r/sys/bus/pci/devices/0000:00:1f.0/class"  # an NVIDIA card's sound part is no display
+  echo 0x10de >"$r/sys/bus/pci/devices/0000:00:1f.0/vendor"; echo 0x228e >"$r/sys/bus/pci/devices/0000:00:1f.0/device"
+  for c in "$@"; do
+    n=$((n + 1)); dev="$r/sys/bus/pci/devices/0000:0$n:00.0"; mkdir -p "$dev"
+    echo 0x030000 >"$dev/class"; echo "${c%%:*}" >"$dev/vendor"; c=${c#*:}; echo "${c%%:*}" >"$dev/device"
+    if [[ ${c#*:} != none ]]; then mkdir -p "$r/sys/bus/pci/drivers/${c#*:}"; ln -s "../../drivers/${c#*:}" "$dev/driver"; fi
+  done
+  echo "$r"
+}
+# pacman: the `linux` kernel is installed, and no NVIDIA driver but the one FAKE_NV says.
+cat >"$S/pacman" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "-Qq linux") [ "${FAKE_KERNEL:-linux}" = linux ] ;;
+  "-Qq linux-lts") [ "${FAKE_KERNEL:-linux}" = linux-lts ] ;;
+  "-T NVIDIA-MODULE") [ -n "${FAKE_NV:-}" ] ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$S/pacman"
+gpu() { FRIDAY_HW_ROOT="$1" bash "$F" gpu "$2"; }
+same() { [[ "$2" == "$3" ]] && pass "$1" || fail "$1: got '$2', want '$3'"; }
+# The laptop of the first hardware report: Radeon graphics and an RTX 3060.
+hybrid=$(cards hybrid 0x1002:0x1638:amdgpu 0x10de:0x2520:none)
+same "Radeon and RTX 3060: both drivers, and prime-run" "$(gpu "$hybrid" packages)" "vulkan-radeon nvidia-open nvidia-utils nvidia-prime"
+same "the same with only the LTS kernel" "$(FAKE_KERNEL=linux-lts gpu "$hybrid" packages)" "vulkan-radeon nvidia-open-lts nvidia-utils nvidia-prime"
+same "a desktop RTX card alone" "$(gpu "$(cards rtx 0x10de:0x2684:nouveau)" packages)" "nvidia-open nvidia-utils"
+same "a GTX 16 card has the open module" "$(gpu "$(cards gtx16 0x10de:0x2182:nouveau)" packages)" "nvidia-open nvidia-utils"
+old=$(cards old 0x8086:0x3e9b:i915 0x10de:0x1c8d:nouveau)
+same "a GTX 10 card stays on nouveau" "$(gpu "$old" packages)" "vulkan-intel vulkan-nouveau"
+same "an older NVIDIA driver already there is left alone" "$(FAKE_NV=1 gpu "$old" packages)" "vulkan-intel"
+same "Intel alone" "$(gpu "$(cards intel 0x8086:0x46a6:i915)" packages)" "vulkan-intel"
+same "a virtual machine" "$(gpu "$(cards vm 0x1af4:0x1050:virtio-pci)" packages)" "vulkan-swrast"
+same "no card at all" "$(gpu "$(cards nocard)" packages)" "vulkan-swrast"
+if out=$(gpu "$hybrid" status); then fail "a card with no driver counted as fine"; else pass "a card with no driver is a problem"; fi
+contains "it says which card" "$out" "NVIDIA card: no driver is running it"
+contains "and the way out" "$out" "friday gpu repair"
+nvok=$(cards nvok 0x1002:0x1638:amdgpu 0x10de:0x2520:nvidia)
+printf '#!/bin/sh\nexit 9\n' >"$S/nvidia-smi"
+if out=$(gpu "$nvok" status); then fail "a driver that doesn't answer counted as fine"; else contains "a loaded driver that doesn't answer is a problem" "$out" "does not answer"; fi
+printf '#!/bin/sh\necho 6144\n' >"$S/nvidia-smi"
+if out=$(gpu "$nvok" status); then contains "both cards running" "$out" "NVIDIA card: running on nvidia"; else fail "working cards counted as a problem: $out"; fi
+nosmi
+inst="$REPO_ROOT/iso/friday/airootfs/root/installer"
+g=$(grep -n 'pacstrap_with_retry /mnt "${gpu_pkgs\[@\]}"' "$inst" | cut -d: -f1); a=$(grep -n 'pacstrap_with_retry /mnt "${browser_pkgs\[@\]}"' "$inst" | cut -d: -f1)
+[[ -n "$g" && -n "$a" && $g -lt $a ]] && pass "the installer puts the graphics drivers in before any app" || fail "the graphics drivers are not installed before the apps"
+
+echo "what the desktop tells apps about NVIDIA"
+if command -v lua >/dev/null 2>&1; then
+  envs() { FRIDAY_PCI_DEVICES_PATH="$1/sys/bus/pci/devices" lua -e 'hl = { env = function(k, v) print(k .. "=" .. v) end, config = function() end }' "$REPO_ROOT/packaging/linux/hyprland/envs.lua"; }
+  for m in "$hybrid" "$nvok" "$W/gpu/rtx"; do
+    [[ "$(envs "$m")" != *GLX_VENDOR* ]] && pass "$(basename "$m"): NVIDIA's OpenGL is not forced" || fail "$(basename "$m"): NVIDIA's OpenGL is forced on every app"
+  done
+  contains "NVIDIA's driver on the only card: apps use it" "$(envs "$(cards nvonly 0x10de:0x2684:nvidia)")" "__GLX_VENDOR_LIBRARY_NAME=nvidia"
+else skip "what the desktop tells apps (needs lua)"; fi
+rm -f "$S/pacman"
+
 finish

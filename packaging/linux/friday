@@ -187,6 +187,7 @@ Autonomous Agent & Cognitive Loop:
   friday disconnect <name>         Stop using a connected account
   friday private [status|on [model]|off]
                                    Local model only; nothing leaves the machine
+  friday gpu [status|repair]       Which driver runs each graphics card; repair installs the right one (asks first)
   friday local-ai [summary|presets|install|status|order|bench|off]
   friday local-ai engines [--json]  Ollama and llama.cpp on this computer, with the models they already have
   friday local-ai use <ollama|llamacpp> <model>  Answer with a model you already have (nothing downloaded)
@@ -2017,6 +2018,10 @@ friday_check() {
   else prob "notifications: notify-send is missing" "sudo pacman -S libnotify"; fi
   if command -v grim >/dev/null 2>&1 && command -v slurp >/dev/null 2>&1; then okl "screen capture: grim and slurp are installed"
   else prob "screen capture: grim or slurp is missing" "sudo pacman -S grim slurp"; fi
+  local verdict line
+  while IFS=$'\t' read -r verdict line; do
+    if [ "$verdict" = ok ]; then okl "$line"; else prob "$line" "friday gpu repair, then restart"; fi
+  done < <(friday_gpu_report)
   return "$bad"
 }
 
@@ -9070,6 +9075,90 @@ friday_llama_kv_args() {
   return 0
 }
 
+# The graphics cards, one line each: <vendor> <device id> <kernel driver or none>.
+# Read from sysfs (never lspci, which wakes a sleeping card), so a card with no
+# driver counts too. FRIDAY_HW_ROOT points it at a fake tree, for the tests.
+friday_gpu_scan() {
+  local root="${FRIDAY_HW_ROOT:-}" dev driver
+  for dev in "$root"/sys/bus/pci/devices/*; do
+    [[ -r "$dev/class" && $(<"$dev/class") == 0x03* ]] || continue
+    driver=none
+    [[ -e "$dev/driver" ]] && driver=$(basename "$(readlink -f "$dev/driver")")
+    echo "$(<"$dev/vendor") $(cat "$dev/device" 2>/dev/null || echo 0x0000) $driver"
+  done
+}
+
+# `friday gpu packages`: the Arch packages that drive these cards. Always one
+# Vulkan driver per card: with none installed, pacman answers an app that needs
+# one (Zed) with nvidia-utils, which blocks nouveau and brings no driver itself.
+# NVIDIA's open module runs cards from Turing (0x1e00: GTX 16, RTX 20) on; older
+# ones stay on nouveau.
+friday_gpu_packages() {
+  local vendor device driver pkgs="" module=nvidia-open cards=0 nvidia=no own=no
+  # The module built for the installed kernel; any other kernel builds its own.
+  if ! pacman -Qq linux >/dev/null 2>&1; then
+    if pacman -Qq linux-lts >/dev/null 2>&1; then module=nvidia-open-lts
+    else module="nvidia-open-dkms $(pacman -Qqo /usr/lib/modules/*/vmlinuz 2>/dev/null | sed 's/$/-headers/' | tr '\n' ' ')"; fi
+  fi
+  while read -r vendor device driver; do
+    cards=$((cards + 1))
+    case "$vendor" in
+      0x10de) if (( device >= 0x1e00 )); then pkgs+=" $module nvidia-utils"; nvidia=yes
+        # An older NVIDIA driver the person put in themselves stays as it is.
+        elif pacman -T NVIDIA-MODULE >/dev/null 2>&1; then own=yes
+        else pkgs+=" vulkan-nouveau"; fi ;;
+      0x1002) pkgs+=" vulkan-radeon" ;;
+      0x8086) pkgs+=" vulkan-intel" ;;
+    esac
+  done < <(friday_gpu_scan)
+  # Beside another card: prime-run starts one app on the NVIDIA card.
+  [[ $nvidia == yes ]] && (( cards > 1 )) && pkgs+=" nvidia-prime"
+  [[ -n "$pkgs" || $own == yes ]] || pkgs=vulkan-swrast
+  xargs -n1 <<<"$pkgs" | awk '!seen[$0]++' | xargs
+}
+
+# One line per card: `ok|bad<TAB>text`. An NVIDIA card with no driver is the
+# one that breaks things: no outputs wired to it, no video memory, no CUDA.
+friday_gpu_report() {
+  local vendor device driver name
+  while read -r vendor device driver; do
+    case "$vendor" in
+      0x10de) name="NVIDIA card" ;; 0x1002) name="AMD graphics" ;; 0x8086) name="Intel graphics" ;;
+      *) name="graphics ($vendor)" ;;
+    esac
+    if [[ $driver == none ]]; then
+      # A virtual machine's display can work without one.
+      [[ $vendor == 0x10de || $vendor == 0x1002 || $vendor == 0x8086 ]] || continue
+      printf 'bad\t%s: no driver is running it, so screens plugged into it stay dark and local AI cannot use it\n' "$name"
+    elif [[ $driver == nvidia ]] && ! timeout 10 nvidia-smi >/dev/null 2>&1; then
+      printf 'bad\t%s: the nvidia driver is loaded but does not answer\n' "$name"
+    else printf 'ok\t%s: running on %s\n' "$name" "$driver"; fi
+  done < <(friday_gpu_scan)
+}
+
+friday_gpu() { # [status|repair|packages]
+  local pkgs verdict line bad=0
+  case "${1:-status}" in
+    packages) friday_gpu_packages ;;
+    status)
+      while IFS=$'\t' read -r verdict line; do
+        echo "$line"
+        [[ $verdict == ok ]] || bad=1
+      done < <(friday_gpu_report)
+      (( bad == 0 )) || echo "To install its driver: friday gpu repair (if it is already installed, restart first)"
+      return "$bad" ;;
+    repair)
+      pkgs=$(friday_gpu_packages)
+      [[ -n "$pkgs" ]] || { echo "You installed an NVIDIA driver yourself; FRIDAY leaves it alone. If the card has no driver running, restart."; return 0; }
+      echo "This updates the whole system and installs: $pkgs"
+      echo "(a driver has to match the kernel, so both move together; pacman asks before it changes anything)"
+      # shellcheck disable=SC2086 # a list of package names
+      sudo pacman -Syu --needed $pkgs || return 1
+      echo "Done. Restart the computer, then check with: friday gpu" ;;
+    *) echo "Usage: friday gpu [status|repair|packages]" >&2; return 2 ;;
+  esac
+}
+
 friday_local_ai_detect() {
   local root="${FRIDAY_HW_ROOT:-}" ram_mb=0 gpu=none discrete=no vram=unknown threads=0 avx2=no disk
   ram_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "$root/proc/meminfo" 2>/dev/null)
@@ -11248,7 +11337,7 @@ friday_local_ai_summary() {
   [[ $vram != unknown && $gpu != intel ]] && line="$line $(friday_gb "$vram")"
   echo "$line, $threads threads"
   if [[ $gpu == nvidia && $vram == unknown ]]; then
-    echo "Its video memory can be read once the NVIDIA driver is installed; then friday setup-ai local offers a GPU preset."
+    echo "Its video memory can be read once the NVIDIA driver is installed (friday gpu repair); then friday setup-ai local offers a GPU preset."
   fi
   if [[ $gpu == none && $avx2 == no ]]; then
     echo "This computer is old for local AI: answers will be very slow."
@@ -12948,6 +13037,10 @@ $offer"
   private)
     shift
     friday_private "$@"
+    ;;
+  gpu)
+    shift
+    friday_gpu "$@"
     ;;
   local-ai)
     shift
