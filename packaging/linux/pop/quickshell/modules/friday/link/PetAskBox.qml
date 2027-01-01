@@ -56,6 +56,10 @@ Item {
   property real gap: 12
   readonly property bool open: box.askOpen && !box.blocked
   readonly property Item card: askCard
+  // Only Hyprland hands the box the keys at once (the focus grab); elsewhere a
+  // click opens it with the switch on.
+  readonly property bool hypr: !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
+  readonly property bool clickOpens: box.switchOn || box.hypr
   // True only between `friday hold start` and `friday hold end`.
   property bool talking: false
   property bool endPending: false
@@ -204,7 +208,7 @@ Item {
   // also what gives the pet the keys (Esc) while it listens.
   HyprlandFocusGrab {
     windows: box.hostWindow ? [box.hostWindow] : []
-    active: (box.open || box.talking) && box.hostWindow !== null && !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
+    active: (box.open || box.talking) && box.hostWindow !== null && box.hypr
     onCleared: { box.askOpen = false; box.stopTalk(); }
   }
 }

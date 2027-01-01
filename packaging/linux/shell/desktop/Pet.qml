@@ -105,7 +105,8 @@ import qs.link
 // and `friday hold` itself stops a recording after 30 s. Without voice set up
 // the hold only says so. With pet-ring also on, the long press talks and the
 // ring has a Poke line. Private mode, panic, a hidden pet and a held approval
-// show no box and never listen. With the switch off nothing changes.
+// show no box and never listen. With the switch off a click still opens the
+// box (on Hyprland; elsewhere the usual ask box) and nothing listens.
 //
 // A lean toward the pointer (switch: pet-gaze, opt-in). The pets are flat pictures
 // with no separate head, so the "head turn" is the whole picture leaning up to 7
@@ -1659,7 +1660,7 @@ PanelWindow {
   }
   function toggleAsk(px) {
     if (pet.askOpen) { pet.askOpen = false; return; }
-    pet.ringOpen = false; pet.whyOpen = false; pet.denOpen = false;
+    pet.ringOpen = false; pet.whyOpen = false; pet.denOpen = false; pet.unstage();
     pet.askGap = Math.max(12, 200 - px);
     askField.text = "";
     pet.askOpen = true;
@@ -1692,7 +1693,7 @@ PanelWindow {
     command: ["friday", "voice", "status"]
     stdout: StdioCollector {
       onStreamFinished: {
-        if (pet.bubbleBlocked) return;
+        if (pet.bubbleBlocked || !pet.bubbleOn) return;
         if (!/^Voice: on/.test(text)) { pet.line = "Voice is off: friday voice setup"; bubbleHide.restart(); return; }
         if (!tap.pressed || tap.pressSeq !== pet.talkSeq || tap.moved) return;
         pet.talking = true;

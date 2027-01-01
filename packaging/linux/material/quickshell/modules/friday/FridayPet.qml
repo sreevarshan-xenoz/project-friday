@@ -65,7 +65,7 @@ import qs.modules.friday.link
 // the pet for an hour, Private on or off, Panic, Poke), each run only by a click on its line (opening it runs nothing).
 // A new ask or a good answer clears the mark; a cancel is not a failure. Private mode (its own menu stays), panic, a pet
 // that steps aside and a held approval show neither; with the switch off a right click pokes as before. One card at a time.
-// An anchored ask and hold-to-talk (switch: pet-bubble, opt-in), as in FRIDAY Shell's pet. A plain left click opens the link's
+// An anchored ask (any left click on Hyprland) and hold-to-talk (switch: pet-bubble, opt-in), as in FRIDAY Shell's pet. A plain left click opens the link's
 // PetAskBox, a small box beside the pet with one text field: Enter runs `friday ask "<text>"` (one argument), Esc or a click
 // away closes it and sends nothing. Pressing and holding the pet for about 0.4 s (the pet's one press timer, which exists
 // only while the pointer is down) listens through `friday hold start`; letting go sends the words through `friday hold end`.
@@ -73,7 +73,7 @@ import qs.modules.friday.link
 // switch going off, the pet going away) also runs `friday hold end`, and `friday hold` stops a recording after 30 s. Without
 // voice set up the hold only says so. With the switch on the ring has a Poke line and the long press talks; with it off, with
 // pet-ring on, a press of about 0.6 s pokes (as in Shell) and the ring has no Poke line. Nothing shows or listens in private
-// mode, after panic, while the pet steps aside or while an approval is held; with the switch off nothing changes.
+// mode, after panic, while the pet steps aside or while an approval is held.
 // Living (switch: pet-living, opt-in), as in FRIDAY Shell's pet. With it on (and pet-life) the default pet, Cookie, has two stages,
 // baby and teen, read from the daemon's life answer (`friday-ctl pet`: no poll); it sleeps at night, when you are away or tired, wakes
 // with a stretch, plays, dances and walks a short way along the bottom now and then, and wears a scarf at a high bond, all with FRIDAY
@@ -967,7 +967,7 @@ Item {
       // A right click opens the ring with pet-ring on, else pokes as before.
       if (m.button === Qt.RightButton) { if (ringCard.switchOn) ringCard.toggle(); else pet.life(["touch", "poke"]); }
       // A left click opens the ask box. While it is blocked: nothing with pet-bubble on, else the usual ask.
-      else if (!askBox.blocked) askBox.toggle(m.x);
+      else if (!askBox.blocked && askBox.clickOpens) askBox.toggle(m.x);
       else if (!askBox.switchOn) Quickshell.execDetached(["friday", "ask"]);
     }
   }
