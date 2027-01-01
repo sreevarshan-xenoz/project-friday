@@ -593,6 +593,11 @@ LC_ALL=C grep -q '[^ -~]' <<<"$orb_frames" && fail "the orb uses characters the 
 [[ "$(bash -c 'source "$1"; friday_orb 0' _ "$REPO_ROOT/iso/friday/airootfs/root/friday-tui.sh")" != "$(bash -c 'source "$1"; friday_orb 2' _ "$REPO_ROOT/iso/friday/airootfs/root/friday-tui.sh")" ]] \
   && pass "the frames differ (it moves)" || fail "the orb doesn't move"
 grep -q 'friday.nomotion' "$REPO_ROOT/iso/friday/airootfs/root/installer" && pass "friday.nomotion on the boot line stops it" || fail "no way to stop the orb"
+# The sysctl settings copied to the disk are for swap in compressed memory: the swap has to come with them.
+swap_inst="$REPO_ROOT/iso/friday/airootfs/root/installer"; swap_etc="$REPO_ROOT/iso/friday/airootfs/etc"
+grep -qw 'zram-generator$' "$swap_inst" && grep -q '/mnt/etc/systemd/zram-generator.conf' "$swap_inst" && grep -q '/mnt/etc/tmpfiles.d/friday-zswap.conf' "$swap_inst" \
+  && grep -qx '\[zram0\]' "$swap_etc/systemd/zram-generator.conf" && [ -f "$swap_etc/tmpfiles.d/friday-zswap.conf" ] \
+  && pass "an installed system gets swap in compressed memory" || fail "an installed system has no swap (zram-generator or its settings missing)"
 
 echo "installer progress and failure screens"
 if need gum python3; then
