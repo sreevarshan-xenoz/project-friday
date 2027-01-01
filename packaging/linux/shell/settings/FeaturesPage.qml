@@ -12,7 +12,7 @@ ColumnLayout {
 
   Label {
     Layout.fillWidth: true
-    text: "Switch any of these off if you don't want it. They're all on to start with; turning one off takes effect from the next ask."
+    text: "Switch any of these on or off. Most are on to start with; a change takes effect from the next ask."
     wrapMode: Text.Wrap
     elide: Text.ElideNone
     color: Theme.subtext
@@ -64,7 +64,9 @@ ColumnLayout {
     model: page.features
     Toggle {
       required property var modelData
-      // Hidden, not rebuilt: each switch asks its own state once.
+      // Hidden, not rebuilt. The list already said the state: over two hundred switches each
+      // asking for their own froze the whole shell for 8 s.
+      known: true
       visible: page.query === "" || modelData.name.indexOf(page.query) >= 0 || modelData.what.toLowerCase().indexOf(page.query) >= 0
       title: modelData.what
       detail: "friday feature " + modelData.name + " on|off"

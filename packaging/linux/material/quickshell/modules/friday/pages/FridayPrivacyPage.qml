@@ -26,7 +26,7 @@ ContentPage {
     }
     FridayToggle {
       title: "Read a window's text for screen questions"
-      detail: "FRIDAY may send a window's text instead of a screenshot when you ask about your screen. The text can include words you can't see. Password fields are skipped. Off by default."
+      detail: "FRIDAY may send a window's text instead of a screenshot when you ask about your screen. The text can include words you can't see. Password fields are skipped. On by default."
       statusArgs: ["screen-text", "status"]
       // The detail above is the disclosure the CLI would otherwise ask about.
       onArgs: ["screen-text", "on", "--yes"]

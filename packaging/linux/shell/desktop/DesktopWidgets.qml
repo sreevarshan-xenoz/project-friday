@@ -57,7 +57,8 @@ PanelWindow {
       key: "clock"
       homeX: 0.0; homeY: 0.92
       chamfered: false
-      color: "transparent"
+      // A light theme's dark text is lost on a dark wallpaper: there it gets the other cards' background.
+      color: Theme.text.hslLightness < 0.5 ? Theme.glassSolid : "transparent"
       border.width: 0
       implicitWidth: clockCol.implicitWidth + 40
       width: implicitWidth

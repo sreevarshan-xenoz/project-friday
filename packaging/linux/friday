@@ -5157,6 +5157,8 @@ friday_upgrade() {
           upgraded) echo "FRIDAY's daemon restarts itself onto the new version within a minute when idle; FRIDAY Shell keeps the old version until your next login (friday shell restart switches it now)." ;;
           broken | failed) rc=1 ;;
         esac
+      elif [ "$rc" -ne 0 ]; then
+        echo "The upgrade did not start, or left no result. It needs your password (sudo) in a terminal; if you gave it, look at: systemctl status friday-upgrade.service" >&2
       fi
       return $rc ;;
     auto)
