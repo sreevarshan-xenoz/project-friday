@@ -966,9 +966,9 @@ Item {
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       // A right click opens the ring with pet-ring on, else pokes as before.
       if (m.button === Qt.RightButton) { if (ringCard.switchOn) ringCard.toggle(); else pet.life(["touch", "poke"]); }
-      // With pet-bubble on a left click opens the ask box (and does nothing while it is blocked); else the usual ask.
-      else if (askBox.switchOn) { if (!askBox.blocked) askBox.toggle(m.x); }
-      else Quickshell.execDetached(["friday", "ask"]);
+      // A left click opens the ask box. While it is blocked: nothing with pet-bubble on, else the usual ask.
+      else if (!askBox.blocked) askBox.toggle(m.x);
+      else if (!askBox.switchOn) Quickshell.execDetached(["friday", "ask"]);
     }
   }
 

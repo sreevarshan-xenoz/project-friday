@@ -3,11 +3,11 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 
-// The pet's anchored ask and hold-to-talk (switch: pet-bubble), the same ones FRIDAY Shell's
+// The pet's anchored ask (always there) and hold-to-talk (switch: pet-bubble), the same ones FRIDAY Shell's
 // desktop/Pet.qml has, for the pets of FRIDAY Material and FRIDAY Pop. A plain left click on
 // the pet opens a small box beside it with one text field: Enter runs `friday ask "<text>"`
 // (the text is one argument, never joined into a shell line) and closes it; empty text sends
-// nothing; Esc or a click away closes it and sends nothing. Pressing and holding the pet for
+// nothing; Esc, the close button or a click away closes it and sends nothing. Pressing and holding the pet for
 // about 0.4 s listens through `friday hold start` and letting go sends the words through
 // `friday hold end`, like Super+Y; a small microphone shows while it listens. The microphone
 // opens only for a press that is still held, with voice known to be set up (`friday voice
@@ -18,7 +18,7 @@ import Quickshell.Io
 // the commands are FRIDAY Shell's (the static checks compare them).
 //
 // No timer of its own: the 0.4 s press is the pet's one press timer (it runs only while the
-// pointer is down) and calls startTalk. The pet sets `switchOn` (FridayFeatures.petBubble),
+// pointer is down) and calls startTalk. The pet sets `switchOn` (FridayFeatures.petBubble: hold-to-talk only),
 // `blocked`, the colours, the press it is following (`pressed`, `pressSeq`, `moved`) and fills
 // the pet's square with this item; it opens the box with `toggle(px)` from a left click and
 // calls `stopTalk()` when the pointer leaves, a press ends or the window loses focus. The
@@ -54,7 +54,7 @@ Item {
   // Far enough left of the pet that the pointer (on the pet at the click) is
   // never under the box: the same rule as the cards.
   property real gap: 12
-  readonly property bool open: box.askOpen && box.switchOn && !box.blocked
+  readonly property bool open: box.askOpen && !box.blocked
   readonly property Item card: askCard
   // True only between `friday hold start` and `friday hold end`.
   property bool talking: false
@@ -62,13 +62,13 @@ Item {
   property int talkSeq: 0
 
   onBlockedChanged: if (box.blocked) { box.stopTalk(); box.askOpen = false; }
-  onSwitchOnChanged: if (!box.switchOn) { box.stopTalk(); box.askOpen = false; }
+  onSwitchOnChanged: if (!box.switchOn) box.stopTalk()
   onVisibleChanged: if (!box.visible) box.stopTalk()
   Component.onDestruction: box.stopTalk()
 
   function toggle(px) {
     if (box.askOpen) { box.askOpen = false; return; }
-    if (!box.switchOn || box.blocked) return;
+    if (box.blocked) return;
     box.gap = Math.max(12, 200 - px);
     askField.text = "";
     box.askOpen = true;
@@ -154,7 +154,7 @@ Item {
     Rectangle {
       x: 12
       y: 12
-      width: parent.width - 24
+      width: parent.width - 24 - askClose.width - 4
       height: 40
       radius: height / 2
       color: box.wellColor
@@ -185,6 +185,18 @@ Item {
           color: box.subtextColor
         }
       }
+    }
+    // The way out you can see: Esc and a click away do the same.
+    Item {
+      id: askClose
+      anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+      width: 32
+      height: 32
+      Accessible.role: Accessible.Button
+      Accessible.name: "Close"
+      Accessible.onPressAction: box.askOpen = false
+      Text { anchors.centerIn: parent; text: "✕"; font.family: box.fontFamily; font.pixelSize: box.fontS + 1; color: closeTap.containsMouse ? box.textColor : box.subtextColor }
+      MouseArea { id: closeTap; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: box.askOpen = false }
     }
   }
 

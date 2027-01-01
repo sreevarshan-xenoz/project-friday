@@ -1635,8 +1635,9 @@ PanelWindow {
   function openParcel() { pet.parcel = false; Answer.openFull(); }
   // end of the progress block
 
-  // Anchored ask (switch: pet-bubble). The box takes one line and runs one
-  // command; holding the pet talks through `friday hold`. Nothing here has a
+  // Anchored ask (switch: pet-bubble). A click opens the box whatever the
+  // switch says: it takes one line and runs one command. With the switch on,
+  // holding the pet talks through `friday hold`. Nothing here has a
   // timer: the hold uses the pet-ring press timer above.
   readonly property bool bubbleOn: Config.petBubble
   readonly property bool bubbleBlocked: pet.dropBlocked || pet.holding || pet.away
@@ -1644,7 +1645,7 @@ PanelWindow {
   // Far enough left of the pet that the pointer (on the pet at the click) is
   // never under the box: the same rule as the cards.
   property real askGap: 12
-  readonly property bool askShown: pet.askOpen && pet.bubbleOn && !pet.bubbleBlocked
+  readonly property bool askShown: pet.askOpen && !pet.bubbleBlocked
   // True only between `friday hold start` and `friday hold end`.
   property bool talking: false
   property bool endPending: false
@@ -1654,7 +1655,7 @@ PanelWindow {
   Component.onDestruction: pet.stopTalk()
   Connections {
     target: Config
-    function onPetBubbleChanged() { if (!Config.petBubble) { pet.stopTalk(); pet.askOpen = false; } }
+    function onPetBubbleChanged() { if (!Config.petBubble) pet.stopTalk(); }
   }
   function toggleAsk(px) {
     if (pet.askOpen) { pet.askOpen = false; return; }
@@ -1740,7 +1741,7 @@ PanelWindow {
     Rectangle {
       x: 12
       y: 12
-      width: parent.width - 24
+      width: parent.width - 24 - askClose.width - 4
       height: Theme.px(40)
       radius: Theme.round(height)
       color: Theme.glassWell
@@ -1769,6 +1770,18 @@ PanelWindow {
           color: Theme.faint
         }
       }
+    }
+    // The way out you can see: Esc and a click away do the same.
+    Item {
+      id: askClose
+      anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+      width: 32
+      height: 32
+      Accessible.role: Accessible.Button
+      Accessible.name: "Close"
+      Accessible.onPressAction: pet.askOpen = false
+      Label { anchors.centerIn: parent; text: "✕"; color: closeTap.containsMouse ? Theme.text : Theme.faint }
+      MouseArea { id: closeTap; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pet.askOpen = false }
     }
   }
   // A click away closes the box, sending nothing, and ends a hold. The grab is
@@ -2070,7 +2083,9 @@ PanelWindow {
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }
-      else if (pet.bubbleOn && !pet.bubbleBlocked) pet.toggleAsk(m.x);
+      // Only Hyprland hands the box the keys at once (the focus grab); elsewhere
+      // it is there with the switch on.
+      else if (!pet.bubbleBlocked && (pet.bubbleOn || pet.hmon !== null)) pet.toggleAsk(m.x);
       else Launch.run(["friday", "ask"]);
     }
   }
