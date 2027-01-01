@@ -884,6 +884,10 @@ rc=0; out=$(now env FAKE_OUTCOME=failed FAKE_JOBERR=1) || rc=$?
 [[ "$out" != *"Job for friday-upgrade.service"* ]] && contains "and systemd's own Job text isn't shown, FRIDAY's line is" "$out" "Last run" || fail "upgrade now printed systemd's text: $out"
 rc=0; out=$(now env FAKE_OUTCOME=reverted) || rc=$?
 [ "$rc" -eq 0 ] && pass "a reverted run isn't an error exit" || fail "upgrade now exited $rc after reverted"
+# sudo refused (no password, no terminal): it says so instead of only "No upgrade has run yet".
+rm -f "$U/state/last.json"; printf '#!/bin/bash\nexit 1\n' >"$U/bin/sudo"; rc=0; out=$(now env) || rc=$?
+[ "$rc" -ne 0 ] && contains "upgrade now says when it could not start" "$out" "The upgrade did not start" || fail "upgrade now exited 0 without sudo"
+printf '#!/bin/bash\nexec "$@"\n' >"$U/bin/sudo"
 # An older last.json doesn't decide this run's exit status.
 printf '{"outcome":"broken","message":"m","at":"2020-01-01T00:00:00+00:00"}\n' >"$U/state/last.json"
 rc=0; now env FAKE_OUTCOME= >/dev/null || rc=$?
