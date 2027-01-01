@@ -19,6 +19,8 @@ Singleton {
 
   property string drawer: ""
   property string screen: ""
+  // The pet on the desktop now (Pet.qml says), "" when none of FRIDAY's own is showing.
+  property string petShown: ""
 
   function focusedScreen() {
     const m = Hyprland.focusedMonitor;

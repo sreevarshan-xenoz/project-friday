@@ -65,7 +65,7 @@ PanelWindow {
   // opening springs; while text streams in it follows quickly and plainly,
   // so the card doesn't bounce on every new line.
   readonly property real targetW: panel ? implicitWidth : Math.min(implicitWidth, Theme.px(!Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380))
-  readonly property real targetH: !Answer.visible ? 0 : content.implicitHeight + 2 * Theme.px(14)
+  readonly property real targetH: !Answer.visible ? 0 : Math.max(content.implicitHeight, ring.visible ? ring.implicitHeight : 0) + 2 * Theme.px(14)
   // The panel is always full width: only its height moves.
   onTargetWChanged: {
     if (panel) { widthAnim.stop(); card.width = targetW; }
@@ -144,6 +144,13 @@ PanelWindow {
 
     HoverHandler { id: hover }
 
+    EclipseRing {
+      id: ring
+      visible: win.panel && win.implicitWidth >= Theme.px(900)
+      anchors { right: parent.right; rightMargin: Theme.px(28); verticalCenter: parent.verticalCenter }
+      opacity: content.opacity
+    }
+
     // Put the answer away after a quiet minute; never while it's being read.
     Timer {
       id: quiet
@@ -160,7 +167,8 @@ PanelWindow {
       id: content
       x: Theme.px(18)
       y: Theme.px(14)
-      width: card.width - 2 * Theme.px(18)
+      // The panel: lines no longer than reads well, and room for the ring.
+      width: win.panel ? Math.min(Theme.px(900), card.width - 2 * Theme.px(18) - (ring.visible ? ring.width + Theme.px(18) : 0)) : card.width - 2 * Theme.px(18)
       spacing: 10
       opacity: card.height > 30 ? 1 : 0
       Behavior on opacity { NumberAnimation { duration: Theme.fast } }

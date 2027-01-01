@@ -37,8 +37,8 @@ PanelWindow {
 
   // Only the cards take the pointer; the rest of the desktop is untouched.
   mask: Region {
-    Region { item: clockCard }
-    Region { item: fridayCard }
+    Region { item: clockCard.visible ? clockCard : null }
+    Region { item: fridayCard.visible ? fridayCard : null }
     Region { item: systemCard.visible ? systemCard : null }
     Region { item: mediaCard.visible ? mediaCard : null }
     Region { item: timerCard.visible ? timerCard : null }
@@ -52,6 +52,8 @@ PanelWindow {
     // ---- The time: hours and minutes staggered, like the lock screen.
     DeskCard {
       id: clockCard
+      // Eclipse keeps the desktop empty: its line has the time and FRIDAY.
+      visible: !Theme.eclipseStyle
       key: "clock"
       homeX: 0.0; homeY: 0.92
       chamfered: false
@@ -98,6 +100,8 @@ PanelWindow {
     // ---- FRIDAY: ask from the desktop, the last answer, standing tasks.
     DeskCard {
       id: fridayCard
+      visible: !Theme.eclipseStyle
+      onVisibleChanged: if (!visible) ask.focus = false
       key: "friday"
       homeX: 1.0; homeY: 0.08
       width: 340
