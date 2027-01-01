@@ -47,14 +47,15 @@ PanelWindow {
   }
 
   RowLayout {
-    id: left
-    anchors { left: parent.left; leftMargin: Theme.gap; top: parent.top; bottom: parent.bottom }
+    // The title takes what the right side leaves, so the two never meet.
+    anchors { left: parent.left; leftMargin: Theme.gap; right: right.left; rightMargin: 20; top: parent.top; bottom: parent.bottom }
     spacing: Theme.pad
     Workspaces { numbers: true; Layout.alignment: Qt.AlignVCenter; screen: line.modelData }
-    WindowTitle { Layout.maximumWidth: line.width * 0.35; Layout.alignment: Qt.AlignVCenter }
+    WindowTitle { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.alignment: Qt.AlignVCenter }
   }
 
   RowLayout {
+    id: right
     anchors { right: parent.right; rightMargin: Theme.pad; top: parent.top; bottom: parent.bottom }
     spacing: 20
     Word {
@@ -62,11 +63,14 @@ PanelWindow {
       color: Friday.mode === "ready" ? Theme.subtext : Friday.mode === "working" ? Theme.text : Theme.error
       onAct: Shell.toggle("friday", line.modelData.name)
     }
+    // On a narrow screen with large text these two wait in the controls.
     Word {
+      visible: line.width > Theme.px(900)
       text: Audio.muted ? "muted" : "vol " + Math.round(Audio.volume * 100) + "%"
       onAct: Shell.toggle("control", line.modelData.name)
     }
     Word {
+      visible: line.width > Theme.px(900)
       text: Network.connected ? Network.name || Network.kind : "offline"
       textFormat: Text.PlainText
       elide: Text.ElideRight

@@ -96,7 +96,7 @@ Item {
 
   visible: hyprland || wsets.length > 0
   implicitWidth: ring ? ringItem.implicitWidth : vertical ? 24 : row.implicitWidth + 16
-  implicitHeight: ring ? ringItem.implicitHeight : vertical ? row.implicitHeight + 16 : 24
+  implicitHeight: ring ? ringItem.implicitHeight : vertical ? row.implicitHeight + 16 : numbers ? Theme.px(22) : 24
 
   function go(target) {
     Launch.run(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + target + "\" })"]);
@@ -158,7 +158,7 @@ Item {
 
         readonly property string app: root.firstApp[wsId] || ""
         readonly property bool showIcon: root.icons && !root.numbers && app !== ""
-        readonly property real dotW: root.numbers ? Theme.px(20) : showIcon ? (active ? 26 : 18) : active ? 22 : 8
+        readonly property real dotW: root.numbers ? Math.max(Theme.px(20), number.implicitWidth + 8) : showIcon ? (active ? 26 : 18) : active ? 22 : 8
         readonly property real dotH: root.numbers ? Theme.px(22) : showIcon ? 18 : 8
         implicitWidth: root.vertical ? (showIcon ? 18 : 8) : dotW
         implicitHeight: root.vertical ? (showIcon ? (active ? 26 : 18) : active ? 22 : 8) : dotH
@@ -167,19 +167,23 @@ Item {
         Binding { when: slot.active; target: root; property: "activeSlot"; value: slot; restoreMode: Binding.RestoreNone }
 
         Text {
+          id: number
           visible: root.numbers
           anchors.centerIn: parent
-          text: slot.wsId
+          // Off Hyprland the compositor names its workspaces (sway's 1, 3, 9).
+          text: slot.wset && slot.wset.name ? slot.wset.name : slot.wsId
+          textFormat: Text.PlainText
           color: slot.active ? Theme.text : slot.used ? Theme.subtext : Theme.faint
           font.family: Theme.mono
           font.pixelSize: Theme.fontM
           font.weight: slot.active ? Font.Bold : Font.Normal
         }
         Rectangle {
-          visible: root.numbers && slot.active
+          // High contrast has one text colour: a thin line marks the ones in use.
+          visible: root.numbers && (slot.active || (Theme.highContrast && slot.used))
           anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-          height: 2
-          color: Theme.accent
+          height: slot.active ? 2 : 1
+          color: slot.active ? Theme.accent : Theme.subtext
         }
         Rectangle {
           visible: !root.numbers

@@ -66,7 +66,11 @@ PanelWindow {
   // so the card doesn't bounce on every new line.
   readonly property real targetW: panel ? implicitWidth : Math.min(implicitWidth, Theme.px(!Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380))
   readonly property real targetH: !Answer.visible ? 0 : content.implicitHeight + 2 * Theme.px(14)
-  onTargetWChanged: morph(widthAnim, card.width, targetW)
+  // The panel is always full width: only its height moves.
+  onTargetWChanged: {
+    if (panel) { widthAnim.stop(); card.width = targetW; }
+    else morph(widthAnim, card.width, targetW);
+  }
   onTargetHChanged: morph(heightAnim, card.height, targetH)
 
   function morph(anim, from, to) {
@@ -74,7 +78,7 @@ PanelWindow {
     anim.from = from;
     anim.to = to;
     const opening = from < 2 && to > from;
-    anim.easing.type = opening && !Theme.unfold ? Theme.spring : to > from ? Theme.easing : Easing.OutQuart;
+    anim.easing.type = opening && !Theme.unfold && !panel ? Theme.spring : to > from ? Theme.easing : Easing.OutQuart;
     anim.easing.overshoot = 1.1;
     anim.duration = Theme.unfold && (opening || to < 2) ? Theme.unfoldMs
       : opening ? Theme.slow : win.streaming ? Theme.fast : Theme.medium;

@@ -395,7 +395,7 @@ Singleton {
   // Geometry. In the ember style the bar is flush with the top edge and
   // flows into the screen through two concave corners; drawers grow out of
   // it the same way.
-  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : aperture ? 44 : sharp ? 32 : 36
+  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : aperture ? 44 : eclipseStyle ? px(32) : sharp ? 32 : 36
   readonly property int fillet: sharp ? 0 : 16
   readonly property int radius: sharp ? 3 : 20
   readonly property int radiusS: sharp ? 2 : 10
