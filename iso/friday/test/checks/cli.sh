@@ -3153,8 +3153,9 @@ if [ "$(uname -m)" = x86_64 ]; then
   # With riff running (its socket there) its own file is left alone: it writes it again on exit.
   rfr autostart off >/dev/null; printf '{\n    "autostart": "off",\n}\n' >"$RD/data/app.ron"
   rm -f "$RF/riff.sock"
-  python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(20)" "$RF/riff.sock" </dev/null >/dev/null 2>&1 &
-  RLP=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$RF/riff.sock" ] && break; sleep 0.2; done
+  # The name appears only once it listens (a bound socket that doesn't yet reads as a stale one).
+  python3 -c "import os,socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]+'.new'); s.listen(1); os.rename(sys.argv[1]+'.new', sys.argv[1]); time.sleep(60)" "$RF/riff.sock" </dev/null >/dev/null 2>&1 &
+  RLP=$!; for _ in $(seq 75); do [ -S "$RF/riff.sock" ] && break; sleep 0.2; done
   out=$(env HOME="$RF/home" XDG_CONFIG_HOME="" RIFF_SOCKET="$RF/riff.sock" bash "$F" riff autostart on)
   kill "$RLP" 2>/dev/null; wait "$RLP" 2>/dev/null
   contains "riff: autostart on while riff runs says where to set it" "$out" "riff is running now"
