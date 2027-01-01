@@ -1,6 +1,6 @@
 [package]
 name = "friday-mobile"
-version = "0.33.9"
+version = "0.34.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
