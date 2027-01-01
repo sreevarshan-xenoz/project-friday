@@ -135,14 +135,14 @@ public class FileMentionTests
     }
 
     [Fact]
-    public void BuildRequest_uses_8000_context_cap_when_specified_and_4000_default()
+    public void BuildRequest_uses_8000_context_cap_when_specified_and_12000_default()
     {
-        var longText = new string('A', 10000);
+        var longText = new string('A', 15000);
 
-        // Default cap is 4000
+        // Default cap is 12000
         var defaultReq = Asking.BuildRequest("Summarize this", longText);
-        Assert.Contains(new string('A', 4000), defaultReq);
-        Assert.DoesNotContain(new string('A', 4001), defaultReq);
+        Assert.Contains(new string('A', 12000), defaultReq);
+        Assert.DoesNotContain(new string('A', 12001), defaultReq);
 
         // Explicit 8000 cap for file mentions
         var fileReq = Asking.BuildRequest("Summarize this", longText, 8000);

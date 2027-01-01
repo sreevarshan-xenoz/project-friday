@@ -514,7 +514,7 @@ internal sealed class TrayContext : ApplicationContext
                     Notify("FRIDAY", old, ToolTipIcon.Info);
                     return;
                 }
-                context = sel.Text!.Length > Asking.MaxContextChars ? sel.Text[..Asking.MaxContextChars] : sel.Text;
+                context = sel.Text!;
                 selected = sel.Source == "Selected";
                 preview = $"{sel.Source}: {context.ReplaceLineEndings(" ")}";
                 preview = preview.Length > 60 ? preview[..60] : preview;
@@ -571,6 +571,11 @@ internal sealed class TrayContext : ApplicationContext
             // "Rewrite: …" on selected text: the rewrite replaces the selection.
             if (selected && context != null && Rewrite.How(question) is { } how)
             {
+                if (context.Length > Rewrite.MaxChars)
+                {
+                    Notify("FRIDAY", "That's too long to rewrite in one go (up to 4,000 characters). Nothing was changed: select a smaller part.", ToolTipIcon.Info);
+                    return;
+                }
                 await RewriteAsync(targetWindow, question, how, context);
                 return;
             }
@@ -654,6 +659,8 @@ internal sealed class TrayContext : ApplicationContext
             // "search ..." and "look up ..." ask for a web search, and only they do.
             var (asked, web) = Asking.WebQuestion(question);
             var maxContext = isFileMention ? FileMention.MaxContextChars : Asking.MaxContextChars;
+            if (!isFileMention && context?.Length > maxContext)
+                Notify("FRIDAY", "That text is long: only its first 12,000 characters go with the question.", ToolTipIcon.Info);
             var request = SourceApp.Append(Asking.BuildRequest(asked, context, maxContext), appLine);
             // "Close this window": the one in front at the keypress, never
             // one switched to while FRIDAY thinks (not a private one).
