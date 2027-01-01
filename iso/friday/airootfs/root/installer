@@ -1087,6 +1087,10 @@ SDDM_THEME_ID="silent-friday"
 case "$SDDM_THEME" in
   *"FRIDAY Edition"*)
     SDDM_THEME_ID="silent-friday"
+    # The Eclipse style signs in through its ring too.
+    if [[ "${SHELL_STYLE_ID:-}" == eclipse ]]; then
+      sed -i 's|^ConfigFile=.*|ConfigFile=configs/eclipse.conf|' /mnt/usr/share/sddm/themes/silent-friday/metadata.desktop 2>/dev/null || true
+    fi
     ;;
   *"Classic"*)
     SDDM_THEME_ID="silent"
