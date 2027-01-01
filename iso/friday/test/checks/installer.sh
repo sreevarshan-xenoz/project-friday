@@ -481,7 +481,7 @@ browsers "brave firefox zen" zen 2>"$W/err"
 log=$(cat "$W/pacstrap.log" 2>/dev/null)
 contains "repo browsers pacstrapped" "$log" "pacstrap: firefox"
 contains "the AUR build tools come first" "$log" "pacstrap: base-devel git"
-contains "brave-bin is built as the user from the AUR" "$log" "build: runuser -u alice -- bash -c"
+contains "brave-bin is built as the user from the AUR, and a stuck build is given up on" "$log" "build: runuser -u alice -- timeout 900 bash -c"
 contains "zen-browser-bin too, built on the disk (not in a /tmp a new chroot empties)" "$log" "/home/alice/.cache/friday-aur/zen-browser-bin zen-browser-bin"
 contains "pacman installs what was built" "$log" "chroot: bash -c pacman -U --noconfirm --needed"
 contains "default browser set in mimeapps.list" "$(cat "$W/mnt/home/alice/.config/mimeapps.list" 2>/dev/null)" "x-scheme-handler/https=zen.desktop"
