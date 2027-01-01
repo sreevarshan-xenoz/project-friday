@@ -8273,10 +8273,10 @@ friday_uninstall_resolve_targets() {
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}" cache_real
   cache_real=$(realpath -m -- "$cache" 2>/dev/null) || cache_real=""
   if [[ "$cache" == /* && "/$cache/" != *"/../"* ]] \
-      && [[ "$cache_real" == "$home_real" || "$cache_real" == "$home_real/"* ]]; then
+      && [[ "$cache_real" == "$home_real/"* ]]; then
     specs+=(XDG_CACHE_HOME .cache)
   elif [ -e "$cache/friday" ]; then
-    echo "friday uninstall: $cache/friday is not in a plain path inside your home folder; delete it yourself." >&2
+    echo "friday uninstall: $cache/friday is not in a cache folder inside your home; delete it yourself." >&2
   fi
   local -a seen=()
   local i=0 xdg_name default_rel xdg_val base base_real base_norm target target_real s dup

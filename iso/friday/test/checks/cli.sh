@@ -7179,7 +7179,7 @@ refuse "FRIDAY_AGENT=1 refuses --yes" env FRIDAY_AGENT=1 HOME="$UN/home" XDG_STA
 refuse "FRIDAY_STANDING=1 refuses --yes" env FRIDAY_STANDING=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 expect "data survives refused agent --yes" test -f "$UN/home/xdg-state/friday/a"
 un_out=$(UN_CACHE="$UN/outside/cache" funinst --purge --yes 2>&1) && pass "explicit --yes succeeds when not an agent" || fail "explicit --yes failed"
-contains "a cache outside HOME is named" "$un_out" "$UN/outside/cache/friday is not in a plain path inside your home folder"
+contains "a cache outside HOME is named" "$un_out" "$UN/outside/cache/friday is not in a cache folder inside your home"
 expect "a cache outside HOME is left alone" test -f "$UN/outside/cache/friday/folders.txt"
 [ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && pass "--yes purged folders" || fail "--yes failed to purge"
 expect "HOME file still survives after --yes" test -f "$UN/home/keep-me.txt"
