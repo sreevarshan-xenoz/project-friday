@@ -2555,6 +2555,21 @@ if grep -q "send_key_state" "$LOG"; then fail "pasted into a window the person m
 contains "it says the rewrite is on the clipboard" "$(cat "$LOG")" "on your clipboard"
 if [ -e "$W/answered" ]; then pass "the model had answered before the person moved"; else fail "the stubbed model never answered, so the move was never tested"; fi
 rm -f "$W/looks" "$W/answered"
+# Longer than a rewrite can take: the whole selection would be replaced by part
+# of it, so nothing is sent and nothing is pasted.
+long=$(printf 'word %.0s' {1..900})
+: >"$LOG"; PRIMARY="$long" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.3
+if grep -qE "send_key_state|text to rewrite" "$LOG"; then fail "part of a long selection was rewritten over all of it"; else pass "a selection too long to rewrite is left as it is"; fi
+contains "and it says so" "$(cat "$LOG")" "too long to rewrite"
+# A question about it takes far more, and a cut is never silent.
+: >"$LOG"; PRIMARY="$long the-end" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "a question takes all of a long selection" "$(cat "$LOG")" "the-end"
+: >"$LOG"; PRIMARY="$long$long$long the-end" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "a cut selection is told to you" "$(cat "$LOG")" "only its first 12,000 characters"
+contains "and to the model" "$(cat "$LOG")" "[… the rest was cut]"
+if grep -q "the-end" "$LOG"; then fail "the cut text still went along"; else pass "and the rest is really left out"; fi
+: >"$LOG"; PRIMARY="$long$long$long" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.3
+if grep -qE "send_key_state|text to rewrite|only its first" "$LOG"; then fail "a very long selection was rewritten, or called cut"; else pass "a very long rewrite is refused once, with one notice"; fi
 # Undo after a rewrite: Ctrl+Z in that window; another window in front: the
 # original goes on the clipboard.
 : >"$LOG"; PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
@@ -2591,6 +2606,11 @@ contains "and pastes the result" "$(cat "$LOG")" 'send_key_state({ mods = "CTRL"
 contains "in a terminal it pastes with Shift+Insert" "$(cat "$LOG")" 'mods = "SHIFT", key = "Insert"'
 : >"$LOG"; CLIP="hunter2Secret99xyz" PICK="Shorter" bash "$F" paste-as; sleep 0.3
 if grep -q "^friday-ctl" "$LOG"; then fail "paste-as sent a password-shaped clipboard"; else pass "paste-as never sends a password-shaped clipboard"; fi
+: >"$LOG"; CLIP="$long" PICK="Shorter" bash "$F" paste-as; sleep 0.3
+if grep -qE "send_key_state|^friday-ctl" "$LOG"; then fail "paste-as pasted part of a long text"; else pass "paste-as: a text too long to change is not pasted in part"; fi
+contains "and it says so" "$(cat "$LOG")" "too long to change"
+: >"$LOG"; PICK="Shorter" bash "$F" paste-as "$long"; sleep 0.3
+if grep -qE "send_key_state|^friday-ctl" "$LOG"; then fail "a long clip was changed in part"; else pass "nor is a long clip"; fi
 : >"$LOG"; CLIP="" PICK="Shorter" bash "$F" paste-as; sleep 0.3
 contains "an empty clipboard says what to do" "$(cat "$LOG")" "Copy some text first"
 
@@ -7098,8 +7118,10 @@ printf 'outside-target\n' >"$UN/outside/target.txt"
 
 funinst() {
   HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" \
-    PATH="$UN/bin:$S:$PATH" bash "$F" uninstall "$@"
+    XDG_CACHE_HOME="${UN_CACHE:-$UN/home/xdg-cache}" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall "$@"
 }
+mkdir -p "$UN/home/xdg-cache/friday" "$UN/outside/cache/friday"
+printf 'folder text\n' | tee "$UN/home/xdg-cache/friday/folders.txt" >"$UN/outside/cache/friday/folders.txt"
 
 contains "uninstall-report starts on" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature uninstall-report status)" "uninstall-report: on"
 contains "uninstall-report is in feature list" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature list)" "uninstall-report"
@@ -7116,6 +7138,7 @@ un_rep=$(funinst)
 contains "report shows state folder" "$un_rep" "$UN/home/xdg-state/friday"
 contains "report shows config folder" "$un_rep" "$UN/home/xdg-cfg/friday"
 contains "report shows data folder" "$un_rep" "$UN/home/xdg-data/friday"
+contains "report shows cache folder" "$un_rep" "$UN/home/xdg-cache/friday"
 contains "report shows file counts" "$un_rep" "2 file(s)"
 contains "report names contents in words (memory/answers/settings/tools)" "$un_rep" "answers history"
 contains "report names downloaded tools" "$un_rep" "obscura, riko, airi"
@@ -7158,14 +7181,14 @@ expect "config survives after wrong phrase" test -f "$UN/home/xdg-cfg/friday/fri
 : >"$LOG"
 purge_out=$(printf 'delete my FRIDAY data\n' | funinst --purge)
 contains "purge stops user daemon first" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon"
-contains "purge reports deleted counts" "$purge_out" "Deleted 3 folder(s) (7 file(s))."
+contains "purge reports deleted counts" "$purge_out" "Deleted 4 folder(s) (8 file(s))."
 if [[ "$purge_out" == *"answers.md"* || "$purge_out" == *"friday.env"* ]]; then
   fail "purge output printed internal file names"
 else
   pass "purge output prints counts only"
 fi
-[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && [ ! -e "$UN/home/xdg-data/friday" ] \
-  && pass "purge removes all three FRIDAY folders" || fail "purge left FRIDAY folders behind"
+[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && [ ! -e "$UN/home/xdg-data/friday" ] && [ ! -e "$UN/home/xdg-cache/friday" ] \
+  && pass "purge removes all four FRIDAY folders" || fail "purge left FRIDAY folders behind"
 expect "sibling config folder survives" test -f "$UN/home/xdg-cfg/other-app/keep.conf"
 expect "Documents folder survives" test -f "$UN/home/Documents/keep.txt"
 expect "file in HOME survives" test -f "$UN/home/keep-me.txt"
@@ -7175,7 +7198,9 @@ printf 'x\n' >"$UN/home/xdg-state/friday/a"
 refuse "FRIDAY_AGENT=1 refuses --yes" env FRIDAY_AGENT=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 refuse "FRIDAY_STANDING=1 refuses --yes" env FRIDAY_STANDING=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 expect "data survives refused agent --yes" test -f "$UN/home/xdg-state/friday/a"
-expect "explicit --yes succeeds when not an agent" funinst --purge --yes
+un_out=$(UN_CACHE="$UN/outside/cache" funinst --purge --yes 2>&1) && pass "explicit --yes succeeds when not an agent" || fail "explicit --yes failed"
+contains "a cache outside HOME is named" "$un_out" "$UN/outside/cache/friday is not in a cache folder inside your home"
+expect "a cache outside HOME is left alone" test -f "$UN/outside/cache/friday/folders.txt"
 [ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && pass "--yes purged folders" || fail "--yes failed to purge"
 expect "HOME file still survives after --yes" test -f "$UN/home/keep-me.txt"
 
@@ -7327,6 +7352,30 @@ if grep -q '^sbctl enroll-keys' "$SB/calls" && ! grep '^sbctl enroll-keys' "$SB/
 out=$(sbe disable 2>&1 </dev/null); [ ! -e "$SB/hook" ] && pass "secure-boot disable removes the hook" || fail "secure-boot hook still there"
 if grep -q 'pacman -S' "$SB/calls"; then fail "secure-boot installed a package"; else pass "secure-boot never installs packages"; fi
 
+echo "what setup could not install (friday setup-retry)"
+SR="$W/setup-retry"; rm -rf "$SR"; mkdir -p "$SR/bin" "$SR/home/.config/friday"
+cat >"$SR/bin/git" <<'EOF'
+#!/bin/bash
+echo "git $*" >>"$SR_LOG"
+case "$1" in clone) [[ "$3" != *"${SR_FAIL:-none}"* ]] && mkdir -p "$4" ;; esac
+EOF
+printf '#!/bin/bash\necho "makepkg $*" >>"$SR_LOG"\n' >"$SR/bin/makepkg"
+printf '#!/bin/bash\necho "npm $*" >>"$SR_LOG"\n' >"$SR/bin/npm"
+chmod +x "$SR"/bin/*
+sr() { env HOME="$SR/home" XDG_CONFIG_HOME="" XDG_CACHE_HOME="" SR_LOG="$SR/log" PATH="$SR/bin:$PATH" "${SR_ENV[@]}" bash "$F" setup-retry "$@" 2>&1; }
+SR_ENV=(A=1); srf="$SR/home/.config/friday/setup-failed"
+contains "nothing waiting: says so" "$(sr)" "Nothing from setup is waiting"
+printf 'aur:skwd-suite-bin\tSkwd-wall\tabc123\nnpm:cline\tCline\t\n' >"$srf"
+SR_ENV=(SR_FAIL=skwd)
+if out=$(sr); then fail "a download that failed counted as installed"; else contains "the one that failed is named" "$out" "Skwd-wall still didn't install"; fi
+[[ "$(cat "$srf")" == $'aur:skwd-suite-bin\tSkwd-wall\tabc123' ]] && pass "only the failed one stays on the list" || fail "left on the list: $(cat "$srf")"
+SR_ENV=(A=1); : >"$SR/log"
+if out=$(sr); then contains "the next try installs it" "$out" "Skwd-wall is installed"; else fail "the next try failed: $out"; fi
+contains "from the recipe commit that was reviewed" "$(cat "$SR/log")" "git checkout -q abc123"
+[[ ! -e "$srf" ]] && pass "and the list is gone" || fail "the list stayed"
+: >"$SR/log"; sr skwd >/dev/null
+[[ "$(grep '^git clone' "$SR/log" | grep -oE 'skwd-[a-z]+-[a-z]+' | xargs)" == "skwd-lens-model skwd-suite-bin" ]] && pass "setup-retry skwd: the model, then the suite" || fail "setup-retry skwd ran: $(cat "$SR/log")"
+
 echo "wallpaper engines (swaybg default, opt-in skwd-wall)"
 SW="$W/skwd"; rm -rf "$SW"; mkdir -p "$SW/bin" "$SW/bin-missing" "$SW/home" "$SW/cfg/friday" "$SW/run"
 SW_LOG="$SW/calls.log"; : >"$SW_LOG"
@@ -7370,7 +7419,7 @@ sw_alive "$sw_pid1" && pass "swaybg started for initial wallpaper" || fail "sway
 if out=$(SW_MISSING=1 swe wallpaper engine skwd 2>&1); then
   fail "engine skwd succeeded when skwd-wall-v2 was missing"
 else
-  contains "engine skwd refuses when skwd-wall-v2 is missing and names AUR install" "$out" "yay -S skwd-wall-v2-bin skwd-lens-bin"
+  contains "engine skwd refuses when skwd-wall-v2 is missing and names the command that installs it" "$out" "friday setup-retry skwd"
 fi
 if out=$(SKWD_NO_UNIT=1 swe wallpaper engine skwd 2>&1); then
   fail "engine skwd succeeded when skwd-walld.service was missing"

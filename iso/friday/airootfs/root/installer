@@ -116,8 +116,8 @@ friday_app_name() {
     cursor-bin) echo Cursor ;;
     brave-bin) echo Brave ;;
     zen-browser-bin) echo Zen ;;
-    skwd-wall-v2-bin) echo "Skwd-wall" ;;
-    skwd-lens-bin) echo "Skwd-lens" ;;
+    skwd-suite-bin) echo "Skwd-wall" ;;
+    skwd-lens-model) echo "Skwd-wall's picture search" ;;
     claude-code) echo "Claude Code" ;;
     openai-codex-bin) echo Codex ;;
     @kilocode/cli) echo Kilo ;;
@@ -125,6 +125,15 @@ friday_app_name() {
     agy) echo "Antigravity CLI" ;;
     *) echo "$1" ;;
   esac
+}
+
+# friday_failed <kind:what> <name> [recipe commit]: something picked that didn't
+# install. The install goes on; the last screen lists it, and the new system
+# keeps the list for `friday setup-retry`.
+FAILED_PICKS=()
+friday_failed() {
+  FAILED_PICKS+=("$1"$'\t'"$2"$'\t'"${3:-}")
+  friday_note "  Couldn't install $2; it can be tried again after the restart (details in /var/log/friday-install.log)" >&3
 }
 
 # friday_download_mb: MB in the new system's package cache and the user's
@@ -391,6 +400,16 @@ pacstrap_with_retry /mnt base linux linux-firmware intel-ucode amd-ucode sudo zs
   btop xdg-user-dirs plymouth libsecret gnome-keyring
 live_status_stop
 
+# The graphics drivers, before any app: without a Vulkan driver in place pacman
+# picks nvidia-utils for an app that needs one, which blocks nouveau and leaves
+# an NVIDIA card with no driver at all. friday is on the live ISO and sees the
+# same cards.
+read -r -a gpu_pkgs <<<"$(friday gpu packages)"
+echo "Graphics drivers: ${gpu_pkgs[*]}"
+live_status_start
+(( ${#gpu_pkgs[@]} == 0 )) || pacstrap_with_retry /mnt "${gpu_pkgs[@]}"
+live_status_stop
+
 genfstab -U /mnt >> /mnt/etc/fstab
 
 phase_msg 4 "Installing FRIDAY and the desktop"
@@ -479,14 +498,16 @@ friday_app_source() { # <id> -> repo:<pkg> | aur:<pkg> | npm:<pkg> | agy
     thunderbird) echo repo:thunderbird ;;
     spotify) echo repo:spotify-launcher ;;
     obs) echo repo:obs-studio ;;
-    skwd-wall) echo aur:skwd-wall-v2-bin ;;
-    skwd-lens) echo aur:skwd-lens-bin ;;
+    # By the name of the AUR's repo (the package base): one recipe makes
+    # skwd-wall and its parts, and its search part needs the model first.
+    skwd-wall) echo aur:skwd-suite-bin ;;
+    skwd-model) echo aur:skwd-lens-model ;;
   esac
 }
 user_apps=()
 wallpaper_apps=()
 if [[ "${FRIDAY_WALLPAPER_ENGINE:-swaybg}" == skwd ]]; then
-  wallpaper_apps=(skwd-wall skwd-lens)
+  wallpaper_apps=(skwd-model skwd-wall)
 fi
 # VS Code and Code - OSS conflict: with both picked, VS Code wins.
 [[ " ${EDITORS:-} " == *" vscode "* ]] && EDITORS=$(sed 's/\(^\| \)code\( \|$\)/ /' <<<" $EDITORS " | xargs)
@@ -677,14 +698,23 @@ friday_aur_install() {
     rm -rf "/mnt$dir"
     # A pinned recipe is built from its reviewed commit (aur-pins), not the latest.
     pin=$(awk -v p="$pkg" '$1 == p { print $2 }' /usr/share/friday-installer/aur-pins 2>/dev/null || true)
-    if arch-chroot /mnt runuser -u "$USERNAME" -- bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && { [ -z "$3" ] || git checkout -q "$3"; } && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" "$pin" \
-        && arch-chroot /mnt bash -c 'pacman -U --noconfirm --needed "$1"/p/*.pkg.tar.zst' _ "$dir"; then
+    # A download that broke off gets two more tries; pacman refusing what was
+    # built would refuse it again.
+    local try ok=false
+    for try in 1 2 3; do
+      if arch-chroot /mnt runuser -u "$USERNAME" -- timeout 900 bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && { [ -z "$3" ] || git checkout -q "$3"; } && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" "$pin"; then
+        if arch-chroot /mnt bash -c 'pacman -U --noconfirm --needed "$1"/p/*.pkg.tar.zst' _ "$dir"; then ok=true; fi
+        break
+      fi
+      echo "AUR build of $pkg failed (try $try of 3)"
+      rm -rf "/mnt$dir"
+      (( try == 3 )) || sleep $((try * ${FRIDAY_RETRY_DELAY:-10}))
+    done
+    if $ok; then
       echo "Installed $pkg from the AUR."
     else
-      echo "Couldn't build $pkg from the AUR; install it later with: yay -S $pkg" >&2
-      echo "AUR build of $pkg failed"
       live_status_stop
-      friday_note "  Couldn't install $pkg; after the restart: yay -S $pkg (details in /var/log/friday-install.log)" >&3
+      friday_failed "aur:$pkg" "$(friday_app_name "$pkg")" "$pin"
     fi
     live_status_stop
     rm -rf "/mnt$dir"
@@ -735,7 +765,7 @@ if (( ${#user_apps[@]} )) && [ "$USERNAME" != root ]; then
     else
       echo "Couldn't install $name"
       live_status_stop
-      friday_note "  Couldn't install $(friday_app_name "$name"); after the restart: friday connect shows how" >&3
+      friday_failed "$src" "$(friday_app_name "$name")"
     fi
     live_status_stop
   done
@@ -763,13 +793,24 @@ if [[ " ${RIFF_APPS:-} " == *" riff "* ]] && [ "$USERNAME" != root ]; then
   else
     echo "Couldn't install riff"
     live_status_stop
-    friday_note "  Couldn't download riff; after the restart FRIDAY offers it, or run: friday riff install" >&3
+    friday_failed riff riff
     mkdir -p "/mnt$USER_HOME/.config/friday"
     { [[ " $RIFF_APPS " == *" riff-tray "* ]] && echo tray || echo notray; } >"/mnt$USER_HOME/.config/friday/riff-picked"
     arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
   fi
   live_status_stop
 fi
+
+# What didn't install, for `friday setup-retry` (offered at the first login;
+# riff has its own offer, above).
+retry_picks=$(printf '%s\n' "${FAILED_PICKS[@]}" | grep -v $'^riff\t' || true)
+if [[ -n "$retry_picks" ]] && [ "$USERNAME" != root ]; then
+  mkdir -p "/mnt$USER_HOME/.config/friday"
+  printf '%s\n' "$retry_picks" >"/mnt$USER_HOME/.config/friday/setup-failed"
+  arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
+fi
+# No skwd-wall: FRIDAY's own still wallpaper.
+if [[ "$retry_picks" == *aur:skwd-suite-bin* ]]; then FRIDAY_WALLPAPER_ENGINE=swaybg; fi
 
 # Deploy Theme Selection
 if [[ "$THEME" =~ "Dots-Hyprland" ]]; then
@@ -1207,6 +1248,11 @@ gum style --foreground "$FRIDAY_SUCCESS" --border "$FRIDAY_BORDER_STYLE" --borde
   "Press Super+Y any time to ask me something." \
   "" \
   "Remove the USB stick before you restart."
+if (( ${#FAILED_PICKS[@]} )); then
+  friday_err "The system is complete, but ${#FAILED_PICKS[@]} of the apps you picked didn't install:"
+  for pick in "${FAILED_PICKS[@]}"; do friday_note "    $FRIDAY_ERR_GLYPH $(cut -f2 <<<"$pick")"; done
+  friday_note "  FRIDAY offers to try again when you sign in."
+fi
 if [[ "$INSTALL_MODE" == alongside ]]; then
   if [[ "$BOOT_DEFAULT" == other ]]; then
     friday_note "  The next start goes into FRIDAY once. After that the other system starts as before:"

@@ -462,7 +462,26 @@ pub fn tree_text(tree: &Value, max_chars: usize) -> String {
                 line.push_str(&format!(" = {value}"));
             }
         }
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A text of several lines (an editor, a terminal, a code block) keeps
+        // them, with their indentation; anything else is one tidy line.
+        let flat = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = if line.contains('\n') {
+            let kept = line
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            // A key or password split over lines is only found on one line.
+            let secrets = |s: &str| friday_goal_execution::mask_secrets(s).1;
+            if secrets(&flat) > secrets(&kept) {
+                flat
+            } else {
+                kept
+            }
+        } else {
+            flat
+        };
         // Trimmed: a control already sent (a toolbar's "Save" and the
         // menu's; repeated text, like a table's values, stays), and an icon
         // font's glyph ("⋮", a private-use character), say nothing new. A
@@ -474,7 +493,9 @@ pub fn tree_text(tree: &Value, max_chars: usize) -> String {
                 .chars()
                 .all(|c| matches!(c, '⋮' | '⋯' | '☰' | '\u{E000}'..='\u{F8FF}'));
         let noise = seen.trim && ((control && seen.all.contains(&line)) || glyph);
-        if !line.is_empty() && line != seen.last && !noise {
+        // The same line twice is usually one text told twice; a lone "}" is code.
+        let again = line == seen.last && line.chars().any(char::is_alphanumeric);
+        if !line.is_empty() && !again && !noise {
             out.push_str(&line);
             out.push('\n');
             seen.all.insert(line.clone());
@@ -2120,9 +2141,15 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
         let tree = &tree;
         // Short is returned too: it is checked for secrets before a
         // screenshot of the window goes instead.
-        let mut text = tree_text(tree, MAX_SCREEN_TEXT);
+        // A few bytes over, so a cut at a line break or a wide character shows too.
+        let mut text = tree_text(tree, MAX_SCREEN_TEXT + 8);
         // More than fits: say so, to the model and in the answer.
-        if tree_text(tree, MAX_SCREEN_TEXT + 1).len() > text.len() {
+        if text.len() > MAX_SCREEN_TEXT {
+            let mut cut = MAX_SCREEN_TEXT;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
             text.push('\n');
             text.push_str(crate::context_read::SCREEN_TEXT_CUT);
         }
@@ -3234,6 +3261,27 @@ mod tests {
         );
         assert!(!text.contains("hunter2") && !text.contains("1234"));
         assert!(tree_text(&tree, 20).len() <= 20);
+    }
+
+    #[test]
+    fn code_in_a_window_keeps_its_lines_and_indentation() {
+        let code = "def add(a, b):\n    if a:\n        return a + b\n\n    return b   \n";
+        let tree = json!({
+            "role": "window", "name": "editor", "children": [
+                {"role": "textfield", "name": "add.py", "value": code},
+                {"role": "statictext", "name": "}"},
+                {"role": "statictext", "name": "}"},
+                {"role": "button", "name": "Run   all"}
+            ]
+        });
+        assert_eq!(
+            tree_text(&tree, 10_000),
+            "editor\ntextfield: add.py = def add(a, b):\n    if a:\n        return a + b\n    return b\n}\n}\nbutton: Run all"
+        );
+        // A password over two lines is still found and masked.
+        let split = json!({"role": "textfield", "name": "conf", "value": "password = \"firstpart1\nsecondpart2\""});
+        let (masked, n) = friday_goal_execution::mask_secrets(&tree_text(&split, 1000));
+        assert!(n > 0 && !masked.contains("secondpart2"), "{masked}");
     }
 
     #[test]

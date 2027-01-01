@@ -306,7 +306,8 @@ impl LocalOcr {
         } else {
             Self {
                 program: "tesseract".into(),
-                args: vec!["stdin", "stdout"],
+                // Columns and indentation stay as they look.
+                args: vec!["stdin", "stdout", "-c", "preserve_interword_spaces=1"],
             }
         }
     }

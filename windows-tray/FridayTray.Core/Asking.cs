@@ -48,7 +48,9 @@ public sealed record AskOutcome(
 /// </summary>
 public static partial class Asking
 {
-    public const int MaxContextChars = 4000;
+    public const int MaxContextChars = 12000;
+    /// <summary>What the model reads where a text was cut, so it never takes a part for the whole.</summary>
+    public const string Cut = "[… the rest was cut]";
     public const int MaxFileContextChars = 8000;
 
     /// <summary>The goal text sent to FRIDAY: the question, plus selected or file text as context.</summary>
@@ -56,7 +58,9 @@ public static partial class Asking
     {
         if (string.IsNullOrWhiteSpace(context))
             return question;
-        var ctx = context.Length > maxContextChars ? context[..maxContextChars] : context;
+        // Never half of an emoji at the cut.
+        var end = context.Length > maxContextChars && char.IsHighSurrogate(context[maxContextChars - 1]) ? maxContextChars - 1 : maxContextChars;
+        var ctx = context.Length > maxContextChars ? context[..end] + "\n" + Cut : context;
         return $"{question}\n\nUse this text as context:\n\"\"\"\n{ctx}\n\"\"\"";
     }
 

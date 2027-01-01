@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FRIDAY: privacy</title>
-<meta name="description" content="What FRIDAY's browser extension reads, when, and where it goes.">
+<meta name="description" content="What the FRIDAY desktop app and browser extension read, keep and send, and how to stop or delete it.">
 <style>
   :root { --bg:#0d0f13; --text:#ece8e2; --subtext:#a39e96; --accent:#ff8f4c; }
   body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -12,26 +12,97 @@
   a { color:var(--accent); }
   h1 { font-size:1.8rem; margin:0 0 4px; }
   h2 { font-size:1.15rem; margin:32px 0 8px; }
+  li { margin:6px 0; }
+  ul { padding-left:22px; }
+  code { font-size:.9em; overflow-wrap:anywhere; }
   .sub { color:var(--subtext); margin:0 0 24px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Privacy</h1>
-  <p class="sub">FRIDAY's browser extension. Updated 23 November 2026.</p>
+  <p class="sub">The FRIDAY desktop app for Windows and Linux, and its browser extension. Updated 1 January 2027.</p>
 
-  <h2>What the extension reads</h2>
-  <p>When you ask FRIDAY about the page you're on, the extension reads the tab in front: its title, its address, any text you have selected and the page's text. It reads nothing else, never on its own, and never from a private window.</p>
+  <p>FRIDAY runs on your computer. It has no account and no server of its own: its makers receive nothing from it, with no analytics, tracking, advertising or crash reports. To answer you, FRIDAY does send your question to an AI service, unless you use a model on your own computer. This page says what it reads, what it keeps, what it sends and to whom, and how to stop or delete each.</p>
 
-  <h2>Where it goes</h2>
-  <p>The extension hands what it read to the FRIDAY app on the same computer, through the browser's native messaging. The extension itself sends nothing to any server.</p>
-  <p>FRIDAY adds it to your question and sends both to the AI you chose in FRIDAY: its free default models, a provider you gave your own key for, or a model running on your computer. FRIDAY doesn't keep the page; its record of what it sent where is on your computer, in FRIDAY's egress log.</p>
+  <h2>What FRIDAY reads</h2>
+  <ul>
+    <li><b>Your questions</b>, typed or spoken.</li>
+    <li><b>Selected text</b>, when you ask about a selection, with the name of the app and its window title. You can turn the app and title off.</li>
+    <li><b>Your screen</b>, when you ask about it: the text of the window or web page in front, or a screenshot when there isn't enough text. Reading a window's text is on by default and can include words scrolled out of view; you can turn it off. Words in a picture can also be read on your computer and sent in place of the picture.</li>
+    <li><b>Files</b> you name or drop into a question.</li>
+    <li><b>Your microphone</b>, once you have set up talking: when you press the ask key (a short tap keeps nothing), while you hold it, and for a spoken reply or dictation. If you turn on the wake word or captions, it listens until you turn that off. Speech is turned into text on your computer.</li>
+    <li><b>App and system events</b>, such as the app in front, whether a call is on, or an app that crashed, for features that react to them. These notes stay on your computer.</li>
+    <li><b>Accounts you connect</b>, such as mail, calendar, chat or GitHub. Each is off until you set it up, and some exist only on Linux.</li>
+    <li><b>Keys for AI services</b> that you add.</li>
+  </ul>
+  <p>Windows that look private (password managers, private browsing, banks, and any you add) are left out: their screenshot and selected text are not sent. This goes by the app's name and title, so it can miss one.</p>
 
-  <h2>What isn't collected</h2>
-  <p>No accounts, no analytics, no tracking, no selling or sharing of data. FRIDAY's makers receive nothing from the extension.</p>
+  <h2>What is sent, and to whom</h2>
+  <p><b>The AI service that answers.</b> It gets your question and what that question needs: the selection, screenshot, page or file you asked about, earlier turns of the conversation, things you asked FRIDAY to remember, and a few facts about your computer. Keys, passwords and tokens that FRIDAY recognises in text are masked first. That check can miss some.</p>
+  <ul>
+    <li><b>If you add your own key</b>, that service is tried first. If it fails, FRIDAY goes on to the free services below, with the same question and whatever goes with it.</li>
+    <li><b>If you connect a coding agent's account</b>, such as Claude Code or Codex, it can answer too, and gets text only.</li>
+    <li><b>If you add nothing</b>, FRIDAY uses a model on your computer if it finds one in Ollama, and free services that need no account: OpenCode Zen, Kilo and OVHcloud. They can get screenshots and selected text too. On Linux, if all of them fail, a plain typed question with nothing added can go to apisfreellm.com, which names no operator and reads and records what it gets. You can turn that one off.</li>
+    <li><b>If the first service is slow</b>, on Linux a typed question may also go to a second one, which can be a free service even when you use your own key. You can turn this off.</li>
+    <li><b>Other free services</b> are used only if you turn them on.</li>
+    <li><b>If you use a model on your computer</b> with private mode on, questions are not sent to any online AI service.</li>
+  </ul>
+  <p>Free services may keep what you send and may use it for training. For anything private, use your own key or a model on your computer.</p>
+  <p><b>Other places FRIDAY contacts:</b></p>
+  <ul>
+    <li>Web search (DuckDuckGo, Wikipedia, or Brave or SearXNG if you set them up): your search words. Questions about weather, news, scores or prices search by themselves; you can turn that off.</li>
+    <li>Web pages you name or ask FRIDAY to watch or open, and sites a task you give it needs, such as YouTube, Hacker News, GitHub or an AI chat site. If you turn on the page-reader fallback, r.jina.ai gets the page's address.</li>
+    <li>OpenCode Zen and Kilo, when FRIDAY starts: a request for their list of models, with your key for that service if you added one, and no question or other data. The same goes for Empero if you added its key.</li>
+    <li>GitHub: on Windows, a check for a new version a minute after FRIDAY starts, which you can turn off, and the update if you say yes.</li>
+    <li>Hugging Face, GitHub and Ollama: downloads of voices, models and extras you choose to install.</li>
+    <li>On Linux, your package manager's servers for updates, and your own GitHub repository if you set up the encrypted backup.</li>
+    <li>Accounts, phones, coding agents and add-on tools you connect: what you ask FRIDAY to do with them.</li>
+  </ul>
+  <p>Every service you reach sees your internet address, as any website does. Each one handles what it receives under its own privacy policy, in the countries where it runs, and FRIDAY can't delete data there. FRIDAY never sells your data.</p>
 
-  <h2>Questions</h2>
-  <p>FRIDAY is open source: <a href="https://github.com/sreevarshan-xenoz/project-friday">github.com/sreevarshan-xenoz/project-friday</a>. Ask in its issues.</p>
+  <h2>What is kept on your computer</h2>
+  <p>On Windows the files are in <code>%LOCALAPPDATA%\friday</code> and <code>%APPDATA%\friday</code>. On Linux they are in your own state, config, data and cache folders, under <code>friday</code>. The cache holds the text of folders you let FRIDAY search.</p>
+  <ul>
+    <li>Your last 50 questions, and FRIDAY's answers: until you delete them on Windows, and up to about 4 MB on Linux. The selection or screen capture you asked about is not saved with them, but an answer can quote it.</li>
+    <li>Recent conversations. One that has been idle for a day is removed the next time FRIDAY starts.</li>
+    <li>Things you asked FRIDAY to remember, its memory journal and day summaries, until you delete them. The journal and recent conversations can include the selected text, page or file you asked about.</li>
+    <li>A log of what was sent: time, service or website, size and kind, never the words. About 1 MB, newest kept.</li>
+    <li>A log of actions FRIDAY took, until you delete it. It includes the start of the question that led to each action, and details such as a window's title.</li>
+    <li>Tasks you schedule and pages you ask it to watch, until you remove them, and copies of files it changed, so you can undo the last 20 changes.</li>
+    <li>Short notes FRIDAY makes on how its answers went, for 30 days.</li>
+    <li>On Linux, your last 20 dictations, and your last 200 copied texts if you turn on clipboard history.</li>
+    <li>Technical logs, such as speed, errors and apps that crashed.</li>
+    <li>Finished coding-agent runs and wrong-answer reports, for 30 days.</li>
+    <li>On Linux, if you turn it on, the text of windows you looked at: 3 hours, or 24 hours or 7 days if you choose.</li>
+    <li>Voice recordings: only a temporary file while speech is turned into text, then deleted. On Linux, if you turn on speaker labels for meeting notes, the recording stays until the notes are written.</li>
+    <li>Your keys: in Windows Credential Manager, or in FRIDAY's settings file if Windows refuses them. On Linux, in FRIDAY's settings file or your desktop keyring.</li>
+  </ul>
+
+  <h2>Your choices</h2>
+  <ul>
+    <li><b>Choose who answers.</b> Settings, AI: a free service, your own key, or a model on your computer.</li>
+    <li><b>Private mode.</b> Blocks online AI services, web searches, page reading and add-on tools. It needs a model on your computer to answer. Update checks, installs you approve, pages opened in your own browser, and mail or calendar commands you run yourself can still go online.</li>
+    <li><b>Stop everything.</b> The panic switch stops goals, agents, scheduled tasks and listening until you turn it off.</li>
+    <li><b>See what was sent.</b> Settings, Privacy, "What left this PC" on Windows; <code>friday sent</code> on Linux. It covers questions to AI services and most other connections, but not update checks, some web steps in longer tasks, add-on tools, or what coding agents send themselves.</li>
+    <li><b>Withdraw a choice.</b> Features have their own switch in Settings, and you can remove a key or account at any time.</li>
+    <li><b>Be asked first.</b> FRIDAY asks before it spends money, sends something as you, deletes or overwrites, or installs. It can act without asking where you have given permission first, such as a spending allowance, a calendar or an add-on tool. All of those are off until you allow them.</li>
+  </ul>
+
+  <h2>Deleting your data</h2>
+  <ul>
+    <li><b>Windows:</b> Settings, Privacy. "Forget saved data" deletes answers, questions, the sent log, the conversation and memory. "Remove my FRIDAY data" deletes both folders with everything in them. Uninstalling keeps the folders, so remove them first.</li>
+    <li><b>Windows keys:</b> keys in Credential Manager are not deleted with the folders. Remove them in Windows' Credential Manager.</li>
+    <li><b>Linux:</b> <code>friday forget</code> deletes answers, memory and the logs of what was sent and done. <code>friday uninstall --purge</code> deletes FRIDAY's state, settings, data and cache folders. Keys you moved to your desktop keyring stay there until you remove them.</li>
+    <li><b>Data an online service holds:</b> ask that service.</li>
+  </ul>
+
+  <h2>The browser extension</h2>
+  <p>When you ask FRIDAY about the page you're on, the extension reads the tab in front: its title, its address, any text you have selected and the page's text. It reads nothing else, never on its own, and never from a private window. It hands this to the FRIDAY app on the same computer and sends nothing to any server itself. FRIDAY then treats it like any other question, as described above, so its memory on your computer can include the page's text.</p>
+
+  <h2>Changes and questions</h2>
+  <p>When FRIDAY's handling of data changes, this page changes with it, and the date at the top moves. <a href="https://github.com/sreevarshan-xenoz/project-friday/commits/dev/site/privacy.html">Every earlier version</a> is public. FRIDAY is open source, and the <a href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/docs/Security.md#what-leaves-this-machine">full list of what can leave your computer</a> is in its security notes.</p>
+  <p>Ask questions in <a href="https://github.com/sreevarshan-xenoz/project-friday/issues">the project's issues</a>. Issues are public, so leave out anything personal.</p>
   <p><a href="./">Back to FRIDAY</a></p>
 </main>
 </body>

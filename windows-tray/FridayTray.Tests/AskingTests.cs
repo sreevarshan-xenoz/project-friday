@@ -77,7 +77,7 @@ public class AskingTests
     {
         var r = Asking.BuildFollowUp("give an example", "A monad wraps a value.");
         Assert.Equal("give an example\n\n[follow-up]\nThis follows up on my previous question and your answer:\n\"\"\"\nA monad wraps a value.\n\"\"\"", r);
-        Assert.DoesNotContain(new string('x', Asking.MaxFollowUpContextChars + 1), Asking.BuildFollowUp("q", new string('x', 9000)));
+        Assert.DoesNotContain(new string('x', Asking.MaxFollowUpContextChars + 1), Asking.BuildFollowUp("q", new string('x', 15000)));
     }
 
     [Fact]
@@ -137,9 +137,11 @@ public class AskingTests
     [Fact]
     public void Request_caps_context_length()
     {
-        var r = Asking.BuildRequest("q", new string('x', 9000));
-        Assert.Contains(new string('x', Asking.MaxContextChars) + "\n\"\"\"", r);
+        var r = Asking.BuildRequest("q", new string('x', 15000));
+        Assert.Contains(new string('x', Asking.MaxContextChars) + "\n" + Asking.Cut + "\n\"\"\"", r);
         Assert.DoesNotContain(new string('x', Asking.MaxContextChars + 1), r);
+        var emoji = Asking.BuildRequest("q", new string('x', Asking.MaxContextChars - 1) + "😀 and more");
+        Assert.DoesNotContain(emoji, char.IsSurrogate);
     }
 
     [Fact]

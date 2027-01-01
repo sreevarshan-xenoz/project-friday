@@ -72,6 +72,7 @@ PackageVersion: $Version
 PackageLocale: en-US
 Publisher: Project FRIDAY
 PublisherUrl: https://github.com/sreevarshan-xenoz/project-friday
+PrivacyUrl: https://sreevarshan-xenoz.github.io/project-friday/privacy.html
 PackageName: FRIDAY
 PackageUrl: https://github.com/sreevarshan-xenoz/project-friday
 License: AGPL-3.0-only

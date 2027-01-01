@@ -570,6 +570,8 @@ Step 14: the pet's anchored ask and hold-to-talk (pet-bubble)
   pet never starts anything in those states); the box is drawn at a fixed 320 x 64 with the same 200 px gap rule.
   Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve) and
   pet-agents' coding-agent count badge.
+  Since 0.33.9 a click opens the box with pet-bubble off too (the switch is hold-to-talk's) and the box has a
+  close button.
 
 Step 15: the living pet (pet-living)
   FRIDAY Shell's pet, with pet-living on (and pet-life), is a living Cookie: a baby that grows into a teen with its
