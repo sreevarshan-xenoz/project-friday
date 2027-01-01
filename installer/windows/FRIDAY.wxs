@@ -207,6 +207,9 @@
                   ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot; &amp; for /l %i in (1,1,3) do @(ping -n 6 127.0.0.1 &gt;nul &amp; [System64Folder]tasklist.exe | [System64Folder]find.exe &quot;friday-tray&quot; &gt;nul &amp;&amp; exit || start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;)"
                   Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
+      <!-- WiX closes the programs just before InstallFiles, which is after RemoveFiles: an
+           uninstall took the files from under a running FRIDAY and left its folder behind. -->
+      <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="RemoveFiles" />
       <Custom Action="RemoveUserData" After="RemoveFiles"
               Condition="REMOVEDATA = &quot;1&quot; AND REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveEmptyFolders" After="RemoveFolders"

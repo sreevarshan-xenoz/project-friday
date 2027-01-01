@@ -526,8 +526,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh tests/hardware/livebench.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Uninstall silently
+      - name: Uninstall silently, with FRIDAY open
         run: |
+          if (-not (Get-Process friday-tray -ErrorAction SilentlyContinue)) { Start-Process "$env:LOCALAPPDATA\Programs\FRIDAY\friday-tray.exe" -WorkingDirectory $env:USERPROFILE; Start-Sleep 20 }
+          if (-not (Get-Process friday-tray -ErrorAction SilentlyContinue)) { throw "the tray is not running, so this would not test closing it" }
           $p = Start-Process msiexec -ArgumentList '/x', '${{ steps.build.outputs.msi }}', '/qn', '/l*v', "$env:RUNNER_TEMP\uninstall.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
           if (Test-Path "$env:LOCALAPPDATA\Programs\FRIDAY\friday-tray.exe") { throw "files left behind" }
@@ -536,7 +538,8 @@ jobs:
           $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
           if ($run -and ($run.PSObject.Properties.Name -contains 'FRIDAY')) { throw "start-at-login entry left behind" }
           # An empty folder is not clean (the VM pass found one left): FRIDAY's own folder must be gone.
-          if (Test-Path "$env:LOCALAPPDATA\Programs\FRIDAY") { Write-Host "::warning::the install folder is still there after uninstall" }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\FRIDAY") { throw "the install folder is still there after uninstall" }
+          if (Get-Process friday-tray, friday-daemon, friday-windows-host -ErrorAction SilentlyContinue) { throw "FRIDAY is still running after uninstall" }
           Write-Host "uninstalled cleanly"
       - name: Custom install (options chosen on the command line)
         run: |
