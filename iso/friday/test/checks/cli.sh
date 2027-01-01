@@ -6250,6 +6250,13 @@ contains "foot: the file FRIDAY OS shipped before the marks gets them" "$(cat "$
 { grep -v '^# friday colours: ' "$skft"; echo "pad=5x5"; } >"$ft"; cp "$ft" "$ft.keep"
 "${th_env[@]}" bash "$F" theme apply >/dev/null
 if cmp -s "$ft" "$ft.keep"; then pass "foot: your own file without the marks is not touched"; else fail "foot: a file without the marks was changed"; fi
+for marks in "begin begin" "end begin" "begin"; do
+  { echo "[colors-dark]"; for m in $marks; do echo "# friday colours: $m"; echo "foreground=ffffff"; done; echo "# the last line"; } >"$ft"; cp "$ft" "$ft.keep"
+  "${th_env[@]}" bash "$F" theme apply >/dev/null
+  if cmp -s "$ft" "$ft.keep"; then pass "foot: broken marks ($marks) leave the file alone"; else fail "foot: broken marks ($marks) changed the file"; fi
+done
+cp "$skft" "$TH/dotfoot.ini"; ln -sf "$TH/dotfoot.ini" "$ft"; "${th_env[@]}" bash "$F" theme apply >/dev/null
+if [[ -L "$ft" ]] && grep -q " d9622b" "$TH/dotfoot.ini" && [[ -z "$(find "$TH" -name '*.friday-new')" ]]; then pass "foot: a linked file is changed where it lives"; else fail "foot: a linked foot.ini was broken"; fi
 rm -f "$ft"; "${th_env[@]}" bash "$F" theme apply >/dev/null
 [[ ! -e "$ft" ]] && pass "foot: no file, none is made" || fail "foot: a foot.ini was made"
 if find "$TH" -name '*omarchy*' | grep -q .; then fail "friday theme left stray old-engine files"; else pass "friday theme writes only FRIDAY's own files"; fi

@@ -1655,7 +1655,8 @@ friday_theme_foot() {
   if [ "$(sha256sum <"$ini" | cut -d' ' -f1)" = 81fbbe069aefd7668d4872abd988c2468a04cb499b7a87e8c2aa46ff2c6a5cf5 ]; then
     new=$(sed -e 's/^foreground=/# friday colours: begin (written by friday theme; take the two marks out to keep your own)\n&/' -e 's/^bright7=.*/&\n# friday colours: end/' <<<"$new")
   fi
-  [ "$(grep -cE '^# friday colours: (begin|end)' <<<"$new")" = 2 ] || return 0
+  # One begin, then one end: anything else would cost the lines after it.
+  [ "$(sed -nE 's/^# friday colours: (begin|end).*/\1/p' <<<"$new" | tr '\n' ' ')" = "begin end " ] || return 0
   new=$(awk -v block="foreground=$text
 background=$bg
 cursor=$bg $accent
@@ -1681,8 +1682,11 @@ bright7=$text" '
     /^# friday colours: begin/ { print; print block; skip = 1; next }
     /^# friday colours: end/ { skip = 0 }
     !skip' <<<"$new") || return 1
-  # Written over the file, not moved onto it: it may be a link into someone's dotfiles.
-  printf '%s\n' "$new" >"$ini"
+  # Written whole beside it first, so a full disk leaves the old file. It may be
+  # a link into someone's dotfiles: the file it points to is the one replaced.
+  ini=$(readlink -f "$ini") || return 1
+  cp -p "$ini" "$ini.friday-new" && printf '%s\n' "$new" >"$ini.friday-new" && mv -f "$ini.friday-new" "$ini" \
+    || { rm -f "$ini.friday-new"; return 1; }
 }
 
 # friday theme [list|set <name>|apply]
