@@ -8268,13 +8268,15 @@ friday_uninstall_resolve_targets() {
     XDG_DATA_HOME .local/share
   )
   # The cache holds the text of folders you let FRIDAY search. One kept outside
-  # your home (XDG_CACHE_HOME=/tmp/...) is named, not deleted, and stops nothing.
+  # your home (XDG_CACHE_HOME=/tmp/...) is named, not deleted, and stops nothing;
+  # so is a path that isn't a plain absolute one.
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}" cache_real
   cache_real=$(realpath -m -- "$cache" 2>/dev/null) || cache_real=""
-  if [[ "$cache_real" == "$home_real/"* ]]; then
+  if [[ "$cache" == /* && "/$cache/" != *"/../"* ]] \
+      && [[ "$cache_real" == "$home_real" || "$cache_real" == "$home_real/"* ]]; then
     specs+=(XDG_CACHE_HOME .cache)
   elif [ -e "$cache/friday" ]; then
-    echo "friday uninstall: $cache/friday is outside your home folder; delete it yourself." >&2
+    echo "friday uninstall: $cache/friday is not in a plain path inside your home folder; delete it yourself." >&2
   fi
   local -a seen=()
   local i=0 xdg_name default_rel xdg_val base base_real base_norm target target_real s dup
