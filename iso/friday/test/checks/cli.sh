@@ -5360,7 +5360,7 @@ rm -f "$CS/pocketdesk"
 [[ "$(NS_ANSWER=run conf)" == run ]] && pass "confirm: works with no Pocketdesk at all" || fail "confirm: no Pocketdesk"
 # Asked by voice: after a chime, a spoken "run" or "cancel" answers it; a
 # thing that can't be undone can only be cancelled by voice.
-eval "$(sed -n '/^friday_yes_no() {/,/^}/p;/^friday_chime() {/,/^}/p;/^friday_irreversible() {/,/^}/p;/^friday_feature_on() {/p;/^friday_features_file() {/p;/^friday_voice_ready() {/p;/^friday_voice_model() {/p;/^friday_whisper() {/p' "$F")"
+eval "$(sed -n '/^friday_yes_no() {/,/^}/p;/^friday_chime() {/,/^}/p;/^friday_irreversible() {/,/^}/p;/^friday_feature_on() {/,/^}/p;/^friday_features_file() {/p;/^friday_voice_ready() {/p;/^friday_voice_model() {/p;/^friday_whisper() {/p' "$F")"
 [[ "$(friday_yes_no " Yes.")" == run && "$(friday_yes_no "Run it!")" == run && "$(friday_yes_no "Cancel.")" == cancel ]] && pass "spoken yes/run/cancel are answers" || fail "friday_yes_no"
 if friday_yes_no "yes and delete the rest" >/dev/null; then fail "a longer sentence counted as yes"; else pass "only a whole yes or no is an answer"; fi
 mkdir -p "$HOME/.local/share/friday/whisper"; head -c 100 /dev/zero >"$HOME/.local/share/friday/whisper/ggml-base.en.bin"
