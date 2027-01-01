@@ -718,6 +718,91 @@ impl ActionAdapter for BrowserAdapter {
 #[cfg(test)]
 pub(crate) static BROWSER_LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A tiny route table for the live redirect tests: each route maps a request
+/// path to a status, optional `Location`, and body. Every request increments a
+/// per-path hit counter so tests can prove a denied target was never contacted
+/// and an allowed hop was followed exactly once.
+#[cfg(test)]
+struct CountingServer {
+    addr: std::net::SocketAddr,
+    hits: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct Route {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+#[cfg(test)]
+impl CountingServer {
+    async fn start(routes: impl FnOnce(u16) -> Vec<(&'static str, Route)>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let routes: std::collections::HashMap<String, Route> = routes(addr.port())
+            .into_iter()
+            .map(|(p, r)| (p.to_string(), r))
+            .collect();
+        let hits: Arc<Mutex<std::collections::HashMap<String, usize>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let hits_for_task = hits.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let routes = routes.clone();
+                    let hits = hits_for_task.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                        let request_line = String::from_utf8_lossy(&buf);
+                        let path = request_line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/")
+                            .to_string();
+                        *hits.lock().await.entry(path.clone()).or_insert(0) += 1;
+                        let route = routes.get(&path).cloned().unwrap_or(Route {
+                            status: 404,
+                            location: None,
+                            body: "not found".to_string(),
+                        });
+                        let reason = match route.status {
+                            302 => "Found",
+                            404 => "Not Found",
+                            _ => "OK",
+                        };
+                        let mut head = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n",
+                            route.status,
+                            reason,
+                            route.body.len()
+                        );
+                        if let Some(loc) = &route.location {
+                            head.push_str(&format!("Location: {loc}\r\n"));
+                        }
+                        head.push_str("\r\n");
+                        let _ =
+                            tokio::io::AsyncWriteExt::write_all(&mut sock, head.as_bytes()).await;
+                        let _ =
+                            tokio::io::AsyncWriteExt::write_all(&mut sock, route.body.as_bytes())
+                                .await;
+                    });
+                }
+            }
+        });
+        Self { addr, hits, handle }
+    }
+
+    async fn hits(&self, path: &str) -> usize {
+        *self.hits.lock().await.get(path).unwrap_or(&0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Live-browser tests intentionally hold a std Mutex across await to serialize
@@ -1293,90 +1378,5 @@ mod tests {
             }
         });
         (format!("http://{addr}/index.html"), handle)
-    }
-}
-
-/// A tiny route table for the live redirect tests: each route maps a request
-/// path to a status, optional `Location`, and body. Every request increments a
-/// per-path hit counter so tests can prove a denied target was never contacted
-/// and an allowed hop was followed exactly once.
-#[cfg(test)]
-struct CountingServer {
-    addr: std::net::SocketAddr,
-    hits: Arc<Mutex<std::collections::HashMap<String, usize>>>,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-struct Route {
-    status: u16,
-    location: Option<String>,
-    body: String,
-}
-
-#[cfg(test)]
-impl CountingServer {
-    async fn start(routes: impl FnOnce(u16) -> Vec<(&'static str, Route)>) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("local addr");
-        let routes: std::collections::HashMap<String, Route> = routes(addr.port())
-            .into_iter()
-            .map(|(p, r)| (p.to_string(), r))
-            .collect();
-        let hits: Arc<Mutex<std::collections::HashMap<String, usize>>> =
-            Arc::new(Mutex::new(std::collections::HashMap::new()));
-        let hits_for_task = hits.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                if let Ok((mut sock, _)) = listener.accept().await {
-                    let routes = routes.clone();
-                    let hits = hits_for_task.clone();
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 4096];
-                        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
-                        let request_line = String::from_utf8_lossy(&buf);
-                        let path = request_line
-                            .split_whitespace()
-                            .nth(1)
-                            .unwrap_or("/")
-                            .to_string();
-                        *hits.lock().await.entry(path.clone()).or_insert(0) += 1;
-                        let route = routes.get(&path).cloned().unwrap_or(Route {
-                            status: 404,
-                            location: None,
-                            body: "not found".to_string(),
-                        });
-                        let reason = match route.status {
-                            302 => "Found",
-                            404 => "Not Found",
-                            _ => "OK",
-                        };
-                        let mut head = format!(
-                            "HTTP/1.1 {} {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n",
-                            route.status,
-                            reason,
-                            route.body.len()
-                        );
-                        if let Some(loc) = &route.location {
-                            head.push_str(&format!("Location: {loc}\r\n"));
-                        }
-                        head.push_str("\r\n");
-                        let _ =
-                            tokio::io::AsyncWriteExt::write_all(&mut sock, head.as_bytes()).await;
-                        let _ =
-                            tokio::io::AsyncWriteExt::write_all(&mut sock, route.body.as_bytes())
-                                .await;
-                    });
-                }
-            }
-        });
-        Self { addr, hits, handle }
-    }
-
-    async fn hits(&self, path: &str) -> usize {
-        *self.hits.lock().await.get(path).unwrap_or(&0)
     }
 }

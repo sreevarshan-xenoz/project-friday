@@ -30,7 +30,7 @@ url="https://github.com/sreevarshan-xenoz/project-friday"
 # GPL-3.0-only: FRIDAY Material (packaging/linux/material, ii-p3drovfx's desktop) and FRIDAY Pop (packaging/linux/pop,
 # Blapples' SekaiPop), licences beside them.
 license=('AGPL-3.0-only' 'GPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'openssl' 'bash' 'curl' 'jq' 'python' 'fuzzel' 'libnotify' 'wl-clipboard' 'hicolor-icon-theme')
+depends=('libgcc' 'libstdc++' 'glibc' 'openssl' 'bash' 'curl' 'jq' 'python' 'fuzzel' 'libnotify' 'wl-clipboard' 'hicolor-icon-theme')
 makedepends=('cargo' 'git')
 optdepends=(
   'grim: ask about the screen (friday ask --screen)'
