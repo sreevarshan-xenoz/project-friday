@@ -61,12 +61,16 @@ impl Stub {
         std::fs::create_dir_all(&data).unwrap();
         for n in ["gh", "glab"] {
             let p = bin.join(n);
-            std::fs::write(&p, SCRIPT).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            // Copied by a child, so this process never has the script open for writing: a test
+            // thread starting a program at that moment would inherit it, and running the script
+            // would fail with "text file busy".
+            let text = root.join("stub.sh");
+            std::fs::write(&text, SCRIPT).unwrap();
+            let made = std::process::Command::new("install")
+                .args(["-m", "755"])
+                .args([&text, &p])
+                .status();
+            assert!(made.unwrap().success());
         }
         let log = root.join("calls.log");
         Stub {
