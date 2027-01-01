@@ -4830,6 +4830,7 @@ contains "voice typing keeps the words to get back" "$(bash "$F" dictations)" "w
 printf '#!/bin/bash\ncat >"%s"\n' "$W/copied" >"$S/wl-copy"; chmod +x "$S/wl-copy"
 contains "a dictation goes back on the clipboard" "$(bash "$F" dictations copy 1)" "Dictation 1 is on the clipboard"
 [[ "$(cat "$W/copied")" == *"what time is it in Tokyo"* ]] && pass "and it's the words said" || fail "the copied dictation was: $(cat "$W/copied")"
+nd=$(mkdir -p "$W/nodict"; HOME="$W/nodict" XDG_STATE_HOME="" bash "$F" dictations 2>&1); [[ "$nd" == "No dictations kept yet."* ]] && pass "no dictations yet is said, with no script error" || fail "no dictations: $nd"
 contains "a missing dictation is said" "$(bash "$F" dictations copy 9 2>&1)" "There's no dictation 9"
 [ "$(stat -c %a "$FD/dictations.jsonl")" = 600 ] && pass "kept dictations are readable only by you" || fail "dictations.jsonl mode $(stat -c %a "$FD/dictations.jsonl")"
 printf '{"ts":1,"app":"","text":"older words"}\nnot json\n' >"$FD/dictations.jsonl.pre"

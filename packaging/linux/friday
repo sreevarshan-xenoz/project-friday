@@ -8001,7 +8001,7 @@ friday_dictation_keep() { # <text> [the window where it started, as JSON]
 # The kept dictations, newest first, one JSON array (a damaged line skipped,
 # so the numbers shown are the numbers copy takes).
 friday_dictations_newest() {
-  tac "$(friday_dictations_file)" 2>/dev/null | jq -Rs '[split("\n")[] | fromjson? | select(type == "object" and (.text | type) == "string")]' 2>/dev/null || echo '[]'
+  { tac "$(friday_dictations_file)" 2>/dev/null || true; } | jq -Rs '[split("\n")[] | fromjson? | select(type == "object" and (.text | type) == "string")]' 2>/dev/null || echo '[]'
 }
 friday_dictations() { # [list | copy [n] | clear]
   local f n text all
