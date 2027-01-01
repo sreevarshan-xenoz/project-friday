@@ -1037,6 +1037,9 @@ fi
 for opt in "Aperture (a floating capsule at the top" "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Cookie (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon" "FRIDAY default (swaybg)" "Skwd-wall (beta, animated wallpapers, from the AUR)"; do
   grep -qF "$opt" "$AIROOTFS/root/configurator" && pass "installer offers: $opt" || fail "installer no longer offers: $opt"
 done
+# Settings has more pages than its window is high: the list scrolls and shows the page you are on (Health was out of reach).
+if awk '/id: nav$/ {n=NR} /model: win.pages/ {m=NR} END {exit !(n && m > n)}' "$REPO_ROOT/packaging/linux/shell/settings/SettingsWindow.qml" && grep -q 'nav.reveal(this)' "$REPO_ROOT/packaging/linux/shell/settings/SettingsWindow.qml"; then pass "the Settings page list scrolls"
+else fail "the Settings page list doesn't scroll: the last pages are cut off"; fi
 # Every look FRIDAY Shell has can be picked in the installer, and the pick is the one that gets saved.
 miss=""
 for st in $(sed -nE 's/.*readonly property var styles: \[(.*)\].*/\1/p' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" | tr -d '",'); do
