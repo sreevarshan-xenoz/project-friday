@@ -562,7 +562,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Switch(
             "Read a window's text for screen questions",
             "When you ask about your screen, FRIDAY may send the window's text instead of a screenshot, if the app offers enough of it. " +
-            "That text can include words you can't see and goes to the AI provider you use. Password fields are skipped; key-like secrets are masked. Off by default.",
+            "That text can include words you can't see and goes to the AI provider you use. Password fields are skipped; key-like secrets are masked. On by default.",
             AppSettings.ScreenTextOn(EnvFile.Load(_install.Paths.EnvFile)),
             on =>
             {

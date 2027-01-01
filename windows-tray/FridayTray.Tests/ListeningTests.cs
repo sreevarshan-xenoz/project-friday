@@ -120,6 +120,15 @@ public class WakeTests
             Assert.False(Listening.WakeOn(paths));
             Listening.SetWake(paths, true);
             Assert.True(Listening.WakeOn(paths));
+            Assert.True(Listening.WakeListens(paths));
+            // Panic closes the microphone; the switch itself stays on for after.
+            Directory.CreateDirectory(paths.StateDir);
+            var panic = Path.Combine(paths.StateDir, "panic");
+            File.WriteAllText(panic, "");
+            Assert.False(Listening.WakeListens(paths));
+            Assert.True(Listening.WakeOn(paths));
+            File.Delete(panic);
+            Assert.True(Listening.WakeListens(paths));
             Listening.SetWake(paths, false);
             Assert.False(Listening.WakeOn(paths));
         }
