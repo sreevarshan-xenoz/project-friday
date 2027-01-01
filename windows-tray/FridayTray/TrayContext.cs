@@ -1647,7 +1647,21 @@ internal sealed class TrayContext : ApplicationContext
 
     private void StopWaitingListener()
     {
-        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); }
+        if (_listener is { } waiting)
+            KillListening(waiting);
+    }
+
+    /// <summary>Ends a listening friday-ctl with the recognizer it may be running, and deletes the recording that one reads.</summary>
+    private static void KillListening(System.Diagnostics.Process p)
+    {
+        try
+        {
+            if (p.HasExited)
+                return;
+            var id = p.Id;
+            p.Kill(entireProcessTree: true);
+            _ = Task.Run(() => PressRecorder.RemoveRecordings(id));
+        }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
@@ -1679,10 +1693,7 @@ internal sealed class TrayContext : ApplicationContext
         if (p is null)
             return null;
         _listener = p;
-        void Stop()
-        {
-            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        }
+        void Stop() => KillListening(p);
         // Answered by a click (Run goes on to work in the same card) or closed:
         // the microphone closes too.
         EventHandler closed = (_, _) => Stop();
@@ -2323,17 +2334,7 @@ internal sealed class TrayContext : ApplicationContext
                 using var p = System.Diagnostics.Process.Start(psi);
                 if (p is null)
                     return;
-                // With the recognizer it may be running, and the recording that one reads.
-                using var kill = stop.Register(() =>
-                {
-                    try
-                    {
-                        var id = p.Id;
-                        p.Kill(entireProcessTree: true);
-                        _ = Task.Run(() => PressRecorder.RemoveRecordings(id));
-                    }
-                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
-                });
+                using var kill = stop.Register(() => KillListening(p));
                 _ = p.StandardError.ReadToEndAsync();
                 while (await p.StandardOutput.ReadLineAsync() is { } line)
                 {
