@@ -686,6 +686,7 @@ t0=$(date +%s); slow=$(up 'friday-git 1.0' 'friday-git 1.1' SY_SLEEP=30 FRIDAY_U
 contains "a slow link is called slow, not offline" "$slow" "the connection is slow: the package lists didn't finish in 1 s"
 [ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
 contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
+contains "a list signed by an unknown key is refused, and says so" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: friday: key "0123456789ABCDEF" is unknown')" "isn't signed by a key this computer trusts"
 contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
 # Arguments: only none or --friday-only; a typo must not become a full upgrade.
 printf 'friday-git 1.0\n' >"$U/installed"; printf 'friday-git 1.1\n' >"$U/pending"; : >"$U/calls.log"; rm -f "$U/state/last.json"
