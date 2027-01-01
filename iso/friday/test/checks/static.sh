@@ -1037,6 +1037,16 @@ fi
 for opt in "Aperture (a floating capsule at the top" "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Cookie (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon" "FRIDAY default (swaybg)" "Skwd-wall (beta, animated wallpapers, from the AUR)"; do
   grep -qF "$opt" "$AIROOTFS/root/configurator" && pass "installer offers: $opt" || fail "installer no longer offers: $opt"
 done
+# Every look FRIDAY Shell has can be picked in the installer, and the pick is the one that gets saved.
+miss=""
+for st in $(sed -nE 's/.*readonly property var styles: \[(.*)\].*/\1/p' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" | tr -d '",'); do
+  label=$(grep -oE "\"${st^} \([^\"]*\)\"" "$AIROOTFS/root/configurator" | head -1 | tr -d '"')
+  got=$(SHELL_STYLE="${label:-none}" bash -c "$(sed -n '/^  case "\$SHELL_STYLE" in/,/^  esac/p' "$AIROOTFS/root/installer"); echo \$SHELL_STYLE_ID")
+  [[ -n "$label" && "$got" == "$st" ]] || miss+=" $st"
+done
+[[ -z "$miss" ]] && pass "the installer offers and saves every FRIDAY Shell style" || fail "the installer doesn't offer or save:$miss"
+grep -q '"FRIDAY Shell Eclipse (' "$AIROOTFS/root/configurator" && grep -q '"FRIDAY Shell Eclipse"\*) SHELL_PALETTE="eclipse"' "$AIROOTFS/root/installer" \
+  && pass "the installer offers the eclipse colours" || fail "the installer doesn't offer the eclipse colours"
 grep -q 'FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"' "$AIROOTFS/root/installer" \
   && grep -q 'aur:skwd-suite-bin' "$AIROOTFS/root/installer" \
   && grep -q 'aur:skwd-lens-model' "$AIROOTFS/root/installer" \
