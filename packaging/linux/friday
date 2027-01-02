@@ -5192,7 +5192,7 @@ friday_wrong() {
   if [ -z "$reason" ]; then
     reason=$(printf '%s\n' "Wrong" "Didn't answer what I asked" "Didn't use what I selected or showed" \
         "Too slow" "Refused or failed for no good reason" "Made something up" \
-      | fuzzel --dmenu --prompt="What was wrong › " --width=50 --lines=6 --placeholder="pick or type") || return 0
+      | friday_box --dmenu --prompt="What was wrong › " --width=50 --lines=6 --placeholder="pick or type") || return 0
   fi
   [ -n "${reason// /}" ] || return 0
   mkdir -p "$dir" && chmod 700 "$dir"
@@ -6917,7 +6917,7 @@ friday_hold() {
       # What was heard, to edit or drop before it's used (friday voice preview on).
       if [ -e "$(friday_voice_preview_flag)" ] && friday_feature_on voice-preview && command -v fuzzel >/dev/null 2>&1; then
         pill dismiss || true
-        text=$(fuzzel --dmenu --prompt-only="Heard › " --search="$text" --width=60 \
+        text=$(friday_box --dmenu --prompt-only="Heard › " --search="$text" --width=60 \
           --placeholder="Edit what was heard, Enter to use it, Esc to drop it" </dev/null) || return 0
         [ -n "${text//[[:space:]]/}" ] || return 0
       fi
@@ -7259,6 +7259,8 @@ friday_panic() {
       [ -e "$f" ] || printf '%s\n' "${was[@]}" >"$f"
       # Reflexes stay off after panic off until the person says friday reflex on.
       : >"$(dirname "$f")/reflexes-stopped"
+      # The voice first, beside the rest: stopping the services takes about a second.
+      friday-ctl say --stop >/dev/null 2>&1 &
       [ "${#units[@]}" -eq 0 ] || systemctl --user stop "${units[@]}" 2>/dev/null || true
       for arg in "${ctls[@]}"; do
         read -r -a _ctl_args <<<"$arg"
@@ -7663,7 +7665,7 @@ friday_paste_as() {
   addr=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null || true)
   pick=$(printf '%s\n' ${first:+"$first"} "As a bullet list" "As JSON" "As a Markdown table" "Cleaned up (spacing, line breaks, typos)" \
       "Shorter" "More formal" "Translated to English" \
-    | fuzzel --dmenu --prompt="Paste › " --width=60 --lines=7 \
+    | friday_box --dmenu --prompt="Paste › " --width=60 --lines=7 \
       --placeholder="\"$(tr '\n\t' '  ' <<<"$clip" | cut -c1-40)…\" · pick or type how") || return 0
   [ -n "${pick// /}" ] || return 0
   if [ -n "$first" ] && [ "$pick" = "$first" ]; then friday_replace_selection "$1" "$addr" terminals; return 0; fi
@@ -7807,7 +7809,7 @@ friday_clips_pick() {
     return 0
   fi
   addr=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' 2>/dev/null || true)
-  pick=$(printf '%s\n' "$rows" | fuzzel --dmenu --prompt="Clips › " --width=70 --lines=12 \
+  pick=$(printf '%s\n' "$rows" | friday_box --dmenu --prompt="Clips › " --width=70 --lines=12 \
     --placeholder="type to search, ;name for a snippet") || return 0
   key="${pick%%  *}"
   if [[ "$key" == \;* ]]; then
@@ -9312,6 +9314,13 @@ friday_llama_kv_args() {
   return 0
 }
 
+# The ask box (fuzzel) in FRIDAY's colours, unless the person has their own.
+friday_box() {
+  local look="$FRIDAY_SHARE_DIR/fuzzel.ini"
+  if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/fuzzel/fuzzel.ini" ] || [ ! -f "$look" ]; then fuzzel "$@"
+  else fuzzel --config "$look" "$@"; fi
+}
+
 # The graphics cards, one line each: <vendor> <device id> <kernel driver or none>.
 # Read from sysfs (never lspci, which wakes a sleeping card), so a card with no
 # driver counts too. FRIDAY_HW_ROOT points it at a fake tree, for the tests.
@@ -9416,8 +9425,9 @@ friday_local_ai_detect() {
       0x10de)
         gpu=nvidia discrete=yes vram=unknown
         if command -v nvidia-smi >/dev/null 2>&1; then
-          mem=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc 0-9 || true)
-          [[ -n "$mem" ]] && vram=$mem
+          mem=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -d ' ' || true)
+          # Not an error text: a card that dropped out names its slot, in digits.
+          [[ "$mem" =~ ^[0-9]+$ ]] && vram=$mem
         fi
         break ;;
       0x1002)
@@ -12208,19 +12218,19 @@ case "${1:-}" in
 
     if [ -z "$goal" ]; then
       if [ -n "$about" ]; then
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=60 \
+        goal=$(friday_box --dmenu --prompt-only="FRIDAY › " --width=60 \
           --placeholder="Ask about $(basename -- "$about" | cut -c1-60)" </dev/null) || exit 0
         [ -n "${goal// /}" ] || exit 0
       elif $use_region; then
         box_says "$share" "Ask about the area you picked"
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY ⬚ " --width=70 "${box[@]}" </dev/null) || exit 0
+        goal=$(friday_box --dmenu --prompt-only="FRIDAY ⬚ " --width=70 "${box[@]}" </dev/null) || exit 0
         [ -z "$sens_note" ] || sens_seen=true
       elif $use_followup; then
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=70 \
+        goal=$(friday_box --dmenu --prompt-only="FRIDAY › " --width=70 \
           --placeholder="Follow up on: $(head -n 1 <<<"$context" | sed 's/^# //' | cut -c1-50)" </dev/null) || exit 0
       elif $use_screen; then
         box_says "$share" "Ask about your screen"
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY 👁 " --width=70 "${box[@]}" </dev/null) || exit 0
+        goal=$(friday_box --dmenu --prompt-only="FRIDAY 👁 " --width=70 "${box[@]}" </dev/null) || exit 0
         [ -z "$sens_note" ] || sens_seen=true
       elif $use_selection; then
         # Quick actions, then your own prompts (one per line in
@@ -12250,7 +12260,7 @@ case "${1:-}" in
           printf '%s\n' "Summarize this" "Explain this simply" "Translate this to English" \
             "Fix the grammar and spelling; reply with only the corrected text"
           sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/prompts" 2>/dev/null || true
-        } | fuzzel --dmenu --prompt="FRIDAY › " --width=70 --lines=8 "${box[@]}") || exit 0
+        } | friday_box --dmenu --prompt="FRIDAY › " --width=70 --lines=8 "${box[@]}") || exit 0
         [ -z "$sens_note" ] || sens_seen=true
         if [[ "$goal" == "Decode here:"* ]]; then friday_transform_here "$context"; exit 0; fi
         if [[ "$goal" == "Translate offline:"* ]]; then friday_translate_here "$context"; exit 0; fi
@@ -12297,7 +12307,7 @@ case "${1:-}" in
           # @tab, @web, @file), so they work with nothing selected.
           friday_context_prompts || true
           cat "$history_file" 2>/dev/null || true; } \
-          | fuzzel --dmenu --prompt="FRIDAY › " --width=60 --minimal-lines --lines=8 \
+          | friday_box --dmenu --prompt="FRIDAY › " --width=60 --minimal-lines --lines=8 \
           --placeholder="Ask anything${agent_folder:+ · agents work in $agent_folder unless you name a folder} · Shift+Enter sends your text as typed") || exit 0
         if [ -n "$suggestions" ]; then
           picked=$(awk -F'\t' -v g="$goal" '$1 == g { print $2 "\t" $3; exit }' <<<"$suggestions")
@@ -12346,7 +12356,7 @@ case "${1:-}" in
         fi
       else
         agent_folder=$(friday_agent_folder)
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=60 \
+        goal=$(friday_box --dmenu --prompt-only="FRIDAY › " --width=60 \
           --placeholder="Ask anything${agent_folder:+ · agents work in $agent_folder unless you name a folder}" </dev/null) || exit 0
       fi
     fi
@@ -12488,7 +12498,7 @@ case "${1:-}" in
         && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
       sel=$(timeout 1 wl-paste --primary --no-newline 2>/dev/null | head -c 200 || true)
       pick=$({ [ -z "${sel//[[:space:]]/}" ] || echo "The text I selected"; echo "The window in front"; echo "Just my words"; } \
-        | fuzzel --dmenu --prompt="“this” = " --width=50 --lines=3 --placeholder="Which do you mean? (a window or selection goes to your AI provider)") || exit 0
+        | friday_box --dmenu --prompt="“this” = " --width=50 --lines=3 --placeholder="Which do you mean? (a window or selection goes to your AI provider)") || exit 0
       case "$pick" in
         "The text I selected") rm -rf "$lookups"; exec bash "$0" ask --selection "$goal" ;;
         "The window in front") rm -rf "$lookups"; exec bash "$0" ask --screen "$goal" ;;

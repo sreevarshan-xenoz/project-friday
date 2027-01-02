@@ -31,7 +31,8 @@ Singleton {
       let when = "";
       const m = k < lines.length ? lines[k].match(/^_(.+)_$/) : null;
       if (m) { when = m[1]; k++; }
-      while (k < lines.length && (lines[k].trim() === "" || lines[k].startsWith("> "))) k++;
+      while (k < lines.length && (lines[k].trim() === "" || lines[k].startsWith("> ")
+        || /^_(failed|On this computer · nothing was sent|project: .*)_$/.test(lines[k]))) k++;
       let body = lines.slice(k).join("\n");
       const details = body.indexOf("\n<details>");
       if (details !== -1) body = body.slice(0, details);

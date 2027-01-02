@@ -65,8 +65,11 @@ if [[ -s "$K/apply.sh" ]] && KEYBOARD=uk bash -c "source '$ROOT/friday-tui.sh'; 
     got=$(lua -e "
       local real = io.open
       io.open = function(p, m) if p == '/etc/vconsole.conf' then p = '$K/root/etc/vconsole.conf' end return real(p, m) end
-      hl = { config = function(t) print(t.input.kb_layout .. '/' .. t.input.kb_variant) end, window_rule = function() end }
-      dofile('$REPO_ROOT/packaging/linux/hyprland/input.lua')" 2>&1 | head -1)
+      hl = { config = function(t) print(t.input.kb_layout .. '/' .. t.input.kb_variant) end, window_rule = function() end,
+        device = function(d) print(d.name .. ' ' .. d.repeat_rate) end }
+      dofile('$REPO_ROOT/packaging/linux/hyprland/input.lua')" 2>&1)
+    [[ "$got" == *"hl-virtual-keyboard-wtype 0"* ]] && pass "voice typing's keyboard never repeats a key" || fail "input.lua printed: $got"
+    got=$(head -1 <<<"$got")
     [[ "$got" == "gb/" ]] && pass "Hyprland (FRIDAY's input.lua) types gb" || fail "Hyprland's layout: $got"
   else skip "Hyprland's layout (needs lua)"; fi
 else fail "the installer's keyboard block runs"; fi

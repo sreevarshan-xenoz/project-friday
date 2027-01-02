@@ -67,6 +67,10 @@ hl.config({
   },
 })
 
+-- Voice typing types with wtype: no key repeat on its keyboard, or a desktop that
+-- stalls for a moment doubles letters ("Pleaseee").
+hl.device({ name = "hl-virtual-keyboard-wtype", repeat_rate = 0 })
+
 -- Terminal scroll speed tuning for touchpads.
 hl.window_rule({ match = { class = "(Alacritty|kitty|foot)" }, scroll_touchpad = 1.5 })
 hl.window_rule({ match = { class = "com.mitchellh.ghostty" }, scroll_touchpad = 0.2 })
