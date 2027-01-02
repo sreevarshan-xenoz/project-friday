@@ -2992,8 +2992,22 @@ pub fn thread_markdown(path: &std::path::Path, id: &str) -> Option<String> {
     Some(out)
 }
 
+/// A question as a conversation keeps it on disk. That it came with text from outside stays
+/// known: a follow-up's actions ask first because of it ([`carries_quoted_text`]).
+fn kept_on_disk(goal: &str) -> String {
+    let own = friday_goal_execution::planning::without_outside_text(goal);
+    if carries_quoted_text(goal) && !carries_quoted_text(&own) {
+        return format!("{own}\n\nUse this text as context:\n(not kept)");
+    }
+    own
+}
+
 fn save_conversations(path: &std::path::Path, sessions: &HashMap<String, SessionContext>) {
-    let Ok(body) = serde_json::to_vec(sessions) else {
+    let mut sessions = sessions.clone();
+    for turn in sessions.values_mut().flat_map(|s| s.history.iter_mut()) {
+        turn.goal = kept_on_disk(&turn.goal);
+    }
+    let Ok(body) = serde_json::to_vec(&sessions) else {
         return;
     };
     let tmp = path.with_extension("tmp");
