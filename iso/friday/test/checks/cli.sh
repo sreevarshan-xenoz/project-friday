@@ -4865,6 +4865,9 @@ if grep -q "must not open" "$LOG"; then fail "an empty recording from a real hol
 cp "$S/wpctl" "$S/wpctl-ok"; printf '#!/bin/sh\n[ "$1" = inspect ] && exit 3\nexit 0\n' >"$S/wpctl"
 : >"$LOG"; PW_EMPTY=1 bash "$F" hold start; sleep 0.9; PW_EMPTY=1 bash "$F" hold end; sleep 0.3
 contains "hold: no microphone: says so" "$(cat "$LOG")" "I can't find a microphone"
+printf '#!/bin/sh\n[ "$1" = inspect ] && exit 2\nexit 0\n' >"$S/wpctl"
+: >"$LOG"; PW_EMPTY=1 bash "$F" hold start; sleep 0.9; PW_EMPTY=1 bash "$F" hold end; sleep 0.3
+contains "hold: a sound system that does not answer is not a missing microphone" "$(cat "$LOG")" "I didn't catch that"
 mv -f "$S/wpctl-ok" "$S/wpctl"
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 # (The tap just above is followed at once by more key presses: its half-second timer must not start a recording for them.)

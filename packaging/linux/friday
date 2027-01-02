@@ -6892,6 +6892,8 @@ friday_hold() {
           | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
         rc=0
       fi
+      local recorded=""
+      [ ! -s "$rec" ] || recorded=1
       friday_hold_rm "$p"
       # No words are ever logged: only why a hold was not used or not judged.
       if [ -n "$why" ]; then printf 'hold: %s\n' "$why" >>"$d/hold.log" 2>/dev/null || true; fi
@@ -6907,7 +6909,10 @@ friday_hold() {
       fi
       if [ -z "${text//[[:space:]]/}" ]; then
         pill dismiss || true
-        if command -v wpctl >/dev/null 2>&1 && ! timeout 2 wpctl inspect @DEFAULT_AUDIO_SOURCE@ >/dev/null 2>&1; then
+        # wpctl says 3 for "no such device"; anything else (slow, not running) is not that.
+        local mic=0
+        [ -n "$recorded" ] || timeout 2 wpctl inspect @DEFAULT_AUDIO_SOURCE@ >/dev/null 2>&1 || mic=$?
+        if [ "$mic" -eq 3 ]; then
           notify-send -a FRIDAY "FRIDAY" "I can't find a microphone. Connect one or choose it in the sound settings." 2>/dev/null || true
         elif [ "${2:-}" = "--type" ]; then
           notify-send -a FRIDAY "FRIDAY" "I didn't catch that. Hold Super+Shift+Y and speak." 2>/dev/null || true
