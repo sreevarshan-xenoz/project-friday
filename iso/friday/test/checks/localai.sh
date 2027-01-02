@@ -50,6 +50,9 @@ contains "NVIDIA without its driver: VRAM unknown" "$d" "vram_mb=unknown"
 printf '#!/bin/sh\necho "NVIDIA-SMI has failed" >&2; exit 9\n' >"$S/nvidia-smi"; chmod +x "$S/nvidia-smi"
 d=$(FRIDAY_HW_ROOT="$hw_nv" bash "$F" local-ai detect)
 contains "nvidia-smi failing (no driver) is not an error" "$d" "vram_mb=unknown"
+printf '#!/bin/sh\necho "Unable to determine the device handle for GPU0000:01:00.0: Unknown Error"\n' >"$S/nvidia-smi"
+d=$(FRIDAY_HW_ROOT="$hw_nv" bash "$F" local-ai detect)
+contains "a lost card's error text is not its memory" "$d" "vram_mb=unknown"
 printf '#!/bin/sh\necho 4096\n' >"$S/nvidia-smi"
 d=$(FRIDAY_HW_ROOT="$hw_nv" bash "$F" local-ai detect)
 contains "NVIDIA VRAM from nvidia-smi" "$d" "vram_mb=4096"

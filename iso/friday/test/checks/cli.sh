@@ -3371,6 +3371,14 @@ printf '#!/bin/sh\n[ "$1" = -p ] && { echo "400,300 1x1"; exit 0; }\necho "10,20
 : >"$LOG"; PICK="what does this do" bash "$F" ask --point; sleep 0.3
 contains "point: the clicked spot goes with the question" "$(cat "$LOG")" "context screen --yes --ask what does this do --region 400,300 1x1"
 contains "point: the box says only its text goes" "$(cat "$LOG")" "--mesg=The text of what you clicked goes to your AI provider"
+# The ask box has FRIDAY's colours, unless the person set their own.
+mkdir -p "$W/look"; : >"$W/look/fuzzel.ini"
+: >"$LOG"; PICK="colours" FRIDAY_SHARE_DIR="$W/look" bash "$F" ask; sleep 0.3
+contains "the ask box opens in FRIDAY's colours" "$(cat "$LOG")" "fuzzel --config $W/look/fuzzel.ini --dmenu"
+mkdir -p "$HOME/.config/fuzzel"; : >"$HOME/.config/fuzzel/fuzzel.ini"
+: >"$LOG"; PICK="colours" FRIDAY_SHARE_DIR="$W/look" bash "$F" ask; sleep 0.3
+if grep -q -- "--config" "$LOG"; then fail "a person's own fuzzel colours are overridden"; else pass "a person's own fuzzel colours stay"; fi
+rm -f "$HOME/.config/fuzzel/fuzzel.ini"
 bash "$F" ask "nospace left"; sleep 0.3
 contains "a question FRIDAY didn't take: its reason in words" "$(cat "$state/last-answer.md")" $'\n\nFRIDAY can\'t save to its state folder because the disk is full.'
 bash "$F" ask "hit the limit"; sleep 0.3
@@ -4591,6 +4599,7 @@ contains "panic status: not stopped" "$(pn status)" "Not stopped"
 contains "panic stops the daemon and what listens or keeps" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon friday-wake friday-recall friday-clips"
 contains "and any watch" "$(cat "$LOG")" "watch stop"
 contains "and speech" "$(cat "$LOG")" "say --stop"
+sleep 0.3; [ "$(grep -c 'say --stop' "$LOG")" -ge 2 ] && pass "the voice is told to stop at once, beside the services" || fail "panic stops the voice only after the services"
 contains "and riff's stream from the network" "$(cat "$LOG")" "riffctl keep-local"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"

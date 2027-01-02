@@ -143,6 +143,7 @@ install -Dm644 "$lin/brand/friday.svg" "$stage/share/icons/hicolor/scalable/apps
 install -Dm644 "$lin/fonts/"*.ttf -t "$stage/share/fonts/friday"
 install -Dm644 "$lin/fonts/"OFL-*.txt -t "$stage/share/licenses/friday"
 install -Dm644 "$lin"/hyprland/*.lua -t "$stage/share/friday/hyprland"
+install -Dm644 "$lin/fuzzel.ini" -t "$stage/share/friday"
 install -Dm644 "$lin/hypr/hypridle.conf" "$lin/hypr/hyprlock.conf" -t "$stage/share/friday/hypr"
 install -Dm755 "$lin/hypr/lock-info" -t "$stage/share/friday/hypr"
 install -Dm644 "$lin/niri/friday.kdl" -t "$stage/share/friday/niri"

@@ -90,8 +90,28 @@ pub fn hypr_signature() -> Option<String> {
         .and_then(|e| e.file_name().into_string().ok())
 }
 
+/// Starts an app through a launcher and waits for the launcher only: the app
+/// inherits its output, so reading that would last until the app is closed.
+fn start_app(program: &str, args: &[String]) -> Result<String, String> {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("couldn't run {program}: {e}"))?;
+    if status.success() {
+        Ok(String::new())
+    } else {
+        Err(format!("{program} failed"))
+    }
+}
+
 impl Exec for SystemExec {
     fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+        if program == "gtk-launch" {
+            return start_app(program, args);
+        }
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
         if program == "hyprctl" {
@@ -1007,6 +1027,18 @@ mod tests {
         DesktopAdapter::with_exec(stub.clone())
             .execute(ActionRequest::new("desktop", action, params))
             .await
+    }
+
+    /// The app a launcher starts inherits its output: waiting for that to end
+    /// waits for the app to be closed, and no desktop action runs meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn starting_an_app_does_not_wait_for_the_app() {
+        let began = std::time::Instant::now();
+        let args = ["-c".to_string(), "sleep 5 &".to_string()];
+        assert!(start_app("sh", &args).is_ok());
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
+        assert!(start_app("sh", &["-c".to_string(), "exit 1".to_string()]).is_err());
     }
 
     #[tokio::test]
