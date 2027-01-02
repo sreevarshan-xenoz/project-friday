@@ -5520,6 +5520,26 @@ else
   pass "private off removed exactly the 5 lines"
 fi
 contains "private off keeps other lines" "$(cat "$envf")" "FRIDAY_LOG=debug"
+# Your own local model (llama.cpp here), asked first, is back after private mode: also when it
+# was turned on twice, or its setup failed half way.
+own=$'FRIDAY_LOCAL_FIRST=1\nLLAMACPP_ENABLED=1\nLLAMACPP_BASE_URL=http://127.0.0.1:8080/v1\nLLAMACPP_MODEL=mine\nLLAMACPP_VISION=0'
+cp "$envf" "$W/env.keep"
+for how in once twice failed; do
+  printf '%s\n' "$own" >"$envf"
+  case "$how" in
+    failed) PATH="$W/pfail-ollama:$PATH" FRIDAY_HW_ROOT="$hw16" bash "$F" private on >/dev/null 2>&1 || true ;;
+    *) FRIDAY_HW_ROOT="$hw16" bash "$F" private on >/dev/null 2>&1
+       [ "$how" = once ] || FRIDAY_HW_ROOT="$hw16" bash "$F" private on >/dev/null 2>&1 ;;
+  esac
+  bash "$F" private off >/dev/null 2>&1
+  if [[ "$(sort "$envf")" == "$(sort <<<"$own")" && ! -e "$envf.before-private" ]]; then pass "private off puts your own local model back ($how)"
+  else fail "private off lost your own local model ($how): $(tr '\n' ' ' <"$envf")"; fi
+done
+# Local AI turned off while private mode is on stays off after it.
+printf '%s\n' "$own" >"$envf"; FRIDAY_HW_ROOT="$hw16" bash "$F" private on >/dev/null 2>&1
+bash "$F" local-ai off >/dev/null 2>&1; bash "$F" private off >/dev/null 2>&1
+if grep -q '^LLAMACPP_' "$envf"; then fail "private off brought back a local AI you turned off: $(tr '\n' ' ' <"$envf")"; else pass "local AI turned off in private mode stays off after it"; fi
+cat "$W/env.keep" >"$envf"
 contains "private off keeps other vars" "$(cat "$envf")" "OTHER_VAR=keepme"
 mode_off=$(stat -c %a "$envf")
 [[ "$mode_off" == 600 ]] && pass "env file mode 0600 after private off" || fail "env file mode is $mode_off, not 600"
