@@ -469,13 +469,15 @@ if need python3; then
   echo "$RL_IDLE" >"$XDG_STATE_HOME/friday/state.json"; rm -f "$HOME/.config/friday/features-off"; sleep 6
   # The goal that just ended gets its own reply line and pill: let both go first.
   timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 10
-  grim "$W/reply-idle.png" 2>/dev/null || true
+  # Twice: a single picture once had half the usual pixels, and a plain bar then looked like a line.
+  grim "$W/reply-idle.png" 2>/dev/null || true; sleep 3; grim "$W/reply-idle2.png" 2>/dev/null || true
   rl_shot on "$RL_IDLE" "" ""
   rl_shot private '{"status":"running","private":true,"current":null,"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}' "" ""
   rl_shot local "$RL_IDLE" "" "Private · nothing was sent"
   rl_shot off "$RL_IDLE" "reply-line" ""
   rm -f "$HOME/.config/friday/features-off"
-  base=$(rl_px idle); on=$(rl_px on); prv=$(rl_px private); loc=$(rl_px local); off=$(rl_px off)
+  base=$(rl_px idle); base2=$(rl_px idle2); (( base2 > base )) && base=$base2
+  on=$(rl_px on); prv=$(rl_px private); loc=$(rl_px local); off=$(rl_px off)
   (( on > base + 150 )) && pass "reply line: the answer's first sentence shows in the capsule (${on} text px vs ${base} idle)" || fail "reply line: nothing shows (${on} px vs ${base} idle)"
   (( prv < base + 60 )) && pass "reply line: private mode shows no line (${prv} px vs ${base} idle)" || fail "reply line: a line shows in private mode (${prv} px vs ${base} idle)"
   (( loc < base + 60 )) && pass "reply line: a private answer shows no line (${loc} px vs ${base} idle)" || fail "reply line: a line shows for a private answer (${loc} px vs ${base} idle)"
