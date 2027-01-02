@@ -9789,12 +9789,10 @@ friday_timer_start() {
   local secs="$1" label="$2" body="$3" f end u n
   f=$(friday_timer_file); u=$(friday_timer_units); mkdir -p "$(dirname "$f")" "$u"
   end=$(( $(date +%s) + secs ))
-  # Lines whose time has passed go.
-  [ -f "$f" ] && awk -F'\t' -v now="$(date +%s)" '$1 > now' "$f" >"$f.$$" && mv -f "$f.$$" "$f"
-  # A number no other reminder has, or had lately.
+  # A number no other reminder has, or had lately: whoever creates its file has it.
+  # The words stay in there, out of the unit file, where % and quotes mean something.
   n=$(( $(date +%s%N) / 1000000 % 100000000 ))
-  # The words stay out of the unit file, where % and quotes mean something.
-  (umask 077; printf '%s\n%s\n' "$end" "$body" >"$f.$n")
+  until (umask 077; set -C; printf '%s\n%s\n' "$end" "$body" >"$f.$n") 2>/dev/null || [ ! -e "$f.$n" ]; do n=$((n + 1)); done
   printf '[Unit]\nDescription=FRIDAY reminder\n\n[Service]\nType=oneshot\nExecStart="%s" timers fire %s\n' "$(command -v friday || readlink -f "$0")" "$n" >"$u/friday-timer-$n.service"
   printf '[Unit]\nDescription=FRIDAY reminder\n\n[Timer]\nOnCalendar=%s\nAccuracySec=1s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
     "$(date -u -d "@$end" '+%F %T UTC')" >"$u/friday-timer-$n.timer"
@@ -9805,12 +9803,24 @@ friday_timer_start() {
       sleep "$secs"
       notify-send -a FRIDAY -u critical -- "Timer" "$body"
       # Its own line goes; the others stay.
-      sed -i "/^$end\t$BASHPID\t/d" "$f" 2>/dev/null || true
+      friday_timer_unlist "$BASHPID"
     ) </dev/null >/dev/null 2>&1 &
     n=$!
     disown 2>/dev/null || true
   fi
-  printf '%s\t%s\t%s\n' "$end" "$n" "$(printf '%s' "$label" | tr '\t\n' '  ' | cut -c1-80)" >>"$f"
+  label=$(printf '%s' "$label" | tr '\t\n' '  ' | cut -c1-80)
+  # Lines whose time has passed go.
+  (
+    flock 9; touch "$f"
+    awk -F'\t' -v now="$(date +%s)" '$1 > now' "$f" >"$f.tmp"
+    printf '%s\t%s\t%s\n' "$end" "$n" "$label" >>"$f.tmp"
+    mv -f "$f.tmp" "$f"
+  ) 9>"$f.lock"
+}
+# Takes reminder <number>'s line off the list.
+friday_timer_unlist() {
+  local f; f=$(friday_timer_file)
+  ( flock 9; sed -i "/^[0-9]*\t$1\t/d" "$f" ) 9>"$f.lock" 2>/dev/null || true
 }
 # Takes reminder <number>'s systemd timer and its words away.
 friday_timer_drop() {
@@ -9845,7 +9855,7 @@ friday_timers() {
         pkill -P "$pid" sleep 2>/dev/null || true
         kill "$pid" 2>/dev/null || true
       fi
-      sed -i "/^[0-9]*\t$pid\t/d" "$f"
+      friday_timer_unlist "$pid"
       echo "Timer cancelled." ;;
     fire)
       pid=${2:-}
@@ -9856,7 +9866,7 @@ friday_timers() {
       # Right after login the desktop may not take notifications yet.
       notify-send -a FRIDAY -u critical -- "Timer" "$body" 2>/dev/null \
         || { gdbus wait --session org.freedesktop.Notifications && notify-send -a FRIDAY -u critical -- "Timer" "$body"; }
-      sed -i "/^$end\t$pid\t/d" "$f" 2>/dev/null || true
+      friday_timer_unlist "$pid"
       friday_timer_drop "$pid" ;;
     *) echo "Usage: friday timers [list|cancel <number>]" >&2; return 2 ;;
   esac
