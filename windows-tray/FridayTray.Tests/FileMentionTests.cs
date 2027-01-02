@@ -175,6 +175,33 @@ public class FileMentionTests
     }
 
     [Fact]
+    public void A_long_file_is_read_far_enough_to_tell_it_was_cut()
+    {
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, new string('x', 20000));
+            var (text, error) = FileMention.ReadTextFile(tempFile);
+            Assert.Null(error);
+            Assert.True(text!.Length > Asking.MaxContextChars, "the ask says it is long");
+            Assert.Contains(Asking.Cut, Asking.BuildRequest("q", text));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Theory]
+    [InlineData(12000, false)]
+    [InlineData(12001, true)]
+    public void A_document_is_called_cut_only_when_it_was(int length, bool cut)
+    {
+        var (text, _) = FileMention.ValidateDocumentText(string.Concat(Enumerable.Repeat("ab ", 5000))[..length] + "\n");
+        Assert.Equal(cut, text!.Length > Asking.MaxContextChars);
+    }
+
+    [Fact]
     public void ReadTextFile_rejects_empty_file()
     {
         var tempFile = Path.GetTempFileName();

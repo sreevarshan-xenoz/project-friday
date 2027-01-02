@@ -508,6 +508,13 @@ mkdir -p "$W/mention"; printf 'fn main() { let x: u32 = "a"; }\n' >"$W/mention/m
 : >"$LOG"; bash "$F" ask "what's wrong in @file $W/mention/main.rs"; sleep 0.3
 contains "@file sends the file's text" "$(cat "$LOG")" "let x: u32"
 contains "and the answer says which file" "$(cat "$LOG")" "the file main.rs"
+# A long file is cut where a long selection is, and never silently. (Tamil: three bytes a letter.)
+{ printf 'தமிழ் %.0s' {1..1500}; echo NEAR-END; printf 'word %.0s' {1..4000}; echo FAR-END; } >"$W/mention/long.txt"
+: >"$LOG"; bash "$F" ask "summarise @file $W/mention/long.txt"; sleep 0.3
+contains "@file takes a long file's first 12,000 characters" "$(cat "$LOG")" "NEAR-END"
+if grep -q "FAR-END" "$LOG"; then fail "@file sent more than it says"; else pass "and no more"; fi
+contains "a cut file is told to you" "$(cat "$LOG")" "only its first 12,000 characters"
+contains "and to the model" "$(cat "$LOG")" "[… the rest was cut]"
 printf 'PK\003\004 not real' >"$W/mention/plan.docx"
 : >"$LOG"; bash "$F" ask "when is the beta in @file $W/mention/plan.docx"; sleep 0.3
 contains "@file reads a Word document through friday-ctl doc-text" "$(cat "$LOG")" "third of March"
