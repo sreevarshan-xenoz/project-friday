@@ -87,6 +87,7 @@ if [[ "\$1" == watch && ( "\$2" == until || "\$2" == gone ) ]]; then
   sleep 2; exit 0
 fi
 if [[ "\$1" == mask ]]; then
+  [ -z "\${FRIDAY_TEST_MASK_FAILS:-}" ] || exit 1
   if [[ "\$2" == - ]]; then sed 's/sk-ant-[A-Za-z0-9_-]*/[secret masked]/g'
   else shift; [[ "\$1" == -- ]] && shift; printf '%s\n' "\$*" | sed 's/sk-ant-[A-Za-z0-9_-]*/[secret masked]/g'; fi
   exit 0
@@ -2164,6 +2165,11 @@ bash "$F" feature watch-until on >/dev/null
 : >"$LOG"; bash "$F" ask "is sk-ant-api03-PLANTEDKEY123 still valid"; sleep 0.3
 if grep -q "PLANTEDKEY123" "$state/answers.md" "$state/last-answer.md" "$state/ask-history"; then fail "a planted key reached the answers or the question history"; else pass "a planted key is masked in the answers and the question history"; fi
 contains "the masked question is kept" "$(head -n 1 "$state/ask-history")" "is [secret masked] still valid"
+cp "$state/ask-history" "$W/asks.before"
+FRIDAY_TEST_MASK_FAILS=1 bash "$F" ask "is sk-ant-api03-PLANTEDKEY456 still valid"; sleep 0.3
+if cmp -s "$W/asks.before" "$state/ask-history"; then pass "the question history is left as it was"; else fail "the question history changed"; fi
+if grep -q "PLANTEDKEY456" "$state/answers.md" "$state/last-answer.md" "$state/ask-history"; then fail "a question that could not be masked was kept"; else pass "a question that can't be masked is not kept"; fi
+contains "and the kept answer says so" "$(cat "$state/last-answer.md")" "wasn't kept"
 : >"$LOG"; contains "friday answers search goes to friday-ctl" "$(bash "$F" answers search docker --since week)" "Past answers about docker"
 contains "with its words and time" "$(cat "$LOG")" "friday-ctl-answers search docker --since week"
 : >"$LOG"; bash "$F" ask "What did you tell me about docker last week?"; sleep 0.3
