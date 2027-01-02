@@ -33,7 +33,9 @@ PanelWindow {
   readonly property bool anchorHere: anchored && ax + Answer.anchorRect.width > 0 && ay + Answer.anchorRect.height > 0
                                      && ax < modelData.width && ay < modelData.height
   readonly property bool onThisScreen: anchored ? anchorHere : Shell.focusedScreen() === modelData.name
-  visible: (Answer.visible || card.height > 1) && onThisScreen
+  // An open panel takes the same place: the card waits and is back when it closes.
+  readonly property bool panelOpen: Shell.drawer !== "" && Shell.screen === modelData.name
+  visible: (Answer.visible || card.height > 1) && onThisScreen && !panelOpen
 
   anchors {
     top: anchored || !Theme.barAtBottom
