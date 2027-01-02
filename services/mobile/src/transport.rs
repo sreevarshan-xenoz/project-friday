@@ -96,6 +96,19 @@ fn busy_result(id: String) -> ServerMessage {
     }
 }
 
+/// What a client is told when its command carries a wrong token. Clients read the token from
+/// `state.json`, which the daemon can't renew when the disk was full as it started.
+fn stale_token_result(id: String) -> ServerMessage {
+    ServerMessage::CommandResult {
+        id,
+        ok: false,
+        result: serde_json::json!({
+            "error": "FRIDAY's state file is out of date, so it didn't take this. \
+                      If the disk is full, free some space. Then wait half a minute and try again.",
+        }),
+    }
+}
+
 /// How many commands' ids the server remembers across all connections (only to tell which
 /// command a `task_id` names; routing a result does not depend on it).
 const KNOWN_IDS: usize = 1024;
@@ -508,10 +521,14 @@ async fn handle_conn(
                 match msg {
                     Message::Text(t) => {
                         if !trusted {
-                            if let (Some(want), Ok(ClientMessage::Command { params, .. })) =
+                            if let (Some(want), Ok(ClientMessage::Command { id, params, .. })) =
                                 (client_token.as_deref(), protocol::decode(&t))
                             {
                                 trusted = params.get("token").and_then(|v| v.as_str()) == Some(want);
+                                if !trusted {
+                                    send(&mut ws, stale_token_result(id)).await?;
+                                    continue;
+                                }
                             }
                         }
                         handle_client_text(
@@ -990,7 +1007,10 @@ mod tests {
             params: serde_json::json!({ "token": "guess" }),
         };
         send_client(&mut client, &wrong).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // It is told its own command was refused, at once and nothing more.
+        let refused = next_text(&mut client, 2000).await.expect("no refusal");
+        assert!(refused.contains("state file is out of date"), "{refused}");
+        assert!(refused.contains("\"id\":\"1\""), "{refused}");
         let _ = outbound.send(secret());
         assert_eq!(
             next_text(&mut client, 400).await,
