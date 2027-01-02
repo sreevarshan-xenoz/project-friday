@@ -215,7 +215,7 @@ fn check_plain(
             "Keep your answer to one line under {max_len} characters."
         ));
     }
-    if friday_goal_execution::mask_secrets(text).0 != text {
+    if crate::about::holds_secret(text) {
         if let Some(rp) = refusals {
             let _ = crate::memory_refusals::record_at(
                 rp,

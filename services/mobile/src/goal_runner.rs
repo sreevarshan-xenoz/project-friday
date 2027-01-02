@@ -2029,9 +2029,7 @@ impl Tool for MemoryRememberTool {
                     None,
                     None,
                 );
-            } else if fact.contains(friday_goal_execution::MASKED_PLACEHOLDER)
-                || friday_goal_execution::mask_secrets(&fact).1 > 0
-            {
+            } else if crate::about::holds_secret(&fact) {
                 let _ = crate::memory_refusals::record_at(
                     &rpath,
                     chrono::Utc::now().timestamp(),
