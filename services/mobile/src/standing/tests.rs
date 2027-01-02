@@ -569,6 +569,19 @@ fn a_daily_task_runs_once_when_its_time_comes() {
 }
 
 #[test]
+fn a_run_dated_days_ahead_by_a_wrong_clock_does_not_stop_a_task() {
+    let now = at(2026, 11, 16, 8, 1);
+    for trigger in [daily(8, 0), Trigger::Every { minutes: 60 }] {
+        let mut t = task(trigger, at(2026, 11, 10, 20, 0));
+        t.last_run = Some(ts(at(2029, 1, 1, 8, 0)));
+        assert!(due(&t, now, ts(now), None), "{:?}", t.trigger);
+        // A clock that was a time zone ahead: it has run today.
+        t.last_run = Some(ts(at(2026, 11, 16, 13, 30)));
+        assert!(!due(&t, now, ts(now), None), "{:?}", t.trigger);
+    }
+}
+
+#[test]
 fn a_task_made_after_todays_time_waits_for_tomorrow() {
     let t = task(daily(8, 0), at(2026, 11, 16, 9, 0));
     assert!(!due(&t, at(2026, 11, 16, 9, 5), 0, None));

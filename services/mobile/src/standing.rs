@@ -631,6 +631,9 @@ pub fn due(task: &Task, now: NaiveDateTime, now_ts: i64, battery: Option<Battery
         return false;
     }
     let last = task.last_run.unwrap_or(task.created);
+    // A last run more than this ahead: the clock was wrong then (a flat battery in
+    // the PC), so it doesn't count. A clock a time zone off never runs it twice.
+    const DAY: i64 = 24 * 3600;
     match &task.trigger {
         Trigger::Daily {
             hour,
@@ -643,12 +646,18 @@ pub fn due(task: &Task, now: NaiveDateTime, now_ts: i64, battery: Option<Battery
             let Some(at) = now.date().and_hms_opt(*hour as u32, *minute as u32, 0) else {
                 return false;
             };
-            now >= at && now < at + CATCH_UP && local_naive(last) < at
+            now >= at
+                && now < at + CATCH_UP
+                && (local_naive(last) < at || local_naive(last) > now + Span::seconds(DAY))
         }
-        Trigger::Every { minutes } => now_ts - last >= i64::from(*minutes) * 60,
+        Trigger::Every { minutes } => {
+            now_ts - last >= i64::from(*minutes) * 60 || last > now_ts + DAY
+        }
         // The first look is at once (it only remembers the page).
         Trigger::PageChanges { minutes, .. } => {
-            task.last_run.is_none() || now_ts - last >= i64::from(*minutes) * 60
+            task.last_run.is_none()
+                || now_ts - last >= i64::from(*minutes) * 60
+                || last > now_ts + DAY
         }
         Trigger::BatteryBelow { percent } => {
             task.armed && battery.is_some_and(|b| !b.charging && b.percent < *percent)
