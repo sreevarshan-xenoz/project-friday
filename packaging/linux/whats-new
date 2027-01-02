@@ -6,14 +6,14 @@
 - FRIDAY no longer gets stuck after opening an app. With some apps, such as the foot terminal, the request never ended, the next question got no answer and FRIDAY could not control the desktop until that app was closed.
 - Voice typing no longer doubles letters ("Pleaseee") when the desktop stalls for a moment (Hyprland).
 - The ask box has FRIDAY's dark colours. Your own fuzzel.ini still wins.
-- The answer card steps aside while a panel is open instead of covering it.
+- The answer card is hidden while a panel is open instead of covering it.
 - `friday panic` silences the voice sooner.
-- A damaged list of standing tasks is kept as a copy and FRIDAY says so, instead of starting an empty list over it.
+- A damaged list of standing tasks is kept as a copy before a new one is saved, and `friday tasks` says it is damaged.
 - A question FRIDAY could not take, for example with a full disk, says why in words.
-- A computer clock that was wrong once no longer stops a standing task.
+- A computer clock that was once wrong by more than a day no longer stops a standing task.
 - With no microphone connected, FRIDAY says so instead of "I didn't catch that".
-- Only you can open your backup folders and the memory file.
-- The desktop card shows the last answer without raw marks, and a graphics card that dropped out is no longer given a made-up memory size.
+- New backup folders, and the memory file from its next change, can be opened only by you.
+- The desktop card no longer shows FRIDAY's own marks in the last answer, and an NVIDIA card that dropped out is no longer given a made-up memory size.
 
 ## 0.34.1
 - New windows get the keyboard again. After login, a window you opened with a key (Super+Return, for one) could not be typed into until you clicked it.
