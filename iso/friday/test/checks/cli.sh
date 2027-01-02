@@ -4586,6 +4586,8 @@ contains "panic status: not stopped" "$(pn status)" "Not stopped"
 contains "panic stops the daemon and what listens or keeps" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon friday-wake friday-recall friday-clips"
 contains "and any watch" "$(cat "$LOG")" "watch stop"
 contains "and speech" "$(cat "$LOG")" "say --stop"
+say_ln=$(grep -n 'say --stop' "$LOG" | head -n 1 | cut -d: -f1); stop_ln=$(grep -n 'systemctl --user stop' "$LOG" | head -n 1 | cut -d: -f1)
+[ "${say_ln:-999}" -lt "${stop_ln:-0}" ] && pass "the voice goes quiet before the services stop" || fail "panic stops the services first (say line ${say_ln:-none}, stop line ${stop_ln:-none})"
 contains "and riff's stream from the network" "$(cat "$LOG")" "riffctl keep-local"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"

@@ -7259,6 +7259,8 @@ friday_panic() {
       [ -e "$f" ] || printf '%s\n' "${was[@]}" >"$f"
       # Reflexes stay off after panic off until the person says friday reflex on.
       : >"$(dirname "$f")/reflexes-stopped"
+      # The voice first: stopping the services takes about a second.
+      timeout 1 friday-ctl say --stop >/dev/null 2>&1 || true
       [ "${#units[@]}" -eq 0 ] || systemctl --user stop "${units[@]}" 2>/dev/null || true
       for arg in "${ctls[@]}"; do
         read -r -a _ctl_args <<<"$arg"
