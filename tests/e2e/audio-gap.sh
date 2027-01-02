@@ -128,7 +128,9 @@ for old, new in [
     ('        sleep "$delay"\n        if $early; then', '        sleep "$delay"; sleep "${FAKE_TIMER_LATE:-0}"\n        if $early; then'),
     # What a press folder holds when it is taken away: a recording written for a tap is found
     # here, whoever wrote it and whenever (no poller needed).
-    ('friday_hold_rm() { rm -rf "$1";', 'friday_hold_rm() { ls -d "$1"/rec.wav* >>"$HOME/written" 2>/dev/null || true; rm -rf "$1";'),
+    # FAKE_RM_SLOW: a folder takes that long to go, its stop flag first.
+    ('friday_hold_rm() {\n', 'friday_hold_rm() {\n  ls -d "$1"/rec.wav* >>"$HOME/written" 2>/dev/null || true\n'
+     '  [ -z "${FAKE_RM_SLOW:-}" ] || rm() { command rm -f "$2/stop"; sleep "$FAKE_RM_SLOW"; command rm "$@"; }\n'),
     (
         '  pill() { command -v quickshell >/dev/null 2>&1 && timeout 3 bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }\n',
         '  pill() { sleep "${FAKE_CARD_SLOW:-0}"; echo "$*" >>"$HOME/card"; }\n',
@@ -155,6 +157,9 @@ for old, new in [
         '  holdsuper) friday_hold start; sleep "${2:-0.8}"; friday_hold start; sleep 0.3; n=0;'
         ' for p in $(cat "$HOME/ctl-pids" 2>/dev/null); do st=X; read -r _ _ st _ <"/proc/$p/stat" 2>/dev/null || true; case "${st:-X}" in Z|X) ;; *) n=$((n + 1)) ;; esac; done;'
         ' echo $n >"$HOME/ctl-alive"; sleep 0.7; friday_hold end ;;\n'
+        # A tap, then what another press sees while the tap's folder is being deleted.
+        '  holdgone) friday_hold start; friday_hold end; for _ in $(seq 300); do compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/gone-press-*" >/dev/null'
+        ' && { ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* >"$HOME/seen" 2>/dev/null; break; }; sleep 0.01; done; sleep 1 ;;\n'
         '  holdtapcancel) friday_hold start; sleep 0.05; friday_hold end; friday_hold cancel ;;\n'
         '  holdcancel2) friday_hold start; sleep 0.1; friday_hold cancel; sleep "${2:-0.5}"; friday_hold end ;;\n'
         '  holdrm) friday_hold start; sleep 0.5; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*; sleep "${2:-0.5}" ;;\n'
@@ -331,7 +336,11 @@ quiet_after() {
     for _ in 1 2 3 4 5 6 7 8 9 10; do alive "$pid" || break; sleep 0.1; done
     ! alive "$pid" || up=$((up + 1))
   done
-  left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null | wc -l)
+  # (A folder being deleted gets a second.)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/{,gone-}press-* 2>/dev/null | wc -l)
+    [[ $left -ne 0 ]] || break; sleep 0.1
+  done
   [[ $up -eq 0 && $left -eq 0 ]] || { echo "left over: $up recorder(s), $left press folder(s) $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; return 1; }
 }
 hold_clean() {
@@ -433,6 +442,14 @@ two_presses() {
   else no "two presses (delay $delay): bad=$bad notes=[$(cat "$HOME/notes")]"; fi
 }
 two_presses_early() { two_presses 0.4; }
+# A folder on its way out is never seen half deleted: with its stop flag gone it looked like a
+# press still held, which the next press cancelled (a tap lost, or the folder left behind).
+gone_at_once() {
+  FAKE_RM_SLOW=0.8 FRIDAY_HOLD_DELAY=0.2 FAKE_MIC_PLAN="tone:3.0" timeout 30 bash "$W/friday-hold-copy" holdgone >/dev/null 2>&1 || true
+  # "seen" is only made while the folder is being deleted: what a press would find then.
+  if [[ -e "$HOME/seen" && ! -s "$HOME/seen" ]] && quiet_after; then ok "hold: a press folder being deleted is not seen by the next press, and goes"
+  else no "a folder being deleted: seen=[$(cat "$HOME/seen" 2>&1)]"; fi
+}
 release_and_cancel() {
   local i bad=0
   for i in $(seq 20); do
@@ -592,7 +609,7 @@ settle() { # REC FOLDER
   local rec=${1:-25} fold=${2:-25} i rec_ok="" fold_ok=""
   for ((i = 0; i <= fold || i <= rec; i++)); do
     [[ -n $rec_ok ]] || { all_gone "$HOME/rec-pids" && all_gone "$HOME/ctl-pids" && rec_ok=$i; }
-    [[ -n $fold_ok ]] || { compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/press-*" >/dev/null || fold_ok=$i; }
+    [[ -n $fold_ok ]] || { compgen -G "$XDG_RUNTIME_DIR/friday-hold-*/*press-*" >/dev/null || fold_ok=$i; }
     [[ -n $rec_ok && -n $fold_ok ]] && break
     sleep 0.02
   done
@@ -1087,6 +1104,7 @@ scenario hold-stalled hold_stalled
 scenario hold-quiet hold_quiet
 scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
+scenario hold-gone-at-once gone_at_once
 scenario hold-release-and-cancel release_and_cancel
 scenario hold-term term_leaves_nothing
 for ms in 0 20 100; do
