@@ -114,6 +114,11 @@ pub fn route(origins: &mut Origins, ev: &Event) -> Vec<ServerMessage> {
         if let ServerMessage::Event { payload, .. } = &mut msg {
             if let Some(o) = payload.as_object_mut() {
                 o.remove("reply_to");
+                // Nor a key or password in the question: it goes to every paired client.
+                if let Some(goal) = o.get("goal").and_then(|g| g.as_str()) {
+                    let masked = friday_goal_execution::mask_secrets(goal).0;
+                    o.insert("goal".into(), masked.into());
+                }
             }
         }
         return vec![msg];
@@ -235,6 +240,21 @@ mod tests {
         // Everyone is told an ask came in; who sent it stays with the bridge.
         assert_eq!(sent.len(), 1);
         assert!(payload_of(&sent[0]).get("reply_to").is_none());
+    }
+
+    #[test]
+    fn a_question_reaches_the_clients_without_its_password() {
+        let sent = route(
+            &mut Origins::default(),
+            &ev(
+                "plan.goal",
+                serde_json::json!({ "goal": "why does it fail, my password is zzHunter2pass",
+                    "request_id": "r1", "reply_to": "sess-a" }),
+            ),
+        );
+        let goal = payload_of(&sent[0])["goal"].to_string();
+        assert!(!goal.contains("zzHunter2pass"), "{goal}");
+        assert!(goal.contains("why does it fail"), "{goal}");
     }
 
     /// K11: an ask's answer goes whole to the session that sent it and, without the
