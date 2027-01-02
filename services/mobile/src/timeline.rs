@@ -299,6 +299,10 @@ pub fn asks_about_past(goal: &str) -> bool {
         "where we left off",
         "where i left off",
         "where i stopped",
+        "where did we stop",
+        "where did we leave off",
+        "where did i stop",
+        "where did i leave off",
         "where was i",
         "pick up where",
         "what was i doing",
@@ -819,6 +823,8 @@ mod tests {
             project: None,
         }];
         let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        assert!(asks_about_past("Where did we stop on this project?"));
+        assert!(!asks_about_past("Where did the bus stop?"));
         assert_eq!(
             wants("Continue where we stopped", &entries, now),
             Some((d("2026-11-19"), d("2026-11-19")))
