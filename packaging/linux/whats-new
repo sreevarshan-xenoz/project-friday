@@ -4,6 +4,7 @@
 # (friday whats-new shows them again).
 ## 0.34.1
 - New windows get the keyboard again. After login, a window you opened with a key (Super+Return, for one) could not be typed into until you clicked it.
+- FRIDAY no longer remembers a password or a payment card number, even when you ask it to, and hides card numbers, and passwords that look like one, in what it sends to your AI provider. Ones it already kept stay on this computer: `friday memory list` shows them, `friday memory forget <words>` removes them.
 - Text you select and ask about is no longer kept in FRIDAY's memory or saved conversations, only your question is. Older memory entries are cleaned when FRIDAY starts. The live status file still holds your last few questions until newer ones replace them.
 - Turning private mode on and off no longer deletes the settings of a local AI you set up yourself. If you used private mode with your own local model, check it with `friday local-ai status`.
 - The ask box shows all of what goes to your AI provider. The line was cut off, and with it the warning for mail and chat apps.

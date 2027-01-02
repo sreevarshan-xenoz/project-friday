@@ -58,6 +58,71 @@ static WELL_KNOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid well-known keys regex")
 });
 
+/// "my password is hunter2": the way people say one.
+static SPOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b((password|passwd|pwd|passcode|passphrase|pin|cvv|cvc|security code",
+        r"|api[ _\-]?key|secret[ _\-]?key|access[ _\-]?key|token)(?: code| number)?",
+        // "my password for github is …", "the pin on my card is …"
+        r"(?:\s+(?:for|on|to|of)(?:\s+(?:my|the))?\s+\S+)?",
+        r"(\s+(?:is|was)\s+(?:now\s+|set\s+to\s+)?|['’]s\s+|\s*[:=]\s*)",
+        r#"["'`“‘(\[]?)([^\s"'`”’)\]]+)"#
+    ))
+    .expect("valid spoken secret regex")
+});
+
+/// Is `value` a secret, and not the next word of a sentence ("is wrong")?
+fn spoken_value(kind: &str, value: &str) -> bool {
+    let has = |f: fn(char) -> bool| value.chars().any(f);
+    let digit = has(|c| c.is_ascii_digit());
+    match kind.to_ascii_lowercase().as_str() {
+        // "the chip pin is 128", "the pin is GPIO21" stay.
+        "pin" => (4..=8).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit()),
+        "cvv" | "cvc" | "security code" => {
+            (3..=4).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+        }
+        "password" | "passwd" | "pwd" | "passcode" | "passphrase" => {
+            value.len() >= 4 && (digit || has(|c| "@#$%^&*!+=".contains(c)))
+        }
+        _ => value.len() >= 8 && digit && has(|c| c.is_ascii_alphabetic()),
+    }
+}
+
+/// "remember that my password is sunflower": asked to keep one, so a plain word is one too.
+static REMEMBER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(\bremember(?: that|:)[^\r\n]*?\b(?:password|passwd|pwd|passcode|passphrase)",
+        r"(?:\s+(?:for|on|to|of)(?:\s+[^\s]+){1,3}?)?(?:\s+(?:is|was)\s+|['’]s\s+|\s*[:=]\s*))([^\r\n]+)"
+    ))
+    .expect("valid remembered password regex")
+});
+
+/// "my password is in Bitwarden" says where it is, not what it is.
+const WHERE_IT_IS: [&str; 7] = [
+    "in", "stored", "kept", "saved", "managed", "always", "never",
+];
+
+static CARD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:[2-6]\d{3}(?:[ -]?\d{4}){3}|3[47]\d{2}[ -]?\d{6}[ -]?\d{5})\b")
+        .expect("valid card number regex")
+});
+
+/// The check digit every payment card has, so an order number mostly stays.
+fn card_checks(number: &str) -> bool {
+    let sum: u32 = number
+        .chars()
+        .rev()
+        .filter_map(|c| c.to_digit(10))
+        .enumerate()
+        .map(|(i, d)| match d * 2 {
+            _ if i % 2 == 0 => d,
+            n if n > 9 => n - 9,
+            n => n,
+        })
+        .sum();
+    sum % 10 == 0
+}
+
 /// Pure function to mask secrets in user input text before sending to an AI provider.
 ///
 /// Replaces sensitive items (private keys, passwords in connection strings, bearer
@@ -240,6 +305,52 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
             let matched = caps.get(0).map(|m| m.as_str()).unwrap_or("");
             if matched == MASKED_PLACEHOLDER {
                 return matched.to_string();
+            }
+            count += 1;
+            MASKED_PLACEHOLDER.to_string()
+        })
+        .into_owned();
+
+    // 6. Said in words: "my password is hunter2"
+    current = SPOKEN_RE
+        .replace_all(&current, |caps: &regex::Captures| {
+            // "password: &str": the assignment rules above have judged these.
+            let judged = caps[3].contains([':', '='])
+                && ["password", "passwd", "pwd", "token"]
+                    .contains(&caps[2].to_ascii_lowercase().as_str());
+            let value = caps[4].trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+            if judged || !spoken_value(&caps[2], value) {
+                return caps[0].to_string();
+            }
+            count += 1;
+            format!(
+                "{}{}{}",
+                &caps[1],
+                MASKED_PLACEHOLDER,
+                &caps[4][value.len()..]
+            )
+        })
+        .into_owned();
+
+    // 7. One the person asks to keep
+    current = REMEMBER_RE
+        .replace_all(&current, |caps: &regex::Captures| {
+            let first = caps[2].split_whitespace().next().unwrap_or("");
+            if caps[2].contains(MASKED_PLACEHOLDER)
+                || WHERE_IT_IS.contains(&first.to_lowercase().as_str())
+            {
+                return caps[0].to_string();
+            }
+            count += 1;
+            format!("{}{}", &caps[1], MASKED_PLACEHOLDER)
+        })
+        .into_owned();
+
+    // 8. Payment card numbers
+    current = CARD_RE
+        .replace_all(&current, |caps: &regex::Captures| {
+            if !card_checks(&caps[0]) {
+                return caps[0].to_string();
             }
             count += 1;
             MASKED_PLACEHOLDER.to_string()
@@ -452,6 +563,74 @@ mod tests {
         let (m7, c7) = mask_secrets(t7);
         assert_eq!(c7, 0);
         assert_eq!(m7, t7);
+    }
+
+    #[test]
+    fn masks_secrets_said_in_words_and_card_numbers() {
+        for (text, want) in [
+            ("my password is hunter2.", "my password is [secret masked]."),
+            (
+                "The wifi password is now \"Blue!Sky\"",
+                "The wifi password is now \"[secret masked]\"",
+            ),
+            (
+                "my PIN is 4821, and the pin code is 99120",
+                "my PIN is [secret masked], and the pin code is [secret masked]",
+            ),
+            (
+                "the api key is abc123def456",
+                "the api key is [secret masked]",
+            ),
+            (
+                "my password for github is hunter2",
+                "my password for github is [secret masked]",
+            ),
+            ("my password's hunter2", "my password's [secret masked]"),
+            (
+                "my pin: 4821, cvv: 412",
+                "my pin: [secret masked], cvv: [secret masked]",
+            ),
+            ("my PIN is “4821”", "my PIN is “[secret masked]”"),
+            (
+                "my card is 4111 1111 1111 1111 ok",
+                "my card is [secret masked] ok",
+            ),
+            ("5500-0000-0000-0004", "[secret masked]"),
+            ("amex 378282246310005", "amex [secret masked]"),
+        ] {
+            assert_eq!(mask_secrets(text).0, want);
+        }
+        for (text, want) in [
+            (
+                "# remember that my password is sunflower\n\nok",
+                "# remember that my password is [secret masked]\n\nok",
+            ),
+            (
+                "Remember that the wifi passphrase: correct horse battery",
+                "Remember that the wifi passphrase: [secret masked]",
+            ),
+            (
+                "remember that my password for my router is blue sky",
+                "remember that my password for my router is [secret masked]",
+            ),
+        ] {
+            assert_eq!(mask_secrets(text).0, want);
+        }
+        for text in [
+            "remember that my password is in Bitwarden",
+            "remember that I use a password manager and it is KeePass",
+            "my password is wrong, and the password is expired.",
+            "the LED pin is 13, the reset pin is 100 and the clock pin is GPIO21",
+            "the max token is 4096 and the token is invalid",
+            "my password is in the safe",
+            "the default password is user_name",
+            // No check digit, a time in microseconds, a phone number.
+            "order 4111 1111 1111 1112",
+            "at 1798865119000000",
+            "call 98765 43210",
+        ] {
+            assert_eq!(mask_secrets(text), (text.to_string(), 0));
+        }
     }
 
     #[test]

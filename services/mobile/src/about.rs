@@ -193,7 +193,7 @@ pub fn note_tidied_at(
     Ok(())
 }
 
-/// The line an ask carries, at most `MAX_CHARS`, secrets masked, or None
+/// The line an ask carries, at most `MAX_CHARS`, facts that hold a secret left out, or None
 /// with nothing kept (or `memory-file` off). Facts whose `until` is past are
 /// skipped (unless `memory-provenance` is off).
 pub fn context_line() -> Option<String> {
@@ -274,6 +274,10 @@ pub fn context_line_from(
         if hide_expired && meta.get(&f).and_then(|m| m.until).is_some_and(|u| u <= now) {
             continue;
         }
+        // Written by hand, or kept before FRIDAY refused them: never sent.
+        if holds_secret(&f) {
+            continue;
+        }
         if line.len() + f.len() + 2 > MAX_CHARS {
             continue;
         }
@@ -282,8 +286,14 @@ pub fn context_line_from(
         }
         line.push_str(&f);
     }
-    // A hand-written line might hold a key: never sent as typed.
-    (!line.ends_with(": ")).then(|| friday_goal_execution::mask_secrets(&line).0)
+    (!line.ends_with(": ")).then_some(line)
+}
+
+/// Whether a fact holds a secret, judged as what the person asked to keep
+/// ("my password is sunflower" is one; "my password is in Bitwarden" isn't).
+pub fn holds_secret(fact: &str) -> bool {
+    fact.contains(friday_goal_execution::MASKED_PLACEHOLDER)
+        || friday_goal_execution::mask_secrets(&format!("remember that {fact}")).1 > 0
 }
 
 /// The fact a "remember that …" request names, in the person's words.
@@ -367,7 +377,7 @@ pub fn importable_recording(
         {
             continue;
         }
-        if friday_goal_execution::mask_secrets(&f).0 != f {
+        if holds_secret(&f) {
             if let Some(rp) = refusals_path {
                 let _ = crate::memory_refusals::record_at(
                     rp,
@@ -905,9 +915,31 @@ mod tests {
     }
 
     #[test]
+    fn a_password_is_a_secret_and_where_it_is_kept_is_not() {
+        for secret in [
+            "my password is sunflower",
+            "my password for github is sunflower",
+            "my password's sunflower",
+            "the wifi passphrase: correct horse battery",
+            "my pin is 4821",
+            "my card is 4111 1111 1111 1111",
+        ] {
+            assert!(holds_secret(secret), "{secret}");
+        }
+        for fine in [
+            "my password is in Bitwarden",
+            "I use a password manager and it is KeePass",
+            "I use fish",
+            "the LED pin is 13",
+        ] {
+            assert!(!holds_secret(fine), "{fine}");
+        }
+    }
+
+    #[test]
     fn context_line_skips_expired_keeps_unlisted_and_masks_secrets() {
         let now = 1_800_000_000;
-        let text = "# mine\n- I live in Chennai\n- I use fish\n- my editor is Helix\n- token is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n";
+        let text = "# mine\n- I live in Chennai\n- I use fish\n- my editor is Helix\n- token is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n- my password is sunflower\n- my card is 4111 1111 1111 1111\n";
         let mut meta = MetaMap::new();
         meta.insert(
             "I live in Chennai".into(),
@@ -933,7 +965,9 @@ mod tests {
             line.contains("my editor is Helix"),
             "future until still shown: {line}"
         );
-        assert!(!line.contains("sk-ant-api03-"), "secrets masked: {line}");
+        for secret in ["sk-ant-api03-", "sunflower", "4111"] {
+            assert!(!line.contains(secret), "secrets stay here: {line}");
+        }
 
         // With memory-provenance off, nothing is hidden.
         let unhidden = context_line_from(text, &meta, now, false).unwrap();

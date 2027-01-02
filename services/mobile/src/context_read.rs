@@ -1954,7 +1954,10 @@ where
                                         "session_id": session,
                                         "goal": format!(
                                             "(about the window on screen) {}",
-                                            question.as_deref().unwrap_or("what is this?")
+                                            friday_goal_execution::mask_secrets(
+                                                question.as_deref().unwrap_or("what is this?")
+                                            )
+                                            .0
                                         ),
                                         "result": response,
                                     }),
