@@ -52,8 +52,8 @@ pub fn resolve(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBu
 }
 
 /// The one known project a folder belongs to (checked at its git top first
-/// so a subdirectory still matches the repository, then by exact path, exact
-/// folder name, or [`resolve`]). Returns `None` when unknown or ambiguous.
+/// so a subdirectory still matches the repository, then by exact path and,
+/// outside git, by exact folder name or [`resolve`]). Returns `None` when unknown or ambiguous.
 pub fn resolve_folder(state_dir: &Path, workspaces: &Path, folder: &Path) -> Option<PathBuf> {
     let now = chrono::Local::now().timestamp();
     let candidate = crate::workspace::git_top(&folder.to_string_lossy())
@@ -75,6 +75,15 @@ pub fn resolve_folder(state_dir: &Path, workspaces: &Path, folder: &Path) -> Opt
                 .is_some_and(|c| std::fs::canonicalize(p).ok().as_ref() == Some(c))
     }) {
         return Some(PathBuf::from(exact));
+    }
+
+    // A git project is that project, never one that only has its name: known once a
+    // decision was saved for it, unknown otherwise.
+    if candidate.join(".git").exists() {
+        return cand_canon.filter(|c| {
+            crate::decisions::project_id(c)
+                .is_some_and(|id| crate::decisions::file_for(state_dir, &id).exists())
+        });
     }
 
     if !cand_name.is_empty() && cand_name != "." && cand_name != ".." {
@@ -459,12 +468,14 @@ pub fn resolve_arg(
                 })
             }
         }
-        None => resolve_folder(state_dir, workspaces, cwd).ok_or_else(|| {
-            format!(
-                "Could not resolve a project unambiguously for '{}'; pass --project <folder>.",
-                cwd.display()
-            )
-        }),
+        None => resolve_folder(state_dir, workspaces, cwd)
+            .or_else(|| crate::workspace::git_top(&cwd.to_string_lossy()).map(PathBuf::from))
+            .ok_or_else(|| {
+                format!(
+                    "Could not resolve a project unambiguously for '{}'; pass --project <folder>.",
+                    cwd.display()
+                )
+            }),
     }
 }
 
@@ -818,6 +829,37 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok, "git {args:?}");
+    }
+
+    /// The project you are in is that one: known to FRIDAY or not, and never
+    /// another project whose folder has the same name.
+    #[test]
+    fn inside_a_git_project_that_project_is_meant() {
+        let root = std::env::temp_dir().join(format!("friday-in-{}", uuid::Uuid::new_v4()));
+        let (state, ws) = (root.join("state"), root.join("ws"));
+        let (a, b) = (root.join("a/site"), root.join("b/site"));
+        for d in [&state, &ws, &a, &b.join("src")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        run(&a, &["init", "-q"]);
+        run(&b, &["init", "-q"]);
+        let b = std::fs::canonicalize(&b).unwrap();
+        assert_eq!(resolve_arg(&state, &ws, &b.join("src"), None).unwrap(), b);
+
+        // FRIDAY knows a/site only.
+        let known = format!("# ask\n\n_project: {}_\n\nanswer\n", a.display());
+        std::fs::write(state.join("answers.md"), known).unwrap();
+        assert!(resolve_folder(&state, &ws, &a).is_some());
+        assert_eq!(resolve_folder(&state, &ws, &b), None);
+        assert_eq!(resolve_arg(&state, &ws, &b, None).unwrap(), b);
+
+        // A saved decision makes it a known one, so asks from it use that.
+        let id = crate::decisions::project_id(&b).unwrap();
+        let journal = crate::decisions::file_for(&state, &id);
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::fs::write(&journal, "").unwrap();
+        assert_eq!(resolve_folder(&state, &ws, &b.join("src")), Some(b));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1116,7 +1116,7 @@ FRIDAY keeps a small, append-only journal of the decisions you make for a projec
 
 - `friday decisions remember "Use SQLite for the index"` saves one for the project you are in. Pass `--project <folder>` from anywhere else, and `--supersedes d-2` to replace an earlier decision (nothing is replaced unless you say so). It shows any active decision that looks related, but never changes one by itself.
 - `friday decisions list` shows the active ones with their age; `--all` includes the replaced and revoked. `friday decisions revoke d-3` retires one.
-- Saving a decision creates no task and lets FRIDAY do nothing: it is a note for you and for later questions. If the folder is not a project FRIDAY knows, or is ambiguous, the command says so and saves nothing. The switch is `decisions`.
+- Saving a decision creates no task and lets FRIDAY do nothing: it is a note for you and for later questions. The project is the git repository you are in. Outside one, if the folder is not a project FRIDAY knows, or is ambiguous, the command says so and saves nothing. The switch is `decisions`.
 
 `friday project view` answers "where did we stop?" for a project: the git branch and uncommitted files, saved workspaces, your active decisions, unfinished coding-agent runs and tasks, and the last ask, each with where it came from and how old it is. Anything older than 14 days is marked stale, and a source with nothing recorded says so instead of being left out.
 
