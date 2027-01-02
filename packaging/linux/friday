@@ -11367,6 +11367,7 @@ friday_local_ai_install() {
     } >"$env_file.tmp"
     mv "$env_file.tmp" "$env_file"
   )
+  if friday_env_file_private "$env_file"; then friday_private_keep "$env_file"; fi
   friday_local_conf_set state ready
   systemctl --user restart friday-linux-daemon 2>/dev/null || true
   local sees="text only: screenshots go to your cloud provider" when="answers first"
@@ -11480,6 +11481,7 @@ friday_local_ai_use() {
     } >"$env_file.tmp"
     mv "$env_file.tmp" "$env_file"
   )
+  if friday_env_file_private "$env_file"; then friday_private_keep "$env_file"; fi
   systemctl --user restart friday-linux-daemon 2>/dev/null || true
   local sees="text only"; (( vision )) && sees="sees screenshots"
   echo "Local AI is on: $model on $engine ($sees), already on this computer, nothing downloaded."
@@ -11551,6 +11553,7 @@ friday_local_ai_off() {
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
   if [[ -f "$env_file" ]]; then
     (umask 077; grep -vE '^(LLAMACPP_ENABLED|LLAMACPP_BASE_URL|LLAMACPP_MODEL|LLAMACPP_VISION|FRIDAY_LOCAL_FIRST)=' "$env_file" >"$env_file.tmp" || true; mv "$env_file.tmp" "$env_file")
+    if friday_env_file_private "$env_file"; then friday_private_keep "$env_file"; fi
   fi
   systemctl --user disable --now friday-llama.service >/dev/null 2>&1 || true
   rm -f "$FRIDAY_LOCAL_CONF"
@@ -11751,6 +11754,13 @@ friday_private_marker_off() {
   )
 }
 
+# Your own local model's lines in friday.env, set aside for `friday private off` to put back:
+# before private mode writes its own, and when `friday local-ai` changes them while it is on.
+friday_private_keep() {
+  rm -f "$1.before-private"
+  (umask 077; grep -E '^(LLAMACPP_ENABLED|LLAMACPP_BASE_URL|LLAMACPP_MODEL|LLAMACPP_VISION)=' "$1" >"$1.before-private") 2>/dev/null || true
+}
+
 friday_private() {
   local sub="${1:-status}"
   case "$sub" in
@@ -11781,6 +11791,7 @@ friday_private() {
       # so from here on it refuses new cloud, web and screen egress, through the cancel,
       # the setup (minutes) and the restart. What was already sent cannot be taken back.
       local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
+      friday_env_file_private "$env_file" || friday_private_keep "$env_file"
       friday_env_set FRIDAY_PRIVATE 1 \
         || { echo "Private mode is NOT on: could not write $env_file." >&2; return 1; }
       echo "Private mode is turning on: nothing new leaves this computer from now on."
@@ -11820,8 +11831,9 @@ friday_private() {
         (
           umask 077
           grep -vE '^(FRIDAY_PRIVATE|LLAMACPP_ENABLED|LLAMACPP_BASE_URL|LLAMACPP_MODEL|LLAMACPP_VISION)=' "$env_file" >"$env_file.tmp" 2>/dev/null || true
+          cat "$env_file.before-private" >>"$env_file.tmp" 2>/dev/null || true
           chmod 0600 "$env_file.tmp"
-          mv -f "$env_file.tmp" "$env_file"
+          mv -f "$env_file.tmp" "$env_file" && rm -f "$env_file.before-private"
         )
         # `export FRIDAY_PRIVATE="1"` and the other ways to write it go too.
         friday_private_marker_off
