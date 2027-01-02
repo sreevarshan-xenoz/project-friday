@@ -562,12 +562,23 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn obscura_reads_first_when_installed() {
-        use std::os::unix::fs::PermissionsExt;
+        // A separate `sh` writes the script: had this process held it open, a child forked
+        // meanwhile by another test could keep it busy (ETXTBSY), and the real page was read.
+        let write = |bin: &std::path::Path, body: &str| {
+            let ok = std::process::Command::new("sh")
+                .args(["-c", "printf '%s' \"$1\" >\"$2\" && chmod 755 \"$2\"", "sh"])
+                .arg(format!("#!/bin/sh\n{body}\n"))
+                .arg(bin)
+                .status();
+            assert!(ok.unwrap().success());
+        };
         let dir = std::env::temp_dir().join(format!("friday-obscura-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("obscura");
-        std::fs::write(&bin, "#!/bin/sh\n[ \"$1\" = fetch ] || exit 2\nprintf '# Read by obscura\\n\\nThe page for %s\\n' \"$2\"\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(
+            &bin,
+            r#"[ "$1" = fetch ] || exit 2; printf '# Read by obscura\n\nThe page for %s\n' "$2""#,
+        );
         let r = DefaultPageReader {
             obscura: Some(bin.clone()),
             ..DefaultPageReader::default()
@@ -576,11 +587,10 @@ mod tests {
         assert_eq!(page.title, "Read by obscura");
         assert!(page.text.contains("The page for https://example.com/post"));
         // A refusal stands: nothing else is asked to go there.
-        std::fs::write(
+        write(
             &bin,
-            "#!/bin/sh\necho 'Forbidden redirect target: redirect target is an internal address'\n",
-        )
-        .unwrap();
+            "echo 'Forbidden redirect target: redirect target is an internal address'",
+        );
         let err = r.read("https://example.com/redirect").await.unwrap_err();
         assert!(err.contains("your own network"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
