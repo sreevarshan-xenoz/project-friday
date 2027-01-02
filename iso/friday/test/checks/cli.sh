@@ -4315,7 +4315,7 @@ done
 contains "the usage names the queue edits" "$(bash "$F" help 2>&1)" "queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
 # Doctor wants something listening (a leftover socket file is not a running riff).
 RL="$W/riff-live.sock"; rm -f "$RL"
-python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(20)" "$RL" </dev/null >/dev/null 2>&1 &
+python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(120)" "$RL" </dev/null >/dev/null 2>&1 &
 RLP=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$RL" ] && break; sleep 0.2; done
 dk=$(RIFF_SOCKET="$RL" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
 kill "$RLP" 2>/dev/null; wait "$RLP" 2>/dev/null
@@ -4861,6 +4861,14 @@ contains "hold: with no engine installed whisper.cpp hears it" "$(cat "$LOG")" "
 : >"$LOG"; PW_EMPTY=1 PICK="must not open" bash "$F" hold start; sleep 0.9; PW_EMPTY=1 PICK="must not open" bash "$F" hold end; sleep 0.3
 contains "hold: an empty recording from a real hold says it caught nothing" "$(cat "$LOG")" "I didn't catch that"
 if grep -q "must not open" "$LOG"; then fail "an empty recording from a real hold opened the ask box"; else pass "hold: and it is not taken for a tap"; fi
+# The same with no microphone connected: that is what it says.
+cp "$S/wpctl" "$S/wpctl-ok"; printf '#!/bin/sh\n[ "$1" = inspect ] && exit 3\nexit 0\n' >"$S/wpctl"
+: >"$LOG"; PW_EMPTY=1 bash "$F" hold start; sleep 0.9; PW_EMPTY=1 bash "$F" hold end; sleep 0.3
+contains "hold: no microphone: says so" "$(cat "$LOG")" "I can't find a microphone"
+printf '#!/bin/sh\n[ "$1" = inspect ] && exit 2\nexit 0\n' >"$S/wpctl"
+: >"$LOG"; PW_EMPTY=1 bash "$F" hold start; sleep 0.9; PW_EMPTY=1 bash "$F" hold end; sleep 0.3
+contains "hold: a sound system that does not answer is not a missing microphone" "$(cat "$LOG")" "I didn't catch that"
+mv -f "$S/wpctl-ok" "$S/wpctl"
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 # (The tap just above is followed at once by more key presses: its half-second timer must not start a recording for them.)
 # Voice typing (hold Super+Shift+Y): the same recording, but the words are typed where you are, not asked.
