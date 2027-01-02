@@ -2,6 +2,17 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.34.1
+- New windows get the keyboard again. After login, a window you opened with a key (Super+Return, for one) could not be typed into until you clicked it.
+- Text you select and ask about is no longer kept in FRIDAY's memory or saved conversations, only your question is. Older memory entries are cleaned when FRIDAY starts. The live status file still holds your last few questions until newer ones replace them.
+- The ask box shows all of what goes to your AI provider. The line was cut off, and with it the warning for mail and chat apps.
+- Asking about an area of the screen with Tamil, or any writing FRIDAY cannot read itself, sends the picture of that area instead of gibberish.
+- Two quick presses of the talk key no longer cancel each other now and then.
+- Settings: the Features page opens quickly (it froze the desktop for seconds), Permissions shows the trust level you chose, and the desktop clock is readable with a light theme.
+- `friday upgrade` says so when it could not start.
+- The FRIDAY OS installer refuses a disk under 10 GB before touching it, and waits up to 10 minutes for the network when it drops.
+- Windows: FRIDAY starts again after an update even when its files were still in use, and removing it while it is open no longer leaves its folder behind.
+
 ## 0.34.0
 - The free AI answers far more often. When one free model was busy, FRIDAY gave up on all the others from the same provider, so quick questions often failed. Now it skips only the busy one, and when nothing else answers it waits a moment (3 seconds at most) and tries once more.
 - A new look, Eclipse: flat and near-black, with one line of text along the bottom and your pet in a lit ring when you ask something. Turn it on with `friday shell preset eclipse`, or under Look in the control drawer. New installs can pick it during setup. Your current look stays until you change it.
