@@ -112,7 +112,7 @@ PORT=$(cat "$W/port")
 S="$W/stub"; mkdir -p "$S" "$W/home"
 ln -s "$REPO/packaging/linux/friday" "$S/friday"
 # fuzzel: the ask box; when it opened goes to box.ts (the keypress budget).
-printf '#!/bin/bash\ndate +%%s.%%N >>%q\necho "$PICK"\n' "$W/box.ts" >"$S/fuzzel"
+printf '#!/bin/bash\n[ "$1" = --help ] && { echo --mesg; exit 0; }\ndate +%%s.%%N >>%q\necho "$PICK"\n' "$W/box.ts" >"$S/fuzzel"
 printf '#!/bin/bash\n[[ "$*" == *--primary* ]] && { printf %%s "$PRIMARY"; exit 0; }\nprintf %%s "$CLIP"\n' >"$S/wl-paste"
 # notify-send: logs its arguments (tab-separated); -p prints an id, as libnotify does.
 # Each streamed update's time goes to words.ts (the first-words budget).

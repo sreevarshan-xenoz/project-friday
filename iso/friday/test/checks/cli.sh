@@ -2681,7 +2681,7 @@ printf '#!/bin/bash\necho "fuzzel $*" >> %q\nif [[ "$*" == *Clips* ]]; then echo
 : >"$LOG"; bash "$F" clips pick; sleep 0.3
 contains "a clip can be rewritten (paste as)" "$(cat "$LOG")" "Rewrite the text below Shorter"
 contains "the clip goes to the model, not the clipboard" "$(grep -A2 'Rewrite the text below' "$LOG")" "first note"
-printf '#!/bin/bash\necho "fuzzel $*" >> %q\necho "$PICK"\n' "$LOG" >"$S/fuzzel"; chmod +x "$S/fuzzel"
+printf '#!/bin/bash\n[ "$1" = --help ] && { echo "${OLD_FUZZEL:---mesg}"; exit 0; }\necho "fuzzel $*" >> %q\necho "$PICK"\n' "$LOG" >"$S/fuzzel"; chmod +x "$S/fuzzel"
 bash "$F" snippet rm sig >/dev/null
 contains "the snippet file stays owner-only" "$(stat -c %a "$HOME/.config/friday/snippets.jsonl")" "600"
 if bash "$F" snippet list | grep -q ";sig"; then fail "snippet rm left it"; else pass "snippet rm removes it"; fi
@@ -2791,7 +2791,7 @@ rm -f "$HOME/.config/friday/private-windows"
 export HYPR_WIN='{"class":"thunderbird","title":"Inbox - Thunderbird"}'
 : >"$envf"
 : >"$LOG"; PRIMARY="Hi, can we move the meeting?" PICK="Summarize this" bash "$F" ask --selection; sleep 0.3
-contains "the box says the mail's text goes to the AI" "$(cat "$LOG")" "from thunderbird, so someone else's words: Enter sends them to your AI provider"
+contains "the box says the mail's text goes to the AI" "$(cat "$LOG")" "--mesg=Text from thunderbird, so someone else's words: Enter sends them to your AI provider"
 contains "and Enter in that box sends it" "$(cat "$LOG")" "friday-ctl"
 if grep -q "run=Run" "$LOG"; then fail "asked again after the box said so"; else pass "no second question after the box"; fi
 : >"$LOG"; CANCEL_CONFIRM=1 PRIMARY="Hi, can we move the meeting?" bash "$F" ask --selection "summarize this"; sleep 0.3
@@ -2799,9 +2799,11 @@ contains "a question passed straight in asks first" "$(cat "$LOG")" "send what's
 if grep -q "^friday-ctl" "$LOG"; then fail "the mail went out after Cancel"; else pass "Cancel sends nothing"; fi
 printf 'LLAMACPP_ENABLED=1\nLLAMACPP_BASE_URL=http://127.0.0.1:8080/v1\n' >"$envf"
 : >"$LOG"; LOCAL_REPLY="They want to move the meeting." PRIMARY="Hi, can we move the meeting?" PICK="Summarize this" bash "$F" ask --selection; sleep 0.3
-contains "with a local model the box says it stays here" "$(cat "$LOG")" "from thunderbird: answered on this computer"
+contains "with a local model the box says it stays here" "$(cat "$LOG")" "--mesg=Text from thunderbird: answered on this computer"
 contains "and the local model answers" "$(cat "$LOG")" "They want to move the meeting."
 if grep -q "^friday-ctl" "$LOG"; then fail "a mail went to the daemon despite a local model"; else pass "a mail stays local when it can"; fi
+: >"$LOG"; PICK="" bash "$F" ask --screen; sleep 0.3
+contains "a screen ask says so too" "$(cat "$LOG")" "--mesg=Text from thunderbird: answered on this computer"
 : >"$envf"
 bash "$F" feature sensitive-warn off >/dev/null
 : >"$LOG"; PRIMARY="Hi" PICK="Summarize this" bash "$F" ask --selection; sleep 0.3
@@ -2967,7 +2969,7 @@ contains "Ask again: selection preserves --selection kind" "$(cat "$LOG")" "sele
 contains "empty selection explains what to do" "$(cat "$LOG")" "Select or copy some text first"
 PICK="what does this error mean" bash "$F" ask --screen; sleep 0.3
 contains "screen: asks the daemon with consent and the question" "$(cat "$LOG")" "friday-ctl-context context screen --yes --ask what does this error mean"
-contains "screen: prompt says what is shared" "$(cat "$LOG")" "its text, or a screenshot if it has too little, goes to your AI provider"
+contains "screen: what is shared is on its own line, where it is not cut off" "$(cat "$LOG")" "--mesg=Its text, or a screenshot if it has too little, goes to your AI provider"
 contains "screen: full answer saved" "$(cat "$state/last-answer.md")" $'The error says E0308.\nFix the type.'
 : >"$LOG"; bash "$F" ask --screen --picture "look closer"; sleep 0.3
 contains "screen picture: passes --picture to friday-ctl" "$(cat "$LOG")" "friday-ctl-context context screen --yes --ask look closer --picture"
@@ -3347,11 +3349,18 @@ echo "region ask"
 printf '#!/bin/sh\n[ -n "$SLURP_CANCEL" ] && exit 1\necho "10,20 300x200"\n' >"$S/slurp"; chmod +x "$S/slurp"
 : >"$LOG"; PICK="what is this chart" bash "$F" ask --region; sleep 0.3
 contains "region: the picked area goes with the question" "$(cat "$LOG")" "context screen --yes --ask what is this chart --region 10,20 300x200"
+contains "region: the box says what is shared" "$(cat "$LOG")" "--mesg=Its text, or a screenshot if it has too little, goes to your AI provider"
+: >"$LOG"; PICK="what is this chart" bash "$F" ask --region --picture; sleep 0.3
+contains "region: with --picture it says a screenshot goes" "$(cat "$LOG")" "--mesg=A screenshot of it goes to your AI provider"
+: >"$LOG"; OLD_FUZZEL=none PICK="what is this chart" bash "$F" ask --region; sleep 0.3
+if grep -q -- "--mesg" "$LOG"; then fail "region: an older fuzzel got --mesg and would not open"; else pass "region: an older fuzzel isn't given --mesg"; fi
+contains "and still says what is shared" "$(cat "$LOG")" "--placeholder=Its text, or a screenshot if it has too little, goes to your AI provider"
 : >"$LOG"; SLURP_CANCEL=1 PICK="never asked" bash "$F" ask --region; sleep 0.3
 if grep -q "never asked" "$LOG"; then fail "region: Esc while dragging still asked"; else pass "region: Esc while dragging sends nothing"; fi
 printf '#!/bin/sh\n[ "$1" = -p ] && { echo "400,300 1x1"; exit 0; }\necho "10,20 300x200"\n' >"$S/slurp"; chmod +x "$S/slurp"
 : >"$LOG"; PICK="what does this do" bash "$F" ask --point; sleep 0.3
 contains "point: the clicked spot goes with the question" "$(cat "$LOG")" "context screen --yes --ask what does this do --region 400,300 1x1"
+contains "point: the box says only its text goes" "$(cat "$LOG")" "--mesg=The text of what you clicked goes to your AI provider"
 bash "$F" ask "hit the limit"; sleep 0.3
 contains "free-limit error explained with a way out" "$(cat "$state/last-answer.md")" "free limit is used up for now"
 : >"$LOG"; bash "$F" ask "nodaemon test"; sleep 0.5
