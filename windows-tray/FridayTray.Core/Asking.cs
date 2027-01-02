@@ -51,7 +51,6 @@ public static partial class Asking
     public const int MaxContextChars = 12000;
     /// <summary>What the model reads where a text was cut, so it never takes a part for the whole.</summary>
     public const string Cut = "[… the rest was cut]";
-    public const int MaxFileContextChars = 8000;
 
     /// <summary>The goal text sent to FRIDAY: the question, plus selected or file text as context.</summary>
     public static string BuildRequest(string question, string? context, int maxContextChars = MaxContextChars)

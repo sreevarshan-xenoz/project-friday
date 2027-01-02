@@ -12351,7 +12351,8 @@ case "${1:-}" in
       mention_file="${mention_file/#\~/$HOME}"
       given_dir=$(dirname -- "$(realpath -s -m -- "$mention_file")")
       mention_file=$(realpath -e -- "$mention_file" 2>/dev/null || true)
-      # A PDF is read as its text (pdftotext, from poppler), its first 20 pages.
+      # A PDF is read as its text (pdftotext, from poppler), and any file a
+      # little past the 12,000 characters that go, so a cut is seen and told below.
       mention_pdf=false mention_doc=false
       [[ "${mention_file,,}" == *.pdf && -r "$mention_file" ]] && mention_pdf=true
       # Word, PowerPoint, Excel, OpenDocument, RTF and EPUB: their text, read
@@ -12381,9 +12382,9 @@ case "${1:-}" in
         notify "FRIDAY" "Reading a PDF needs pdftotext: sudo pacman -S poppler"
         exit 0
       fi
-      if $mention_doc; then context=$(timeout 20 friday-ctl doc-text "$mention_file" 8000 2>/dev/null || true)
-      elif $mention_pdf; then context=$(timeout 20 pdftotext -l 20 -q -- "$mention_file" - 2>/dev/null | head -c 8000 || true)
-      else context=$(head -c 8000 -- "$mention_file"); fi
+      if $mention_doc; then context=$(timeout 20 friday-ctl doc-text "$mention_file" 12001 2>/dev/null || true)
+      elif $mention_pdf; then context=$(timeout 20 pdftotext -q -- "$mention_file" - 2>/dev/null | head -c 48004 || true)
+      else context=$(head -c 48004 -- "$mention_file"); fi
       [ -n "${context//[[:space:]]/}" ] || { notify "FRIDAY" "That file has no text I can read (a scanned PDF has only pictures; a document may be damaged or locked)."; exit 0; }
       if friday_secret_shaped "$context"; then
         notify "FRIDAY" "That file looks like a password or token, so I won't send it."

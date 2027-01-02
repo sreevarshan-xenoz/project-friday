@@ -615,7 +615,6 @@ internal sealed class TrayContext : ApplicationContext
 
             // Dropped text file attached to the ask box: read only on Send, passed
             // as quoted context (same mechanism as selected text).
-            var isFileMention = false;
             if (attachedFile is not null && AppSettings.FeatureOn(env, "drop-file"))
             {
                 var (fileContext, readError) = DroppedFile.ReadForAsk(attachedFile);
@@ -625,7 +624,6 @@ internal sealed class TrayContext : ApplicationContext
                     return;
                 }
                 context = fileContext;
-                isFileMention = true;
             }
 
             // @file mentions in question
@@ -652,16 +650,14 @@ internal sealed class TrayContext : ApplicationContext
                     }
                     context = fileContext;
                     question = cleanedQuestion;
-                    isFileMention = true;
                 }
             }
 
             // "search ..." and "look up ..." ask for a web search, and only they do.
             var (asked, web) = Asking.WebQuestion(question);
-            var maxContext = isFileMention ? FileMention.MaxContextChars : Asking.MaxContextChars;
-            if (!isFileMention && context?.Length > maxContext)
+            if (context?.Length > Asking.MaxContextChars)
                 Notify("FRIDAY", "That text is long: only its first 12,000 characters go with the question.", ToolTipIcon.Info);
-            var request = SourceApp.Append(Asking.BuildRequest(asked, context, maxContext), appLine);
+            var request = SourceApp.Append(Asking.BuildRequest(asked, context), appLine);
             // "Close this window": the one in front at the keypress, never
             // one switched to while FRIDAY thinks (not a private one).
             // Only with no quoted context after it (as on Linux).
@@ -718,7 +714,7 @@ internal sealed class TrayContext : ApplicationContext
 
         if (FileMention.IsDocument(resolved))
         {
-            var res = await Ctl.RunAsync(_install, ["doc-text", resolved, "8000"], TimeSpan.FromSeconds(20));
+            var res = await Ctl.RunAsync(_install, ["doc-text", resolved, $"{FileMention.MaxContextChars}"], TimeSpan.FromSeconds(20));
             if (!res.Ok)
                 return (null, "That file has no text I can read (a scanned PDF has only pictures; a document may be damaged or locked).");
             return FileMention.ValidateDocumentText(res.Output, FileMention.MaxContextChars);

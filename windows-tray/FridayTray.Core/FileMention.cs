@@ -13,7 +13,8 @@ public enum FileKind
 
 public static partial class FileMention
 {
-    public const int MaxContextChars = 8000;
+    /// <summary>One more than goes with a question, so a file that is cut is seen and told.</summary>
+    public const int MaxContextChars = Asking.MaxContextChars + 1;
 
     [GeneratedRegex(@"(?:^|\s)@file(?:\s+|$)", RegexOptions.IgnoreCase)]
     private static partial Regex AnyFileMention();
@@ -180,6 +181,8 @@ public static partial class FileMention
         if (string.IsNullOrWhiteSpace(text))
             return (null, "That file has no text I can read (a scanned PDF has only pictures; a document may be damaged or locked).");
 
+        // friday-ctl ends what it prints with a newline, which is not the document's.
+        if (text[^1] == '\n') text = text[..^1];
         var trimmed = text.Length > maxChars ? text[..maxChars] : text;
 
         if (Asking.LooksLikeSecret(trimmed))
