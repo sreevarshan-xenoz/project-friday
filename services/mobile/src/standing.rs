@@ -512,6 +512,14 @@ impl Store {
             use std::io::Write;
             let mut f = opts.open(&tmp)?;
             f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+            f.sync_all()?;
+        }
+        // `load` read a damaged file as no tasks: keep it, they may be saved by hand.
+        if std::fs::read(path)
+            .is_ok_and(|b| !b.is_empty() && serde_json::from_slice::<Store>(&b).is_err())
+        {
+            let now = chrono::Local::now().timestamp_millis();
+            std::fs::copy(path, path.with_extension(format!("json.damaged-{now}")))?;
         }
         std::fs::rename(tmp, path)
     }

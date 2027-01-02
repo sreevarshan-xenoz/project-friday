@@ -582,6 +582,43 @@ fn a_run_dated_days_ahead_by_a_wrong_clock_does_not_stop_a_task() {
 }
 
 #[test]
+fn a_damaged_file_is_kept_when_a_task_is_saved() {
+    let dir = std::env::temp_dir().join(format!("friday-damaged-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("standing.json");
+    let kept = || {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("damaged"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut store = Store::default();
+    store.tasks.push(task(daily(8, 0), at(2026, 11, 16, 9, 0)));
+    // A file that reads well, and an empty one, leave nothing behind.
+    store.save(&path).unwrap();
+    store.save(&path).unwrap();
+    std::fs::write(&path, "").unwrap();
+    store.save(&path).unwrap();
+    assert!(kept().is_empty());
+    // Damaged twice: both are kept.
+    for text in [
+        r#"{"tasks":[{"goal":"water the pl"#,
+        r#"{"tasks":[{"goal":"feed"#,
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert!(Store::load(&path).tasks.is_empty());
+        store.save(&path).unwrap();
+        assert!(kept().contains(&text.to_string()));
+        assert_eq!(Store::load(&path).tasks.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(kept().len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_task_made_after_todays_time_waits_for_tomorrow() {
     let t = task(daily(8, 0), at(2026, 11, 16, 9, 0));
     assert!(!due(&t, at(2026, 11, 16, 9, 5), 0, None));
