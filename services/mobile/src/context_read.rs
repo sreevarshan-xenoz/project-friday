@@ -263,11 +263,19 @@ pub fn blank_fields(
 }
 
 /// The words in a picture of the screen (an area the person picked), read on
-/// this computer. Too few to answer from (under [`MIN_AREA_TEXT`]) and the
-/// picture goes instead, once they are checked for secrets.
+/// this computer. Too few to answer from (under [`MIN_AREA_TEXT`]) or not
+/// readable, and the picture goes instead, once they are checked for secrets.
 #[async_trait]
 pub trait ImageText: Send + Sync {
-    async fn image_text(&self, png: &[u8]) -> Option<String>;
+    async fn image_text(&self, png: &[u8]) -> Option<ReadWords>;
+}
+
+/// Words read from a picture. Not `readable`: mostly guesses, as when Tamil is read with
+/// English data. They are still checked for a secret, but not sent as the text.
+#[derive(Debug, Clone)]
+pub struct ReadWords {
+    pub text: String,
+    pub readable: bool,
 }
 
 /// An area with fewer letters and digits than this goes as a picture.
@@ -306,8 +314,16 @@ impl LocalOcr {
         } else {
             Self {
                 program: "tesseract".into(),
-                // Columns and indentation stay as they look.
-                args: vec!["stdin", "stdout", "-c", "preserve_interword_spaces=1"],
+                // Columns and indentation stay as they look. The table
+                // (tsv) says how sure it is of each word.
+                args: vec![
+                    "stdin",
+                    "stdout",
+                    "-c",
+                    "preserve_interword_spaces=1",
+                    "txt",
+                    "tsv",
+                ],
             }
         }
     }
@@ -315,7 +331,7 @@ impl LocalOcr {
 
 #[async_trait]
 impl ImageText for LocalOcr {
-    async fn image_text(&self, png: &[u8]) -> Option<String> {
+    async fn image_text(&self, png: &[u8]) -> Option<ReadWords> {
         use tokio::io::AsyncWriteExt;
         let mut command = tokio::process::Command::new(&self.program);
         #[cfg(windows)]
@@ -340,8 +356,47 @@ impl ImageText for LocalOcr {
         .await
         .ok()?;
         let out = out.ok().filter(|o| o.status.success())?;
-        Some(area_words(&String::from_utf8_lossy(&out.stdout)))
+        let out = String::from_utf8_lossy(&out.stdout);
+        Some(words_and_surety(&out))
     }
+}
+
+/// The reader's output as its text and whether it was sure of it. tesseract writes both the
+/// text and a table of its words (eleven numbers, then the word), in either order. Any other
+/// line is text, tabs or not: the secret check must see it.
+fn words_and_surety(out: &str) -> ReadWords {
+    let (table, text): (Vec<&str>, Vec<&str>) = out.lines().partition(|l| {
+        let cols: Vec<&str> = l.split('\t').collect();
+        l.starts_with("level\tpage_num\t")
+            || (cols.len() == 12 && cols[..11].iter().all(|c| c.parse::<f32>().is_ok()))
+    });
+    ReadWords {
+        text: area_words(&text.join("\n")),
+        readable: mostly_sure(&table),
+    }
+}
+
+/// Was the reader sure of most of it? Not when over half of the letters are in words it gave
+/// under 50 of 100: clear text has few (8 pt: 12%), Tamil read as English nearly all. No
+/// table (Windows' reader gives none): yes.
+fn mostly_sure(table: &[&str]) -> bool {
+    let (mut all, mut unsure) = (0, 0);
+    for line in table {
+        let mut cols = line.split('\t').skip(10);
+        let (Some(sure), Some(word)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        // The heading, or -1: a block or line, not a word.
+        let Some(sure) = sure.parse::<f32>().ok().filter(|c| *c >= 0.0) else {
+            continue;
+        };
+        let letters = word.trim().chars().count();
+        all += letters;
+        if sure < 50.0 {
+            unsure += letters;
+        }
+    }
+    unsure * 2 <= all
 }
 
 /// Do two areas of the screen share any pixels?
@@ -1155,9 +1210,16 @@ where
             &captured,
         ) {
             let words = ocr.image_text(bytes).await;
-            let secret = words.as_deref().is_some_and(shows_secret);
-            let words =
-                words.filter(|w| !picture && self.text_route && words_on && enough_area_words(w));
+            let secret = words.as_ref().is_some_and(|w| shows_secret(&w.text));
+            let words = words
+                .filter(|w| {
+                    !picture
+                        && self.text_route
+                        && words_on
+                        && w.readable
+                        && enough_area_words(&w.text)
+                })
+                .map(|w| w.text);
             if let Some(words) = words {
                 let intro = match region {
                     Some(r) => format!(
@@ -3921,10 +3983,93 @@ mod tests {
 
     #[async_trait]
     impl ImageText for FakeOcr {
-        async fn image_text(&self, png: &[u8]) -> Option<String> {
+        async fn image_text(&self, png: &[u8]) -> Option<ReadWords> {
             assert_eq!(png, PNG, "the area's own picture is read");
-            self.0.clone()
+            self.0.clone().map(|text| ReadWords {
+                text,
+                readable: true,
+            })
         }
+    }
+
+    /// Words the reader was not sure of.
+    struct GuessedOcr(&'static str);
+
+    #[async_trait]
+    impl ImageText for GuessedOcr {
+        async fn image_text(&self, _: &[u8]) -> Option<ReadWords> {
+            Some(ReadWords {
+                text: self.0.into(),
+                readable: false,
+            })
+        }
+    }
+
+    /// Tamil on the screen was read with English data, and the gibberish was sent.
+    #[tokio::test]
+    async fn an_area_it_cannot_read_goes_as_a_picture_unless_it_shows_a_secret() {
+        let area = ScreenRegion::new(0, 0, 800, 600);
+        let ask = |words| async move {
+            let reader =
+                ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+                    .with_area_text(Arc::new(GuessedOcr(words)));
+            reader.consent();
+            reader
+                .ask_routed(None, Some(area), &|_| {}, &|_| {})
+                .await
+                .map(|(_, sent)| sent)
+        };
+        let got =
+            ask("SN L&D Lipemwimest Glomig @eTm suresilemey HETMTE 2 6T6Tg BTER6T D6wLY").await;
+        assert!(matches!(got, Ok(ScreenSent::Area)), "{got:?}");
+        let got =
+            ask("SN L&D Lipemwimest sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE Glomig suresilemey")
+                .await;
+        assert!(
+            matches!(got, Err(ContextReadError::EgressBlocked { .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn unsure_words_make_a_reading_unreadable() {
+        let table = |words: &[(&str, &str)]| {
+            let head = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n";
+            let mut t = format!("{head}4\t1\t1\t1\t1\t0\t12\t13\t257\t18\t-1\t\n");
+            for (sure, word) in words {
+                t.push_str(&format!(
+                    "5\t1\t1\t1\t1\t1\t12\t14\t39\t17\t{sure}\t{word}\n"
+                ));
+            }
+            t
+        };
+        let guessed = table(&[
+            ("36.6", "S01)"),
+            ("13.1", "Blseytb"),
+            ("0.0", "Ligem"),
+            ("91.0", "2"),
+        ]);
+        let clear = table(&[
+            ("92.1", "The"),
+            ("95.0", "quick"),
+            ("41.2", "fox"),
+            ("88", "jumps"),
+        ]);
+        for out in [
+            format!("{clear}The quick\n  fox jumps\n"),
+            format!("The quick\n  fox jumps\n{clear}"),
+        ] {
+            let got = words_and_surety(&out);
+            assert_eq!(got.text, "The quick\n  fox jumps");
+            assert!(got.readable);
+        }
+        let got = words_and_surety(&format!("{guessed}S01) Blseytb\n"));
+        assert!(!got.readable);
+        assert_eq!(got.text, "S01) Blseytb", "still there for the secret check");
+        // A spreadsheet row on the screen is text, however many tabs it has.
+        let row = "1\t2\t3\t4\t5\t6\t7\t8\t9\t10\ttotal\tpassword=hunter2";
+        assert_eq!(words_and_surety(&format!("{clear}{row}\n")).text, row);
+        assert!(words_and_surety("no table, as on Windows").readable);
     }
 
     const AREA_WORDS: &str = "error[E0308]: mismatched types\nexpected `u32`, found `&str`";
@@ -4042,7 +4187,7 @@ mod tests {
         struct NeverOcr;
         #[async_trait]
         impl ImageText for NeverOcr {
-            async fn image_text(&self, _: &[u8]) -> Option<String> {
+            async fn image_text(&self, _: &[u8]) -> Option<ReadWords> {
                 panic!("the screen was read without consent")
             }
         }
