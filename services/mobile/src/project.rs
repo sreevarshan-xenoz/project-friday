@@ -51,14 +51,24 @@ pub fn resolve(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBu
     resolve_named(state_dir, workspaces, goal).or_else(|| pinned(state_dir))
 }
 
+/// The git project a folder is in. A home folder kept in git (dotfiles) is not the
+/// project of everything below it.
+fn git_project(folder: &Path) -> Option<PathBuf> {
+    git_project_under(folder, crate::reflex_sources::home_dir().as_deref())
+}
+
+fn git_project_under(folder: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    crate::workspace::git_top(&folder.to_string_lossy())
+        .map(PathBuf::from)
+        .filter(|top| Some(top.as_path()) != home)
+}
+
 /// The one known project a folder belongs to (checked at its git top first
 /// so a subdirectory still matches the repository, then by exact path and,
 /// outside git, by exact folder name or [`resolve`]). Returns `None` when unknown or ambiguous.
 pub fn resolve_folder(state_dir: &Path, workspaces: &Path, folder: &Path) -> Option<PathBuf> {
     let now = chrono::Local::now().timestamp();
-    let candidate = crate::workspace::git_top(&folder.to_string_lossy())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| folder.to_path_buf());
+    let candidate = git_project(folder).unwrap_or_else(|| folder.to_path_buf());
     let cand_canon = std::fs::canonicalize(&candidate).ok();
     let cand_name = crate::thoughts::project_name(&candidate.to_string_lossy()).to_lowercase();
 
@@ -81,8 +91,9 @@ pub fn resolve_folder(state_dir: &Path, workspaces: &Path, folder: &Path) -> Opt
     // decision was saved for it, unknown otherwise.
     if candidate.join(".git").exists() {
         return cand_canon.filter(|c| {
-            crate::decisions::project_id(c)
-                .is_some_and(|id| crate::decisions::file_for(state_dir, &id).exists())
+            !corrected(state_dir, &c.to_string_lossy(), now)
+                && crate::decisions::project_id(c)
+                    .is_some_and(|id| crate::decisions::file_for(state_dir, &id).exists())
         });
     }
 
@@ -469,7 +480,7 @@ pub fn resolve_arg(
             }
         }
         None => resolve_folder(state_dir, workspaces, cwd)
-            .or_else(|| crate::workspace::git_top(&cwd.to_string_lossy()).map(PathBuf::from))
+            .or_else(|| git_project(cwd).map(|p| std::fs::canonicalize(&p).unwrap_or(p)))
             .ok_or_else(|| {
                 format!(
                     "Could not resolve a project unambiguously for '{}'; pass --project <folder>.",
@@ -858,7 +869,23 @@ mod tests {
         let journal = crate::decisions::file_for(&state, &id);
         std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
         std::fs::write(&journal, "").unwrap();
-        assert_eq!(resolve_folder(&state, &ws, &b.join("src")), Some(b));
+        assert_eq!(resolve_folder(&state, &ws, &b.join("src")), Some(b.clone()));
+
+        // Reached through a link, it is the same project.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&b, root.join("link")).unwrap();
+            assert_eq!(
+                resolve_arg(&state, &ws, &root.join("link"), None).unwrap(),
+                b
+            );
+        }
+        // A home folder kept in git is not the project of what is in it.
+        assert_eq!(git_project_under(&b.join("src"), Some(&b)), None);
+        // Marked wrong by the person: a question no longer takes it.
+        let now = chrono::Local::now().timestamp();
+        crate::context_card::mark_wrong(&state, "project:site", now).unwrap();
+        assert_eq!(resolve_folder(&state, &ws, &b), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
