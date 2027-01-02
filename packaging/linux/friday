@@ -6401,9 +6401,14 @@ friday_voice_speak() {
   esac
 }
 
-# Takes a press folder away; a second pass for the file a cancel may have made in it
-# while the first was going.
-friday_hold_rm() { rm -rf "$1"; [ ! -d "$1" ] || rm -rf "$1"; }
+# Takes a press folder away. Renamed first, so it is there or not: half deleted
+# (its stop flag gone) it looked like a press still held, and the next press
+# cancelled it. Then a second pass for a file made in it while the first was going.
+friday_hold_rm() {
+  local g="${1%/*}/gone-${1##*/}"
+  mv "$1" "$g" 2>/dev/null || g="$1"
+  rm -rf "$g"; [ ! -d "$g" ] || rm -rf "$g"
+}
 
 # Takes away the folder of a cancelled press once its recorder is done: it is
 # told again (TERM), given a second to write its last marks, then killed.
@@ -6612,8 +6617,8 @@ friday_hold() {
       # goes now, the log too when it has grown. Earlier presses that are still
       # being heard are younger, so they stay. A process only when there is a
       # folder at all.
-      if compgen -G "$d/press-*" >/dev/null; then
-        find "$d" -maxdepth 1 \( -name 'press-*' -mmin +10 -exec rm -rf {} + \) -o \( -name hold.log -size +16k -delete \) 2>/dev/null || true
+      if compgen -G "$d/*press-*" >/dev/null; then
+        find "$d" -maxdepth 1 \( -name '*press-*' -mmin +10 -exec rm -rf {} + \) -o \( -name hold.log -size +16k -delete \) 2>/dev/null || true
       fi
       # The key stops FRIDAY talking at once, tap or hold, and ends a wait
       # for a spoken follow-up or run/cancel (the key is the answer now).
@@ -6689,7 +6694,7 @@ friday_hold() {
           fi
         elif [ -e "$p/stop" ]; then
           # Released (or cancelled) before the delay was over: nothing to record.
-          rm -rf "$p"; exit 0
+          friday_hold_rm "$p"; exit 0
         fi
         if $hold; then
           # (The recorder of an early press is already running: it is never left behind.)
