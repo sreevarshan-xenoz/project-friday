@@ -669,6 +669,8 @@ pub fn remember_recording_at(
     // half of either (synced before the swap, so a power cut can't either).
     let tmp = p.with_extension("md.tmp");
     let mut f = std::fs::File::create(&tmp)?;
+    #[cfg(unix)]
+    f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     std::io::Write::write_all(&mut f, (lines.join("\n") + "\n").as_bytes())?;
     f.sync_all()?;
     drop(f);

@@ -266,6 +266,10 @@ pub fn create(
         return Err(format!("{} is there already", out.display()));
     }
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    // Your notes and answers are in it: only you may open the folder (a USB
+    // stick without permissions can't keep that, and still takes the backup).
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let mut files = Vec::new();
     for (top, dir) in sources {
         let mut found = Vec::new();
@@ -538,6 +542,12 @@ mod tests {
         put(&state, "run/friday-recording.txt", "events");
         let sources = [("config", config.clone()), ("state", state.clone())];
         let (backup, n) = create(&sources, &out, "2026-11-23-2000").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
         assert_eq!(n, 4, "memory, env, answers, agent record");
         let env = std::fs::read_to_string(backup.join("config/friday.env")).unwrap();
         assert!(env.contains("FRIDAY_PROVIDER=opencode"));
