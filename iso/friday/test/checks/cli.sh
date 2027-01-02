@@ -4145,10 +4145,21 @@ contains "timer: shown as a countdown card" "$(cat "$tf")" "1 minute timer"
 contains "remind me in: said" "$(cat "$state/last-answer.md")" "I'll remind you in 2 minutes to stretch."
 contains "remind me in: on the card with what to do" "$(cat "$tf")" "stretch"
 contains "friday timers lists them" "$(bash "$F" timers)" "stretch"
-p=$(awk -F'\t' '/stretch/ {print $2}' "$tf")
+p=$(awk -F'\t' '/stretch/ {print $2}' "$tf"); tu="$HOME/.config/systemd/user/friday-timer-$p"
+contains "a reminder is a systemd timer, so a restart keeps it" "$(cat "$tu.timer")" "Persistent=true"
+if grep -q stretch "$tu.timer" "$tu.service"; then fail "a reminder's words are in its unit file"; else pass "a reminder's words stay out of its unit file"; fi
 contains "friday timers cancel stops one" "$(bash "$F" timers cancel "$p")" "Timer cancelled."
 if grep -q stretch "$tf"; then fail "a cancelled timer stayed on the card"; else pass "a cancelled timer leaves the card"; fi
-refuse "friday timers cancel refuses a number it doesn't know" bash "$F" timers cancel 1
+if [ -e "$tu.timer" ] || [ -e "$tu.service" ] || [ -e "$tf.$p" ]; then fail "a cancelled reminder left its timer"; else pass "a cancelled reminder leaves no timer"; fi
+refuse "friday timers cancel refuses a number it doesn't know" bash "$F" timers cancel 99
+bash "$F" ask "remind me in 9 min to one" & bash "$F" ask "remind me in 9 min to two" & wait $!; sleep 0.5
+[ "$(grep -cE 'one$|two$' "$tf")" = 2 ] && [ "$(cut -f2 "$tf" | sort | uniq -d | wc -l)" = 0 ] && pass "two reminders at once keep their own number" || fail "two at once: $(tr '\n\t' '; ' <"$tf")"
+# Due while the computer was off: shown once, with when it was due.
+printf '%s\n-check logs\n' "$(date +%s)" >"$tf.8"; : >"$LOG"; bash "$F" timers fire 8
+contains "a reminder that starts with a dash is shown" "$(cat "$LOG")" "-check logs"
+printf '%s\nfeed 50%% "cat"\n' "$(( $(date +%s) - 7200 ))" >"$tf.7"; : >"$LOG"; bash "$F" timers fire 7; bash "$F" timers fire 7
+contains "a missed reminder is shown with its time" "$(cat "$LOG")" 'feed 50% "cat" (due '
+[ "$(grep -c 'feed 50' "$LOG")" = 1 ] && pass "and only once" || fail "a missed reminder came $(grep -c 'feed 50' "$LOG") times"
 # friday storage: sizes, largest first, with what frees each; deletes nothing.
 sd="${XDG_DATA_HOME:-$HOME/.local/share}/friday"; mkdir -p "$sd/llama.cpp/models"
 head -c 3000000 /dev/zero >"$sd/llama.cpp/models/m.gguf"
@@ -4158,7 +4169,7 @@ contains "storage: says what frees them" "$out" "(friday local-ai off)"
 contains "storage: largest first" "$(sed -n 2p <<<"$out")" "local AI"
 [ -f "$sd/llama.cpp/models/m.gguf" ] && pass "storage deletes nothing" || fail "storage deleted something"
 rm -rf "$sd/llama.cpp"
-for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
+for p in $(cut -f2 "$tf"); do bash "$F" timers cancel "$p" >/dev/null; done
 : >"$LOG"; bash "$F" ask "What did I miss?"; sleep 0.3
 contains "what did I miss: the brief, from FRIDAY's own records" "$(cat "$state/last-answer.md")" 'opencode finished "fix the tests"'
 if grep -q "^friday-ctl " "$LOG"; then fail "what did I miss went to the model"; else pass "what did I miss asks no model"; fi
@@ -4177,7 +4188,7 @@ contains "deadlines lists them" "$(bash "$F" deadlines)" "No letter deadlines ke
 bash "$F" feature letter-reader off >/dev/null
 contains "letter is off when switched off" "$(bash "$F" letter "$W/bill.txt")" "turned off"
 bash "$F" feature letter-reader on >/dev/null
-for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
+for p in $(cut -f2 "$tf"); do bash "$F" timers cancel "$p" >/dev/null; done
 # Undo puts back what the volume was before (0.55 from get-volume).
 : >"$LOG"; out=$(bash "$F" undo)
 contains "undo: the volume goes back" "$(cat "$LOG")" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.55"

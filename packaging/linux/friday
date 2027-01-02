@@ -87,7 +87,7 @@ Autonomous Agent & Cognitive Loop:
   friday recall meaning [status|on|off]  Also find by meaning, with an embedding model in your Ollama (off by default)
   friday clips [status|on|off|pick] Keep the last 200 texts you copy; Super+Ctrl+V pastes one
   friday storage                    How much room FRIDAY's data takes, largest first, and what frees each
-  friday timers [list|cancel <pid>]  The running timers and reminders ("remind me in 20 min to …"), or stop one
+  friday timers [list|cancel <number>]  The running timers and reminders ("remind me in 20 min to …"), or stop one
   friday translate <from> <to> [text] Translate on this computer with Argos Translate, if installed (set <from> <to> adds it to the selection menu)
   friday clipguard [watch]         Clear a password or key left on the clipboard after 2 minutes
   friday snippet add|rm|list       Text you paste often, by name (;name in Super+Ctrl+V)
@@ -8643,6 +8643,11 @@ friday_uninstall() {
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user stop friday-linux-daemon 2>/dev/null || true
+    local t
+    for t in "$(friday_timer_units)"/friday-timer-*.timer; do
+      [ -e "$t" ] || continue
+      t=${t##*friday-timer-}; friday_timer_drop "${t%.timer}"
+    done
   fi
   local deleted_dirs=0 total_files=0 d nfiles
   for d in "${_targets[@]}"; do
@@ -9774,28 +9779,62 @@ friday_context_prompts() {
     | grep -E '(^|[[:space:]])@(clip|screen|tab|web|file)([[:space:]]|$)'
 }
 # A timer or reminder: a notification after <secs>, and a line in the timers
-# file (end time, pid, label) while it runs, which FRIDAY Shell shows as a
-# countdown card (switch: timer-card) with a cancel button.
+# file (end time, number, label) while it runs, which FRIDAY Shell shows as a
+# countdown card (switch: timer-card) with a cancel button. A one-off systemd
+# user timer keeps it, so it still comes after a restart or a sleep; without
+# systemd it is a sleep in the background, and the number is its pid.
 friday_timer_file() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/timers"; }
+friday_timer_units() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 friday_timer_start() {
-  local secs="$1" label="$2" body="$3" f end
-  f=$(friday_timer_file); mkdir -p "$(dirname "$f")"
+  local secs="$1" label="$2" body="$3" f end u n
+  f=$(friday_timer_file); u=$(friday_timer_units); mkdir -p "$(dirname "$f")" "$u"
   end=$(( $(date +%s) + secs ))
-  # Lines whose time has passed (a timer cut off by a logout) go.
-  [ -f "$f" ] && awk -F'\t' -v now="$(date +%s)" '$1 > now' "$f" >"$f.$$" && mv -f "$f.$$" "$f"
+  # A number no other reminder has, or had lately: whoever creates its file has it.
+  # The words stay in there, out of the unit file, where % and quotes mean something.
+  n=$(( $(date +%s%N) / 1000000 % 100000000 ))
+  until (umask 077; set -C; printf '%s\n%s\n' "$end" "$body" >"$f.$n") 2>/dev/null || [ ! -e "$f.$n" ]; do n=$((n + 1)); done
+  printf '[Unit]\nDescription=FRIDAY reminder\n\n[Service]\nType=oneshot\nExecStart="%s" timers fire %s\n' "$(command -v friday || readlink -f "$0")" "$n" >"$u/friday-timer-$n.service"
+  printf '[Unit]\nDescription=FRIDAY reminder\n\n[Timer]\nOnCalendar=%s\nAccuracySec=1s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+    "$(date -u -d "@$end" '+%F %T UTC')" >"$u/friday-timer-$n.timer"
+  # systemd skips a time that is already past once it has read the files.
+  if ! { (( secs >= 10 )) && systemctl --user daemon-reload && systemctl --user enable --now "friday-timer-$n.timer"; } >/dev/null 2>&1; then
+    friday_timer_drop "$n"
+    (
+      sleep "$secs"
+      notify-send -a FRIDAY -u critical -- "Timer" "$body"
+      # Its own line goes; the others stay.
+      friday_timer_unlist "$BASHPID"
+    ) </dev/null >/dev/null 2>&1 &
+    n=$!
+    disown 2>/dev/null || true
+  fi
+  label=$(printf '%s' "$label" | tr '\t\n' '  ' | cut -c1-80)
+  # Lines whose time has passed go.
   (
-    sleep "$secs"
-    notify-send -a FRIDAY -u critical "Timer" "$body"
-    # Its own line goes; the others stay.
-    sed -i "/^$end\t$BASHPID\t/d" "$f" 2>/dev/null || true
-  ) </dev/null >/dev/null 2>&1 &
-  printf '%s\t%s\t%s\n' "$end" "$!" "$(printf '%s' "$label" | tr '\t\n' '  ' | cut -c1-80)" >>"$f"
-  disown 2>/dev/null || true
+    flock 9; touch "$f"
+    awk -F'\t' -v now="$(date +%s)" '$1 > now' "$f" >"$f.tmp"
+    printf '%s\t%s\t%s\n' "$end" "$n" "$label" >>"$f.tmp"
+    mv -f "$f.tmp" "$f"
+  ) 9>"$f.lock"
 }
-# `friday timers [list|cancel <pid>]`: the running timers and reminders, or
-# stop one (only a pid the timers file names).
+# Takes reminder <number>'s line off the list.
+friday_timer_unlist() {
+  local f; f=$(friday_timer_file)
+  ( flock 9; sed -i "/^[0-9]*\t$1\t/d" "$f" ) 9>"$f.lock" 2>/dev/null || true
+}
+# Takes reminder <number>'s systemd timer and its words away.
+friday_timer_drop() {
+  local u; u=$(friday_timer_units)
+  systemctl --user disable --now "friday-timer-$1.timer" >/dev/null 2>&1 || true
+  rm -f "$u/friday-timer-$1.timer" "$u/friday-timer-$1.service" "$(friday_timer_file).$1" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/timers/stamp-friday-timer-$1.timer"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+# `friday timers [list|cancel <number>]`: the running timers and reminders, or
+# stop one (only a number the timers file names). `fire` is for the systemd
+# timer: shows the reminder and clears it away.
 friday_timers() {
-  local f now end pid label
+  local f now end pid label body
   f=$(friday_timer_file); now=$(date +%s)
   case "${1:-list}" in
     list)
@@ -9807,15 +9846,29 @@ friday_timers() {
       pid=${2:-}
       [[ "$pid" =~ ^[0-9]+$ ]] && end=$(awk -F'\t' -v p="$pid" '$2 == p { print $1; exit }' "$f" 2>/dev/null) && [ -n "$end" ] \
         || { echo "No timer with that number (friday timers lists them)." >&2; return 1; }
+      if [ -e "$f.$pid" ]; then
+        friday_timer_drop "$pid"
+        systemctl --user stop "friday-timer-$pid.service" >/dev/null 2>&1 || true
       # Only one still running is ours: an old line's pid may belong to
       # something else by now.
-      if (( end > now )); then
+      elif (( end > now )) && [ "$(ps -o comm= --ppid "$pid" 2>/dev/null)" = sleep ]; then
         pkill -P "$pid" sleep 2>/dev/null || true
         kill "$pid" 2>/dev/null || true
       fi
-      sed -i "/^[0-9]*\t$pid\t/d" "$f"
+      friday_timer_unlist "$pid"
       echo "Timer cancelled." ;;
-    *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
+    fire)
+      pid=${2:-}
+      [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "$f.$pid" ] || return 0
+      { read -r end; body=$(cat); } <"$f.$pid"
+      # Late: the computer was off or asleep when it was due.
+      (( now - end < 120 )) || body="$body (due $(date -d "@$end" '+%a %H:%M'))"
+      # Right after login the desktop may not take notifications yet.
+      notify-send -a FRIDAY -u critical -- "Timer" "$body" 2>/dev/null \
+        || { gdbus wait --session org.freedesktop.Notifications && notify-send -a FRIDAY -u critical -- "Timer" "$body"; }
+      friday_timer_unlist "$pid"
+      friday_timer_drop "$pid" ;;
+    *) echo "Usage: friday timers [list|cancel <number>]" >&2; return 2 ;;
   esac
 }
 # `friday letter <file> [--explain|--remind]`: reads a letter or bill on this
@@ -9862,7 +9915,7 @@ friday_letter() {
     (( secs > 60 )) || { echo "That deadline is too close to set a reminder."; return 0; }
     friday-ctl letter add "$due" "$from" || return 1
     friday_timer_start "$secs" "Letter: $from, due $due" "Letter from $from is due $due."
-    echo "I'll remind you before $due (friday deadlines lists it; the reminder is a timer, so it stops if you log out)."
+    echo "I'll remind you before $due (friday deadlines lists it)."
   else
     echo
     echo "To be reminded: friday letter $(printf '%q' "$file") --remind"

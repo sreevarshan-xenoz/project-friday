@@ -992,7 +992,7 @@ The same switches as on Linux, with the same defaults: on, unless you switch the
 
 ### Timers and reminders
 
-"timer 20 min" and "remind me in 20 minutes to stretch" are handled on this computer (nothing is sent): a notification comes when the time is up, and while it runs a countdown card sits on the desktop with a × to cancel it (`friday timers` lists them, `friday timers cancel <number>` stops one; `friday feature timer-card off` hides the card). A reminder further off than 6 hours becomes a standing task instead, which survives a restart; these timers don't.
+"timer 20 min" and "remind me in 20 minutes to stretch" are handled on this computer (nothing is sent): a notification comes when the time is up, and while it runs a countdown card sits on the desktop with a × to cancel it (`friday timers` lists them, `friday timers cancel <number>` stops one; `friday feature timer-card off` hides the card). They survive a restart: one that came due while the computer was off or asleep shows when it is back, with the time it was due. A reminder further off than 6 hours becomes a standing task instead.
 
 ### Decode here
 

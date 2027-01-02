@@ -12,6 +12,7 @@
 - A long file you ask about is read up to 12,000 characters (it was 8,000, or 20 pages of a PDF), and FRIDAY tells you when it was cut.
 - Two quick presses of the talk key no longer cancel each other now and then.
 - Settings: the Features page opens quickly (it froze the desktop for seconds), Permissions shows the trust level you chose, and the desktop clock is readable with a light theme.
+- Reminders and timers survive a restart. One that came due while the computer was off or asleep shows when it is back.
 - `friday upgrade` says so when it could not start.
 - The FRIDAY OS installer refuses a disk under 10 GB before touching it, and waits up to 10 minutes for the network when it drops.
 - Windows: FRIDAY starts again after an update even when its files were still in use, and removing it while it is open no longer leaves its folder behind.

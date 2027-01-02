@@ -43,7 +43,13 @@ const SKIP_DIRS: &[&str] = &[
     // XDG_RUNTIME_DIR: see `runtime_dir`.
     "run",
 ];
-const SKIP_PREFIXES: &[&str] = &["before-restore-", ".friday-voice-setup-", "friday-backup-"];
+/// Running reminders ("timers", "timers.<number>") too: their systemd timers are not in a backup.
+const SKIP_PREFIXES: &[&str] = &[
+    "before-restore-",
+    ".friday-voice-setup-",
+    "friday-backup-",
+    "timers",
+];
 /// The running daemon's state: its session token and address, not the person's.
 const SKIP_FILES: &[&str] = &["state.json"];
 const SKIP_ENDINGS: &[&str] = &[".pid", ".sock", ".lock", ".tmp", ".part"];
@@ -609,11 +615,13 @@ mod tests {
     fn the_daemons_token_and_old_backups_stay_out_and_a_backup_cant_go_inside() {
         let (state, out) = (tmp("state"), tmp("out"));
         put(&state, "state.json", r#"{"token":"tok"}"#);
+        put(&state, "timers.12345", "1\nstretch\n");
         put(&state, "answers.md", "a\n");
         put(&state, "friday-backup-old/manifest.json", "{}");
         let (backup, n) = create(&[("state", state.clone())], &out, "s1").unwrap();
         assert_eq!(n, 1, "only answers.md");
         assert!(!backup.join("state/state.json").exists());
+        assert!(!backup.join("state/timers.12345").exists());
         let err = create(&[("state", state.clone())], &state, "s2").unwrap_err();
         assert!(err.contains("outside FRIDAY's own folders"), "{err}");
         for d in [state, out] {
