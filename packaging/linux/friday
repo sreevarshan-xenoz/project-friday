@@ -11997,6 +11997,20 @@ case "${1:-}" in
       if friday_local_ready; then sens_note=" · from $sensitive_win: answered on this computer"
       else sens_note=" · from $sensitive_win, so someone else's words: Enter sends them to your AI provider"; fi
     fi
+    # box_says <what is shared> <hint>: $box, fuzzel's options for both. What is shared gets
+    # its own line, which wraps; fuzzel before 1.14 (Ubuntu 26.04) has none and would not
+    # open, so there it goes in the hint, which is cut off at the box's width.
+    box_says() {
+      box=(--placeholder="$2")
+      [ -n "$1" ] || return 0
+      if [[ "$(fuzzel --help 2>&1 </dev/null)" == *--mesg* ]]; then box+=(--mesg="$1")
+      else box=(--placeholder="$1 · $2"); fi
+    }
+    # What a screen ask shares.
+    share="Its text, or a screenshot if it has too little, goes to your AI provider$sens_note"
+    if [[ "$sens_note" == *": answered on this computer" ]]; then share="Text${sens_note# ·}"
+    elif $use_point; then share="The text of what you clicked goes to your AI provider$sens_note"
+    elif $use_picture; then share="A screenshot of it goes to your AI provider$sens_note"; fi
     state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
     history_file="$state_dir/ask-history"
     notify() { notify-send -a FRIDAY -- "$@" 2>/dev/null || true; }
@@ -12123,15 +12137,15 @@ case "${1:-}" in
           --placeholder="Ask about $(basename -- "$about" | cut -c1-60)" </dev/null) || exit 0
         [ -n "${goal// /}" ] || exit 0
       elif $use_region; then
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY ⬚ " --width=70 \
-          --placeholder="Ask about the area you picked (a screenshot of it goes to your AI provider)$sens_note" </dev/null) || exit 0
+        box_says "$share" "Ask about the area you picked"
+        goal=$(fuzzel --dmenu --prompt-only="FRIDAY ⬚ " --width=70 "${box[@]}" </dev/null) || exit 0
         [ -z "$sens_note" ] || sens_seen=true
       elif $use_followup; then
         goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=70 \
           --placeholder="Follow up on: $(head -n 1 <<<"$context" | sed 's/^# //' | cut -c1-50)" </dev/null) || exit 0
       elif $use_screen; then
-        goal=$(fuzzel --dmenu --prompt-only="FRIDAY 👁 " --width=70 \
-          --placeholder="Ask about your screen (its text, or a screenshot if it has too little, goes to your AI provider)$sens_note" </dev/null) || exit 0
+        box_says "$share" "Ask about your screen"
+        goal=$(fuzzel --dmenu --prompt-only="FRIDAY 👁 " --width=70 "${box[@]}" </dev/null) || exit 0
         [ -z "$sens_note" ] || sens_seen=true
       elif $use_selection; then
         # Quick actions, then your own prompts (one per line in
@@ -12149,6 +12163,7 @@ case "${1:-}" in
         if xf_kind=$(printf '%s' "$context" | friday-ctl transform --check 2>/dev/null) && [ -n "$xf_kind" ]; then
           xf_line="Decode here: $xf_kind (no model, nothing sent)"
         fi
+        box_says "${sens_note:+Text${sens_note# ·}}" "$source_label: \"$preview…\" · pick or type (Shift+Enter sends it)"
         goal=$({
           # Highlighted text can be rewritten in place (the selection is replaced).
           if [ "$source_label" = Selected ]; then
@@ -12160,8 +12175,7 @@ case "${1:-}" in
           printf '%s\n' "Summarize this" "Explain this simply" "Translate this to English" \
             "Fix the grammar and spelling; reply with only the corrected text"
           sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/prompts" 2>/dev/null || true
-        } | fuzzel --dmenu --prompt="FRIDAY › " --width=70 --lines=8 \
-          --placeholder="$source_label: \"$preview…\"$sens_note · pick or type (Shift+Enter sends it)") || exit 0
+        } | fuzzel --dmenu --prompt="FRIDAY › " --width=70 --lines=8 "${box[@]}") || exit 0
         [ -z "$sens_note" ] || sens_seen=true
         if [[ "$goal" == "Decode here:"* ]]; then friday_transform_here "$context"; exit 0; fi
         if [[ "$goal" == "Translate offline:"* ]]; then friday_translate_here "$context"; exit 0; fi
