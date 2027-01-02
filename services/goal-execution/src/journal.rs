@@ -7,6 +7,7 @@
 // the journal line-by-line; on startup the Executive replays the journal to
 // seed its `EpisodeStore`, so FRIDAY knows tomorrow what mattered today.
 use crate::memory::CognitiveEpisode;
+use crate::planning::without_outside_text;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -127,6 +128,8 @@ impl MemoryJournal {
             fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
         let mut loaded = Vec::new();
+        // Older versions kept the selected text with the question: cleaned once, here.
+        let (mut cleaned, mut changed) = (Vec::new(), false);
         if path.exists() {
             let bytes = fs::read(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
             // Line by line on bytes: one invalid UTF-8 byte (a torn write)
@@ -137,12 +140,31 @@ impl MemoryJournal {
                     continue;
                 }
                 match serde_json::from_str::<CognitiveEpisode>(&line) {
-                    Ok(episode) => loaded.push(episode),
-                    Err(_) => tracing::warn!(
-                        path = %path.display(),
-                        "skipping unparseable memory journal line"
-                    ),
+                    Ok(episode) => match without_outside(&episode) {
+                        Some(own) => {
+                            changed = true;
+                            cleaned.extend(serde_json::to_vec(&own).unwrap_or_default());
+                            loaded.push(own);
+                        }
+                        None => {
+                            cleaned.extend_from_slice(raw);
+                            loaded.push(episode);
+                        }
+                    },
+                    Err(_) => {
+                        cleaned.extend_from_slice(raw);
+                        tracing::warn!(
+                            path = %path.display(),
+                            "skipping unparseable memory journal line"
+                        )
+                    }
                 }
+                cleaned.push(b'\n');
+            }
+        }
+        if changed {
+            if let Err(e) = rewrite(&path, &cleaned) {
+                tracing::warn!("couldn't clean {}: {e}", path.display());
             }
         }
         Ok(Arc::new(Self {
@@ -154,7 +176,8 @@ impl MemoryJournal {
     /// Append an episode as one JSONL line, in one write, synced to disk. A
     /// line torn by a crash is ended first, so it can't swallow this one.
     pub fn append(&self, episode: &CognitiveEpisode) {
-        let line = match serde_json::to_string(episode) {
+        let episode = without_outside(episode).unwrap_or_else(|| episode.clone());
+        let line = match serde_json::to_string(&episode) {
             Ok(line) => line,
             Err(e) => {
                 tracing::error!("journal serialization failed: {e}");
@@ -164,7 +187,7 @@ impl MemoryJournal {
         // Held through the write: two appends never interleave or both see
         // the same torn tail.
         let mut episodes = self.episodes.lock().unwrap();
-        episodes.push(episode.clone());
+        episodes.push(episode);
         let torn = fs::File::open(&self.path)
             .and_then(|mut f| {
                 use std::io::{Read, Seek, SeekFrom};
@@ -231,11 +254,101 @@ impl MemoryJournal {
     }
 }
 
+/// The episode without the text that came from outside with the question, or None when it
+/// has none.
+fn without_outside(episode: &CognitiveEpisode) -> Option<CognitiveEpisode> {
+    let asked = &episode.goal.description;
+    let own = without_outside_text(asked);
+    if own == *asked {
+        return None;
+    }
+    let cut = |text: &str| without_outside_text(&text.replace(asked.as_str(), &own));
+    let mut ep = episode.clone();
+    for action in ep.plan.iter_mut().flat_map(|p| p.actions.iter_mut()) {
+        action.instruction = cut(&action.instruction);
+        for value in action.parameters.as_object_mut().into_iter().flatten() {
+            if let Some(text) = value.1.as_str() {
+                *value.1 = cut(text).into();
+            }
+        }
+    }
+    // Made from the question, with pieces of that text in it.
+    ep.reflection = None;
+    ep.goal.description = own;
+    Some(ep)
+}
+
+/// Replace the journal in one step: written and synced beside it first.
+fn rewrite(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    let tmp = path.with_extension("tmp");
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let done = opts
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, &path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 // ── Tests ───────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answer log says selected text is "not kept": it was kept here, in
+    /// the question, the plan and the reflection.
+    #[test]
+    fn selected_text_is_not_kept() {
+        let asked = "explain this\n\nUse this text as context:\n\"\"\"\nmy private letter\n\"\"\"\n\n[session context]\nprevious goal: x";
+        let mut ep = fact_episode(asked);
+        ep.plan = Some(crate::planning::Plan {
+            id: "p".into(),
+            goal_id: ep.goal.id.clone(),
+            strategy: "answer".into(),
+            actions: vec![crate::common::Action::single(
+                asked,
+                crate::common::Capability::SearchMemory,
+                &ep.goal.id,
+            )],
+            max_retries: 0,
+            estimated_cost: 0.0,
+            estimated_duration_ms: 0,
+            confidence: 1.0,
+            prerequisites: Vec::new(),
+            source: crate::planning::PlanSource::Direct,
+        });
+        ep.plan.as_mut().unwrap().actions[0].parameters = serde_json::json!({ "query": asked });
+        ep.reflection =
+            Some("Pattern 'explain this' confirmed. \n\"\"\"\nmy private letter\n\"\"\"".into());
+        let path =
+            std::env::temp_dir().join(format!("friday-notkept-{}.jsonl", std::process::id()));
+        // What an older FRIDAY left, with a line that cannot be read.
+        let old = format!("{}\nnot json\n", serde_json::to_string(&ep).unwrap());
+        fs::write(&path, old).unwrap();
+        let journal = MemoryJournal::open(&path).unwrap();
+        journal.append(&ep);
+        let kept = fs::read_to_string(&path).unwrap();
+        assert!(!kept.contains("private letter"), "{kept}");
+        assert_eq!(kept.matches("not json").count(), 1, "other lines stay");
+        assert_eq!(journal.len(), 2);
+        assert_eq!(journal.episodes()[0].goal.description, "explain this");
+        assert_eq!(journal.episodes()[1].reflection, None);
+        // The person's own brackets are theirs, and nothing is rewritten for them.
+        let own = fact_episode("fix this config:\n\n[server]\nport = 8080");
+        journal.append(&own);
+        assert_eq!(journal.episodes()[2].goal.description, own.goal.description);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn forms_of_a_word_and_error_codes_match() {

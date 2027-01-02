@@ -1397,6 +1397,25 @@ pub fn goal_segment(description: &str) -> &str {
     description[..end].trim()
 }
 
+/// What may be kept on disk of a question: all of it up to the text that came from outside
+/// (selected text, a page, text to rewrite, what was on the screen) or the conversation
+/// before it, which can hold such text. The answer log says that text is "not kept".
+pub fn without_outside_text(description: &str) -> String {
+    const OUTSIDE: [&str; 6] = [
+        "\n\nUse this text as context:",
+        "\n\n[page]",
+        "\n\n[text to rewrite]",
+        "\n\n[recall]",
+        "\n\n[earlier in this conversation]",
+        "\n\n[session context]",
+    ];
+    let text = description.replace("\r\n", "\n");
+    match OUTSIDE.iter().filter_map(|m| text.find(m)).min() {
+        Some(at) => text[..at].to_string(),
+        None => description.to_string(),
+    }
+}
+
 /// Whether `needle` appears in `haystack` as a whole word (alphanumeric or
 /// underscore delimited). Substring matches like "run" inside "Rust" do not
 /// count, and "ls" inside "files" does not.

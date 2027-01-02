@@ -7665,6 +7665,50 @@ fn a_turn_recorded_in_private_mode_keeps_no_title() {
     assert!(ctx.history[0].goal.contains("this window\" is mail"));
 }
 
+/// The selected text of an earlier question is not written to disk; that the question had
+/// text from outside is (a follow-up's actions ask first because of it).
+#[test]
+fn a_saved_conversation_keeps_no_selected_text() {
+    let quoted = "explain this\n\nUse this text as context:\n\"\"\"\nmy private\n\"\"\"\nletter\n\"\"\"\nThe text came from the app \"mail\".";
+    let mut ctx = SessionContext::new();
+    ctx.record(quoted, "It is a letter.".into());
+    // Longer than is stored, with quotes of its own.
+    let long = format!(
+        "explain\n\nUse this text as context:\n\"\"\"\ndef f():\n\"\"\"middle {}\n\"\"\"",
+        "x".repeat(900)
+    );
+    ctx.record(&long, "ok".into());
+    ctx.record(
+        "Rewrite the text below: shorter.\n\n[text to rewrite]\n\"\"\"\nmy private draft\n\"\"\"",
+        "ok".into(),
+    );
+    ctx.record("what is rust", "A language.".into());
+    let path = std::env::temp_dir().join(format!("friday-conv-{}.json", uuid::Uuid::new_v4()));
+    save_conversations(&path, &HashMap::from([("s".to_string(), ctx.clone())]));
+    let disk = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !disk.contains("private") && !disk.contains("middle"),
+        "{disk}"
+    );
+    let back = load_conversations(&path);
+    let goals: Vec<&str> = back["s"].history.iter().map(|t| t.goal.as_str()).collect();
+    assert_eq!(
+        goals[0],
+        "explain this\n\nUse this text as context:\n(not kept)"
+    );
+    assert!(
+        carries_quoted_text(goals[0]) && carries_quoted_text(goals[1]),
+        "{goals:?}"
+    );
+    assert_eq!(goals[2], "Rewrite the text below: shorter.");
+    assert_eq!(goals[3], "what is rust");
+    assert!(
+        ctx.history[0].goal.contains("private"),
+        "the running conversation still has it"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The whole path: turn 1 is asked (and kept) outside private mode with the
 /// title of the window it named; turn 2 is a runner in private mode that picks
 /// the conversation up. What the model is asked in turn 2 holds no title.
