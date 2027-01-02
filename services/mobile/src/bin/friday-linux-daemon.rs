@@ -656,18 +656,10 @@ async fn main() {
                 continue;
             }
             if cmd.method == friday_mobile::method::PLANNER_GOAL {
-                let goal = cmd
-                    .params
-                    .get("goal")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
+                let goal = cmd.params.get("goal").and_then(|v| v.as_str());
                 let mut st = state_cmd_lock.lock().await;
                 let prev = st.command.take();
-                st.command = Some(CommandRecord {
-                    method: cmd.method.clone(),
-                    accepted_ms: now_ms(),
-                    goal,
-                });
+                st.command = Some(CommandRecord::accepted(&cmd.method, now_ms(), goal));
                 if let Err(e) =
                     friday_mobile::shell_state::try_write_state(&state_cmd_path, &render(&st))
                 {

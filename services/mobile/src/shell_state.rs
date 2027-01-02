@@ -274,6 +274,18 @@ pub struct CommandRecord {
     pub goal: Option<String>,
 }
 
+impl CommandRecord {
+    /// An accepted request, its text with keys and passwords masked as in `current`:
+    /// the status file is no place for them.
+    pub fn accepted(method: &str, accepted_ms: u64, goal: Option<&str>) -> Self {
+        Self {
+            method: method.to_string(),
+            accepted_ms,
+            goal: goal.map(|g| friday_goal_execution::mask_secrets(g).0),
+        }
+    }
+}
+
 /// Outcome of one explicit context read (R5-2-5-2) for the shell read-model.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct ContextReadRecord {
@@ -1498,6 +1510,16 @@ mod tests {
         let rendered = render(&s2);
         let last_rendered = &rendered["last_goal"];
         assert!(last_rendered.get("served_by").is_none());
+    }
+
+    #[test]
+    fn the_accepted_request_is_written_without_its_password() {
+        let mut s = state();
+        let ask = "why does it fail, my password is zzHunter2pass";
+        s.command = Some(CommandRecord::accepted("planner.goal", 1, Some(ask)));
+        let text = render(&s).to_string();
+        assert!(!text.contains("zzHunter2pass"));
+        assert!(text.contains("why does it fail"));
     }
 
     #[test]
