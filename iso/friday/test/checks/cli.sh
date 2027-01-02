@@ -368,6 +368,7 @@ if [[ "\$target_arg" == *streamy* ]]; then echo '{"partial":"First part. Sec"}';
 if [[ "\$target_arg" == *slowgoal* ]]; then echo '{"accepted":true}'; echo "timed out after 180s waiting for the goal to finish" >&2; exit 1; fi
 if [[ "\$target_arg" == *refused* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your AI provider. Check your internet connection (or that your local model server is running)."\n}\n'; echo "llamacpp: tcp connect error: Connection refused" >&2; exit 1; fi
 if [[ "\$target_arg" == *localdown* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your local model server, and no other AI provider could answer just now: free ones may be busy (wait a minute and try again)."\n}\n'; exit 1; fi
+if [[ "\$target_arg" == *nospace* ]]; then printf '{\n "error": "FRIDAY can'"'"'t save to its state folder because the disk is full."\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *limit* ]]; then printf '{\n "outcome": "failed",\n "error": "provider opencode: 429 FreeUsageLimitError"\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *"rewritten text"* && "\$target_arg" == *teh* ]]; then : >"$W/answered"; printf '{\n "outcome": "completed",\n "result": "\\\\"The quick fox.\\\\""\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *useditems* ]]; then printf '{\n "outcome": "completed",\n "result": "Done.",\n "used": ["your timeline", "a lesson from a failure"]\n}\n'; exit 0; fi
@@ -2886,6 +2887,8 @@ tl=$(bash "$F" tasks)
 contains "tasks lists a daily task" "$tl" "t1  every day at 08:05  tell me the weather"
 contains "tasks lists a battery task" "$tl" "t2  battery under 20%  say hi"
 cp "$FD/standing.json" "$W/standing.saved"
+head -c 40 "$W/standing.saved" >"$FD/standing.json"
+contains "a damaged tasks file is not shown as no tasks" "$(bash "$F" tasks 2>&1)" "is damaged, so none of them run"
 printf '%s\n' '{"tasks":[{"id":"t4","goal":"tell me","trigger":{"kind":"download_done"},"created":1},{"id":"t5","goal":"say it","trigger":{"kind":"file_changed","path":"/tmp/notes.txt"},"created":1},{"id":"t6","goal":"say hi","trigger":{"kind":"app_opens","app":"firefox"},"created":1}]}' >"$FD/standing.json"
 tl=$(bash "$F" tasks)
 contains "tasks lists a download task" "$tl" "t4  when a download finishes  tell me"
@@ -3368,6 +3371,8 @@ printf '#!/bin/sh\n[ "$1" = -p ] && { echo "400,300 1x1"; exit 0; }\necho "10,20
 : >"$LOG"; PICK="what does this do" bash "$F" ask --point; sleep 0.3
 contains "point: the clicked spot goes with the question" "$(cat "$LOG")" "context screen --yes --ask what does this do --region 400,300 1x1"
 contains "point: the box says only its text goes" "$(cat "$LOG")" "--mesg=The text of what you clicked goes to your AI provider"
+bash "$F" ask "nospace left"; sleep 0.3
+contains "a question FRIDAY didn't take: its reason in words" "$(cat "$state/last-answer.md")" $'\n\nFRIDAY can\'t save to its state folder because the disk is full.'
 bash "$F" ask "hit the limit"; sleep 0.3
 contains "free-limit error explained with a way out" "$(cat "$state/last-answer.md")" "free limit is used up for now"
 : >"$LOG"; bash "$F" ask "nodaemon test"; sleep 0.5
